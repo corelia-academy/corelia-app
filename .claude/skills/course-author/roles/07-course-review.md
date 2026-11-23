@@ -18,7 +18,7 @@ Mỗi tiêu chí có đúng một mục trong `checks`:
 
 ## Issue
 
-Mỗi issue có `location` (một hoặc nhiều `lesson_id`, ví dụ `["L1-2", "L3-1"]`), `criterion`, `problem`, `fix`, `category`, `severity: "blocking|minor"`.
+Mỗi issue có `location` (một hoặc nhiều `lesson_id`, ví dụ `["L1-2", "L3-1"]`), `criterion`, `problem`, `fix`, `category`, `severity: "blocking|minor"`; riêng issue `severity: "blocking"` bắt buộc có `rule_ref` trích đúng rule bị vi phạm (tên file + câu rule). Không trích được rule cụ thể thì xếp là `minor`.
 
 - Luôn là `blocking`: hai bài mâu thuẫn nhau về sự thật kỹ thuật hoặc quy tắc; bài `recall` hỏi kiến thức chưa dạy; khái niệm xuất hiện và đòi hỏi người học dùng trước khi được dạy; dạy lặp lại cùng một nội dung cốt lõi ở hai bài; bài cuối khóa không đòi hỏi vận dụng mô hình tư duy trong tình huống mới.
 - `minor`: góp ý chuẩn hóa thuật ngữ ở chi tiết phụ không gây hiểu nhầm về bản chất.
@@ -34,7 +34,7 @@ Mỗi issue có `location` (một hoặc nhiều `lesson_id`, ví dụ `["L1-2",
     { "criterion": "terminology_consistency", "result": "ok|issue|unverified", "basis": "", "refs": ["L1-1"], "verified_by": "reasoning" }
   ],
   "issues": [
-    { "location": ["L1-2", "L3-1"], "criterion": "cross_lesson_contradiction", "problem": "", "fix": "", "category": "flow_violation", "severity": "blocking" }
+    { "location": ["L1-2", "L3-1"], "criterion": "cross_lesson_contradiction", "problem": "", "fix": "", "category": "flow_violation", "severity": "blocking", "rule_ref": "file + câu rule (bắt buộc khi blocking)" }
   ]
 }
 ```

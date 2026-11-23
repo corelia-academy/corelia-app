@@ -35,6 +35,7 @@ frame.md           bước 3 (chỉ khi khóa dùng chung khung code)
 reviews/curriculum.json
 lessons/<lesson_id>.json
 reviews/<lesson_id>.json
+reviews/<id>.r<N>.json  (bản lưu từng vòng review của bước 4, 6, 7 với N từ 1; bản cuối vẫn là reviews/<id>.json)
 verification/<lesson_id>.md
 final_assignment.json
 run-log.jsonl      (script run-log.mjs ghi log các bước)
@@ -150,7 +151,7 @@ Với curriculum, kiểm cấu trúc gồm: mỗi outcome nằm trong `check_les
 
 **Mọi `blocking` đều bắt buộc sửa.** Review trả `needs_fix` khi còn một `blocking` bất kể category (xem phân loại trong `roles/06-lesson-review/common.md`). `minor` còn lại không chặn và được liệt kê ở báo cáo cuối; không mở vòng sửa chỉ vì `minor`.
 
-Sau mỗi review, coordinator chạy `node .claude/skills/course-author/scripts/review-lint.mjs .course-runs/<slug> <id>`; có dòng lỗi thì coi là `needs_fix` và gọi lại đúng child (reviewer nếu review thiếu, writer nếu còn issue phải sửa), kèm các dòng lỗi. Issue `blocking` của bước 7 quay lại child bước 5 của đúng bài được nêu, rồi review lại bài đó. `review-lint.mjs` kiểm cả `reviews/course.json`.
+Sau mỗi review (bước 4 `curriculum`, bước 6 `<lesson_id>`, bước 7 `course`), coordinator sao lưu kết quả vòng đó thành `reviews/<id>.r<N>.json` (với `N` bắt đầu từ `1`, tăng theo từng vòng) đồng thời vẫn giữ bản mới nhất ở `reviews/<id>.json`, rồi chạy `node .claude/skills/course-author/scripts/review-lint.mjs .course-runs/<slug> <id>`; có dòng lỗi thì coi là `needs_fix` và gọi lại đúng child (reviewer nếu review thiếu, writer nếu còn issue phải sửa), kèm các dòng lỗi. Issue `blocking` của bước 7 quay lại child bước 5 của đúng bài được nêu, rồi review lại bài đó. `review-lint.mjs` kiểm cả `reviews/course.json` và tự bỏ qua các file lịch sử `*.r<N>.json`.
 
 Lesson có sơ đồ: coordinator chạy thêm `deno run -A --no-config scripts/studio/diagram-lint.ts lessons/<lesson_id>.json`; còn dòng báo lỗi thì kết quả là không đạt, kèm đúng các dòng đó.
 

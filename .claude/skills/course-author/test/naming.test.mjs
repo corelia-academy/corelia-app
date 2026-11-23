@@ -13,6 +13,7 @@ import {
   LABEL_COLON_REGEX,
   loadForbiddenPrefixes,
 } from "../scripts/curriculum-lint.mjs";
+import { computeLabels } from "../scripts/labels-lib.mjs";
 
 const rootDir = path.resolve(".");
 const fixtureDir = path.join(rootDir, ".claude/skills/course-author/test/fixtures/naming-negative");
@@ -256,4 +257,25 @@ test("N-01: lesson-lint báo lỗi khi tên lesson trong file lesson không kh�
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+});
+
+test("T1: curriculum-lint và labels-lib giới hạn 26 module (Part A–Z), 27 module bị báo", () => {
+  const makeModules = (count) =>
+    Array.from({ length: count }, (_, idx) => ({
+      module_id: `M${idx + 1}`,
+      title: `Thực hiện tác vụ kỹ thuật số ${idx + 1}`,
+      lessons: [{ lesson_id: `L${idx + 1}-1`, title: `Phân tích tình huống số ${idx + 1}`, type: "article" }],
+    }));
+
+  const curr26 = { modules: makeModules(26), no_video_reason: "Không cần video" };
+  const probs26 = lintCurriculumData(curr26, { videos: [] });
+  assert.equal(probs26.filter((p) => p.includes("số-module")).length, 0);
+  const labels26 = computeLabels(curr26);
+  assert.equal(labels26.modules.M26, "Part Z");
+  assert.equal(labels26.lessons["L26-1"], "Part Z, Bài 1");
+
+  const curr27 = { modules: makeModules(27), no_video_reason: "Không cần video" };
+  const probs27 = lintCurriculumData(curr27, { videos: [] });
+  assert.ok(probs27.some((p) => p.includes("curriculum: số-module:") && p.includes("26")), probs27.join("; "));
+  assert.throws(() => computeLabels(curr27), /26/);
 });

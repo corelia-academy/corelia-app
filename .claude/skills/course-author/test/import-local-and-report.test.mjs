@@ -104,7 +104,7 @@ function createFixture(targetDir, { l2Verdict = "pass", l2Cycles = 1 } = {}) {
       JSON.stringify({
         verdict: l2Verdict,
         checks: STANDARD_CHECKS,
-        issues: [{ category: "factual_accuracy", severity: "blocking", description: "Sai kiến thức kỹ thuật" }],
+        issues: [{ category: "factual_accuracy", severity: "blocking", rule_ref: "roles/05-lesson/common.md: đối chiếu nguồn", description: "Sai kiến thức kỹ thuật" }],
       })
     );
   }
@@ -374,7 +374,7 @@ test("run-report: AC7 - mẫu run-report.md có đủ mục A6 và không chứa
       JSON.stringify(
         {
           verdict: "needs_fix",
-          issues: [{ severity: "blocking", summary: "Câu hỏi quiz sai đáp án" }],
+          issues: [{ severity: "blocking", rule_ref: "roles/05-lesson/quiz.md: một đáp án đúng", summary: "Câu hỏi quiz sai đáp án" }],
         },
         null,
         2
@@ -546,6 +546,7 @@ function createMultiModuleFixture(
             {
               category: "factual_accuracy",
               severity: "blocking",
+              rule_ref: "roles/05-lesson/common.md: đối chiếu nguồn",
               summary: "Lỗi nghiêm trọng",
               location: "Đoạn 1",
               problem: "Sai kiến thức kỹ thuật",

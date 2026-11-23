@@ -805,3 +805,27 @@ test("backlog-lint: có focus thì đề xuất open phải có path_nodes", () 
     "Phải báo thiếu path_nodes: " + res.problems.join("; ")
   );
 });
+
+test("T1: cho phép outcome dùng 'viết'/'sửa' ở mọi layer (không giới hạn language/core)", () => {
+  const mockMap = getMockSolanaMap();
+  const mapsBySlug = new Map([["solana", mockMap]]);
+  const data = {
+    focus: { paths: ["solana"] },
+    proposals: [
+      makeValidProposal({
+        slug: "solana-write-any-layer",
+        path: "solana",
+        nodes: ["accounts-model", "rust-basics", "anchor-programs", "token-program"],
+        modules: [
+          { node: "accounts-model", mechanism: "M1", app_use: ["A1"], pitfalls: ["P1"], outcome: "viết kiểm thử ước tính rent cho account" },
+          { node: "rust-basics", mechanism: "M2", app_use: ["A2"], pitfalls: ["P2"], outcome: "sửa lỗi ownership trong hàm xử lý" },
+          { node: "anchor-programs", mechanism: "M3", app_use: ["A3"], pitfalls: ["P3"], outcome: "viết handler anchor kiểm tra signer" },
+          { node: "token-program", mechanism: "M4", app_use: ["A4"], pitfalls: ["P4"], outcome: "viết lệnh mint token an toàn" },
+        ],
+      }),
+    ],
+  };
+
+  const res = lintBacklogData(data, { catalogData: mockCatalog, proposalDocContent: fixtureDoc, mapsBySlug });
+  assert.strictEqual(res.ok, true, "Outcome viết/sửa ở foundation/branch phải pass: " + res.problems.join("; "));
+});

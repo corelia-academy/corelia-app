@@ -369,3 +369,130 @@ test("review-lint: cấm code_exercise dùng not_run và cấm pass khi verifica
 
   fs.rmSync(tmpDir, { recursive: true, force: true });
 });
+
+test("T1: lesson-lint kiểm nhãn Part I/Part Z theo labels.json, không bắt nhầm từ chứa 'mày' và vẫn chặn xưng hô cấm", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "lesson-lint-t1-"));
+  try {
+    const lessonsDir = path.join(tmpDir, "lessons");
+    fs.mkdirSync(lessonsDir, { recursive: true });
+
+    const modules = Array.from({ length: 26 }, (_, idx) => ({
+      module_id: `M${idx + 1}`,
+      title: `Module ${idx + 1} hợp lệ`,
+      lessons: [{ lesson_id: `L${idx + 1}-1`, title: `Bài mở phần ${idx + 1}`, type: "article" }],
+    }));
+    fs.writeFileSync(path.join(tmpDir, "curriculum.json"), JSON.stringify({ modules }));
+    const resLabels = run(`node ${path.join(scriptsDir, "labels.mjs")} ${tmpDir}`);
+    assert.equal(resLabels.status, 0);
+
+    const makeArticle = (id, title, md) => ({
+      lesson_id: id,
+      title,
+      short_description: "Mô tả ngắn",
+      article: { description_markdown: md },
+    });
+
+    // Part I, Bài 1 và Part Z, Bài 1 có trong labels.json; "ta", "lông mày", "nhíu mày", "cau mày", "mày mò", "Mày mò" -> pass
+    fs.writeFileSync(
+      path.join(lessonsDir, "L1-1.json"),
+      JSON.stringify(
+        makeArticle(
+          "L1-1",
+          "Bài mở phần 1",
+          "Ta tự mày mò, nhíu mày hay cau mày trước kết quả lạ rồi đối chiếu lông mày trên sơ đồ. Mày mò tiếp theo Part I, Bài 1 và Part Z, Bài 1."
+        )
+      )
+    );
+    const resOk = run(`node ${path.join(scriptsDir, "lesson-lint.mjs")} ${tmpDir} L1-1`);
+    assert.equal(resOk.status, 0, resOk.stdout);
+
+    // Nhãn Part Z, Bài 99 không có trong labels.json -> bị báo
+    fs.writeFileSync(
+      path.join(lessonsDir, "L1-1.json"),
+      JSON.stringify(makeArticle("L1-1", "Bài mở phần 1", "Xem lại Part Z, Bài 99."))
+    );
+    const resBadLabel = run(`node ${path.join(scriptsDir, "lesson-lint.mjs")} ${tmpDir} L1-1`);
+    assert.equal(resBadLabel.status, 1);
+    assert.match(resBadLabel.stdout, /nhãn-bài:.*Part Z, Bài 99.*không có trong labels\.json/);
+
+    // Các xưng hô cấm do lint chặn: "mình sẽ", "tôi", "chúng tôi", "các em" -> vẫn bị báo
+    for (const bad of ["mình sẽ thử lại", "tôi nghĩ là đúng", "chúng tôi kiểm tra", "các em chú ý"]) {
+      fs.writeFileSync(
+        path.join(lessonsDir, "L1-1.json"),
+        JSON.stringify(makeArticle("L1-1", "Bài mở phần 1", `Ví dụ ${bad} ở đây.`))
+      );
+      const resBadPronoun = run(`node ${path.join(scriptsDir, "lesson-lint.mjs")} ${tmpDir} L1-1`);
+      assert.equal(resBadPronoun.status, 1, `Phải báo lỗi xưng hô cho "${bad}"`);
+      assert.match(resBadPronoun.stdout, /xưng-hô:/);
+    }
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("T1: review-lint bỏ qua *.r<N>.json và bắt blocking thiếu rule_ref", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "review-lint-t1-"));
+  try {
+    const revDir = path.join(tmpDir, "reviews");
+    fs.mkdirSync(revDir, { recursive: true });
+
+    const okChecks = [
+      "factual_accuracy",
+      "tool_versions",
+      "outcome_and_level",
+      "lesson_flow",
+      "verification",
+      "language",
+      "tone_and_flow",
+    ].map((c) => ({ criterion: c, result: "ok", basis: "ok", refs: [] }));
+
+    // 1. Chỉ có file lịch sử .r1.json, chưa có bản cuối -> không crash, ok: 0 review
+    fs.writeFileSync(path.join(revDir, "L1-1.r1.json"), JSON.stringify({ verdict: "needs_fix", checks: okChecks, issues: [] }));
+    const resOnlyHist = run(`node ${path.join(scriptsDir, "review-lint.mjs")} ${tmpDir}`);
+    assert.equal(resOnlyHist.status, 0, resOnlyHist.stdout);
+    assert.match(resOnlyHist.stdout, /ok: 0 review/);
+
+    // 2. Có bản cuối + .r1.json + .r2.json + lesson_id có dạng L1-r1 -> đếm đúng 2 review, bỏ qua .r<N>.json
+    fs.writeFileSync(path.join(revDir, "L1-1.r2.json"), JSON.stringify({ verdict: "needs_fix", checks: okChecks, issues: [] }));
+    fs.writeFileSync(path.join(revDir, "L1-1.json"), JSON.stringify({ verdict: "pass", checks: okChecks, issues: [] }));
+    fs.writeFileSync(path.join(revDir, "L1-r1.json"), JSON.stringify({ verdict: "pass", checks: okChecks, issues: [] }));
+    const resWithHist = run(`node ${path.join(scriptsDir, "review-lint.mjs")} ${tmpDir}`);
+    assert.equal(resWithHist.status, 0, resWithHist.stdout);
+    assert.match(resWithHist.stdout, /ok: 2 review/);
+
+    // 3. Review cũ có blocking thiếu rule_ref -> báo rõ, không crash; có rule_ref -> pass
+    fs.writeFileSync(
+      path.join(revDir, "L1-1.json"),
+      JSON.stringify({
+        verdict: "needs_fix",
+        checks: okChecks,
+        issues: [{ location: "article.description_markdown", problem: "Thiếu nguồn", fix: "Thêm nguồn", severity: "blocking" }],
+      })
+    );
+    const resMissingRef = run(`node ${path.join(scriptsDir, "review-lint.mjs")} ${tmpDir} L1-1`);
+    assert.equal(resMissingRef.status, 1);
+    assert.match(resMissingRef.stdout, /L1-1: issue: issues\[0\]: blocking thiếu rule_ref/);
+
+    fs.writeFileSync(
+      path.join(revDir, "L1-1.json"),
+      JSON.stringify({
+        verdict: "needs_fix",
+        checks: okChecks,
+        issues: [
+          {
+            location: "article.description_markdown",
+            problem: "Thiếu nguồn",
+            fix: "Thêm nguồn",
+            severity: "blocking",
+            rule_ref: "roles/05-lesson/common.md: Phát biểu thực tế chỉ lấy từ key_points và nguồn của research",
+          },
+          { location: "article.description_markdown", problem: "Gợi ý diễn đạt", fix: "Sửa câu", severity: "minor" },
+        ],
+      })
+    );
+    const resValidRef = run(`node ${path.join(scriptsDir, "review-lint.mjs")} ${tmpDir} L1-1`);
+    assert.equal(resValidRef.status, 0, resValidRef.stdout);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

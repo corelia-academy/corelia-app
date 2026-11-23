@@ -26,7 +26,7 @@ Mỗi tiêu chí có đúng một mục trong `checks`:
 
 ## Issue
 
-Mỗi issue có `location` (đúng một ID), `criterion`, `problem`, `fix`, `category`, `severity`.
+Mỗi issue có `location` (đúng một ID), `criterion`, `problem`, `fix`, `category`, `severity`; riêng issue `severity: "blocking"` bắt buộc có `rule_ref` trích đúng rule bị vi phạm (tên file + câu rule). Không trích được rule cụ thể thì xếp là `minor`.
 
 Chỉ các category sau được `blocking`: `factual_inaccuracy`, `wrong_source`, `outcome_mismatch`, `flow_violation`, `unsupported_platform_format`, `missing_safety_warning`. Các category `insufficient_description`, `style_or_wording`, `other` luôn là `minor`.
 
@@ -43,7 +43,7 @@ Liệt kê mọi issue blocking trong một lần review. Khi nhận `previous_r
 ```json
 { "verdict": "pass|needs_fix",
   "checks": [{ "criterion": "alignment", "result": "ok|issue|unverified", "basis": "", "refs": ["O1"] }],
-  "issues": [{ "location": "L1-2", "criterion": "", "problem": "", "fix": "", "category": "", "severity": "blocking|minor" }],
+  "issues": [{ "location": "L1-2", "criterion": "", "problem": "", "fix": "", "category": "", "severity": "blocking|minor", "rule_ref": "file + câu rule (bắt buộc khi blocking)" }],
   "needs_research": [] }
 ```
 

@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 export const MAX_VIDEOS_PER_MODULE = 1;
 export const MAX_VIDEO_SEGMENT_SECONDS = 720;
 export const MAX_FULL_VIDEO_SECONDS = 900;
+export const MAX_MODULES = 26;
 export const MAX_LESSON_TITLE_CHARS = 60; // mặc định chưa hiệu chỉnh
 export const MAX_MODULE_TITLE_CHARS = 50; // mặc định chưa hiệu chỉnh
 export const MAX_MODULE_TITLE_LENGTH = MAX_MODULE_TITLE_CHARS;
@@ -73,7 +74,16 @@ export function lintCurriculumData(curriculum, research, options = {}) {
   const validMentalModels = new Set(mentalModels.map((m) => m.trim()));
   const referencedMentalModels = new Set();
 
-  for (const mod of curriculum?.modules ?? []) {
+  const modules = curriculum?.modules ?? [];
+  if (modules.length > MAX_MODULES) {
+    add(
+      "curriculum",
+      "số-module",
+      `khóa có ${modules.length} module, vượt giới hạn tối đa ${MAX_MODULES} (Part A–Z)`,
+    );
+  }
+
+  for (const mod of modules) {
     // A-08: Kiểm tra model_ref và mental_model của module
     if (hasMentalModels) {
       if (typeof mod.model_ref !== "string" || !mod.model_ref.trim()) {

@@ -32,8 +32,9 @@ export const P1_OBSERVABLE_ACTIONS = [
   "chẩn đoán",
   "chọn",
   "thiết kế",
+  "viết",
+  "sửa",
 ];
-export const P1_CODE_ACTIONS = ["viết", "sửa"];
 
 export const SHORTLIST_CRITERIA_KEYS = [
   "continues_catalog",

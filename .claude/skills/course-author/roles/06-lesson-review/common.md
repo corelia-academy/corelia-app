@@ -15,20 +15,20 @@ Mỗi tiêu chí có đúng một mục trong `checks`:
 | `outcome_and_level` | Lesson dạy/kiểm đủ outcome của nó, đúng trình độ, dễ hiểu |
 | `frame_consistency` | Khóa có dùng `frame.md` (nếu các bài code dùng chung khung) hoặc bài kề: tên file/module, kiểu, biến thể, chữ ký, chuỗi in ra và import khớp `frame.md` (khi có khung) và các bài kề; code và output trong bài ghép được với bài trước (đặt file ghép thử nếu cần). Lệch làm người học viết hoặc đọc code không biên dịch hay ra output khác bài kề: `flow_violation`, `blocking`; chỉ lệch chữ: `minor` |
 | `verification` | Mọi bước có kết quả `pass`, hoặc `not_run` kèm lý do hợp lệ; kết quả trong bài khớp output thật |
-| `language` | Tiếng Việt rõ, thuật ngữ nhất quán, xưng hô đúng mục Giọng văn trong `writing.md` (bạn / chúng ta / ta / hãy; không "mình", "tôi", "chúng tôi"). Nhắc bài khác đúng nhãn app ("Part A, Bài 2") và khớp bảng nhãn; không có mã nội bộ (`lesson_id`, `module_id`, `source_ids`) trong chữ người học (vi phạm: `minor`, `style_or_wording`) |
+| `language` | Tiếng Việt rõ, thuật ngữ nhất quán, xưng hô `"mày"`, `"m"` không lọt (lint bỏ qua để tránh nhầm ký hiệu hoặc từ như "lông mày", "mày mò"), nhắc bài khác đúng nội dung ("nhãn trỏ nhầm bài"). Mã nội bộ, nhãn không có trong `labels.json` và xưng hô cấm (`"mình"`, `"tôi"`, `"chúng tôi"`, `"các em"`) do `lesson-lint.mjs` kiểm; reviewer không chấm lại |
 | `tone_and_flow` | Văn đọc như người hướng dẫn nói chuyện: câu đủ chủ vị, có từ nối giữa câu và đoạn, mỗi đoạn có câu mở và câu chuyển, nêu lý do trước thao tác. Không có chuỗi ba câu cụt liên tiếp, không có đoạn chỉ là danh sách cụt thiếu câu dẫn |
 
 `result` là `ok`, `issue` hoặc `unverified`. `basis` tối đa 160 ký tự. `refs` là đường dẫn field có thật trong lesson (ví dụ `quiz.questions[2].options`). `verified_by` là `tool`, `source` hoặc `reasoning`.
 
 ## Issue
 
-Mỗi issue có `location` (một đường dẫn field), `criterion`, `problem`, `fix`, `category`, `severity`, `verified_by`.
+Mỗi issue có `location` (một đường dẫn field), `criterion`, `problem`, `fix`, `category`, `severity`, `verified_by`; riêng issue `severity: "blocking"` bắt buộc có `rule_ref` trích đúng rule bị vi phạm (tên file + câu rule).
 
-**Phân loại.** Mọi vi phạm một quy tắc viết bằng chữ trong `principles.md`, `writing.md`, `platform.md`, `roles/05-lesson/` hoặc `frame.md` là `blocking`, bất kể category (chọn category đúng nhất, kể cả `style_or_wording`, `insufficient_description`, `other`). `minor` chỉ còn cho `language`, `tone_and_flow` và bố cục sơ đồ (gợi ý không vi phạm quy tắc nào và không làm người học hiểu sai, làm sai hay đọc sai). Nghi ngờ giữa hai mức thì chọn `blocking`.
+**Phân loại.** Mọi vi phạm một quy tắc viết bằng chữ trong `principles.md`, `writing.md`, `platform.md`, `roles/05-lesson/` hoặc `frame.md` là `blocking`, bất kể category (chọn category đúng nhất, kể cả `style_or_wording`, `insufficient_description`, `other`), với điều kiện trích được đúng `rule_ref` và `location`. `minor` dành cho `tone_and_flow` (trừ xưng hô sai), bố cục sơ đồ, gợi ý không vi phạm quy tắc nào và không làm người học hiểu sai, làm sai hay đọc sai, hoặc issue không trích được `rule_ref` cụ thể.
 
 Luôn là `blocking`:
 
-- Xưng hô sai ("ta" tự xưng, "mình", "tôi", "chúng tôi"), mã nội bộ trong chữ người học, nhãn "Part X, Bài N" không có trong bảng nhãn hoặc trỏ nhầm bài.
+- Xưng hô `"mày"`, `"m"` hoặc nhắc nhãn `"Part X, Bài N"` trỏ nhầm nội dung bài (phần ngữ nghĩa lint không bắt được). Các lỗi mã nội bộ trong chữ người học, nhãn `"Part X, Bài N"` không có trong bảng nhãn và xưng hô cấm (`"mình"`, `"tôi"`, `"chúng tôi"`, `"các em"`) là `blocking` do `scripts/lesson-lint.mjs` chặn trước vòng review; reviewer không chấm lại.
 - Lệch `frame.md` hoặc bài kề: tên file/module, kiểu, biến thể, chữ ký, chuỗi in ra, chỗ đặt định nghĩa; câu nói code ở "cuối Part X" mà bài đó đặt khác.
 - Bài `code_exercise` thiếu trường `reinforces` hoặc là bước dựng tính năng thay vì củng cố mô hình tư duy; bài không dùng `frame.md` thì bỏ qua lỗi lệch `frame.md`.
 - Khái niệm, cú pháp hoặc ký hiệu dùng mà chưa giải thích (gộp một issue, nêu từng tên).
@@ -56,7 +56,7 @@ Liệt kê mọi issue blocking trong một lần review. Khi nhận `previous_r
 ```json
 { "verdict": "pass|needs_fix",
   "checks": [{ "criterion": "factual_accuracy", "result": "ok|issue|unverified", "basis": "", "refs": [""], "verified_by": "tool|source|reasoning" }],
-  "issues": [{ "location": "", "criterion": "", "problem": "", "fix": "", "category": "", "severity": "blocking|minor", "verified_by": "" }] }
+  "issues": [{ "location": "", "criterion": "", "problem": "", "fix": "", "category": "", "severity": "blocking|minor", "rule_ref": "file + câu rule (bắt buộc khi blocking)", "verified_by": "" }] }
 ```
 
 `verdict` là `pass` khi không có issue blocking hợp lệ, không có check `unverified` (trừ ngoại lệ `verification` có `not_run` kèm lý do), và không có issue thuộc 5 criteria cốt lõi.

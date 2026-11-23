@@ -21,7 +21,6 @@ import {
   TOOLING_KEYWORDS,
   matchesToolingKeyword,
   P1_OBSERVABLE_ACTIONS,
-  P1_CODE_ACTIONS,
   getFocusPaths,
   getFocusEntries,
 } from "./constants.mjs";
@@ -41,7 +40,6 @@ export {
   COURSE_MAX_NODES,
   TOOLING_KEYWORDS,
   P1_OBSERVABLE_ACTIONS,
-  P1_CODE_ACTIONS,
   getFocusPaths,
 };
 
@@ -988,23 +986,12 @@ export function lintBacklogData(backlogData, { catalogData = null, proposalDocCo
               } else {
                 const outcomeLower = mod.outcome.toLowerCase();
                 const matchesObservable = P1_OBSERVABLE_ACTIONS.some((act) => outcomeLower.includes(act));
-                const matchesCode = P1_CODE_ACTIONS.some((act) => outcomeLower.includes(act));
-                if (!matchesObservable && !matchesCode) {
+                if (!matchesObservable) {
                   add(
                     slug,
                     "modules-outcome",
-                    `modules[${mIdx}].outcome "${mod.outcome}" phải là hành động quan sát được theo P1 (dự đoán, giải thích, chẩn đoán, chọn, thiết kế)`
+                    `modules[${mIdx}].outcome "${mod.outcome}" phải là hành động quan sát được theo P1 (dự đoán, giải thích, chẩn đoán, chọn, thiết kế, viết, sửa)`
                   );
-                } else if (matchesCode) {
-                  const matchedNode = mapData ? (mapData.nodes || []).find((n) => n.id === mod.node) : null;
-                  const isLanguageOrCore = matchedNode && (matchedNode.layer === "language" || matchedNode.layer === "core");
-                  if (!isLanguageOrCore) {
-                    add(
-                      slug,
-                      "modules-outcome",
-                      `modules[${mIdx}].outcome "${mod.outcome}" dùng hành động "viết/sửa" chỉ được phép cho ô ở layer language hoặc core (ô "${mod.node}" ở layer "${matchedNode?.layer || "không rõ"}")`
-                    );
-                  }
                 }
               }
             }

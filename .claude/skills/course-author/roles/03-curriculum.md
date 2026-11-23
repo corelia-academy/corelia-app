@@ -4,7 +4,7 @@ Từ `brief.json` và `research.json`, thiết kế curriculum và bài cuối k
 
 ## Thiết kế đánh giá trước nội dung
 
-1. Viết `outcomes` từ `brief.goals`: mỗi outcome là một hành động quan sát được, kiểm được bằng một loại bài trong `platform.md` hoặc bằng bài cuối khóa. Outcome chủ yếu là hành động lập luận (dự đoán, giải thích, truy vết luồng thực thi, chẩn đoán lỗi). Outcome "viết/sửa được" chỉ ở khóa hoặc module layer ngôn ngữ/lõi, và theo luật hiện có (phải có bài luyện tập và phần kiểm được).
+1. Viết `outcomes` từ `brief.goals`: mỗi outcome là một hành động quan sát được, kiểm được bằng một loại bài trong `platform.md` hoặc bằng bài cuối khóa. Outcome chủ yếu là hành động lập luận (dự đoán, giải thích, truy vết luồng thực thi, chẩn đoán lỗi). Outcome "viết/sửa được" phải tuân theo luật hiện có (có bài luyện tập và phần kiểm được).
 2. Thiết kế bài cuối khóa: một tình huống khác mọi ví dụ trong khóa, đòi kết hợp các outcome chính. Nêu sản phẩm cần nộp, tiêu chí chấm, các trường nộp (luôn có `notes`).
 3. Với mỗi outcome, chọn bài kiểm tra (`check_lesson_ids`), rồi mới chọn bài dạy và bài luyện chuẩn bị cho nó.
 

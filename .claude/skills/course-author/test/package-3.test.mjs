@@ -221,6 +221,10 @@ test("W-02: mỗi dòng > 25 ký tự của 2 file gốc xuất hiện nguyên v
     // L19, L37: Quiz bỏ tiêu chí độ dài phương án; review chấm câu hỏi có cơ sở, nhiễu có lý do loại trừ (roles/06-lesson-review/quiz.md)
     "| `answers` | Quiz một đáp án đúng, không mơ hồ, giải thích từng phương án nhiễu; các phương án cùng độ dài, đáp án đúng không dài nhất, vị trí đáp án đúng trải đều; mỗi outcome của quiz được kiểm đủ các vế (thiếu một vế: `outcome_mismatch`, `blocking`). Code: một tổ hợp `accepted_answers` không biên dịch được là `wrong_answer`, `blocking`; instructions `fill` hứa app chạy test là `verification_mismatch`, `blocking`. `accepted_answers` và test không từ chối cách viết đã dạy; gợi ý không lộ đáp án. `fill` có 1–5 chỗ điền chỉ ở phần cốt lõi; `edit` chỉ khi test so khớp chuỗi chấm đáng tin (logic nhiều tầng hoặc nhiều lời giải đúng mà test chuỗi không phân biệt được: `unsupported_platform_format`, `blocking`) |",
     "- Quiz: đáp án đúng dài nhất hoặc ngắn bất thường so với nhiễu, đáp án đúng dồn một vị trí, explanation tự mâu thuẫn, thiếu câu curriculum yêu cầu cho outcome, khẳng định tuyệt đối vượt nguồn hoặc phản ví dụ hiển nhiên.",
+    // T1: bắt buộc rule_ref cho blocking (bỏ câu nghi ngờ chọn blocking), bỏ cấm "ta", tách ranh giới lint vs semantic
+    "Mỗi issue có `location` (một đường dẫn field), `criterion`, `problem`, `fix`, `category`, `severity`, `verified_by`.",
+    "- Xưng hô sai (\"ta\" tự xưng, \"mình\", \"tôi\", \"chúng tôi\"), mã nội bộ trong chữ người học, nhãn \"Part X, Bài N\" không có trong bảng nhãn hoặc trỏ nhầm bài.",
+    "\"issues\": [{ \"location\": \"\", \"criterion\": \"\", \"problem\": \"\", \"fix\": \"\", \"category\": \"\", \"severity\": \"blocking|minor\", \"verified_by\": \"\" }] }",
   ]);
 
   const missing05 = [];

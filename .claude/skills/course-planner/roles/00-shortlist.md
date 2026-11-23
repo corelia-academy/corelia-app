@@ -17,7 +17,7 @@ Tham khảo mẫu chuẩn tại `.claude/skills/course-author/references/exempla
 
 2. **Ràng buộc nội dung và bài cuối khóa**:
    - **Nội dung thực chiến**: Dạy cơ chế gốc → cách dùng khi build app → bẫy/bảo mật hay gặp → code để củng cố. Tuyệt đối không dạy lý thuyết không dùng tới, không làm khóa cài công cụ, không hướng dẫn dựng tính năng từng bước một cách máy móc.
-   - **Outcome của từng module**: BẮT BUỘC là hành động quan sát được theo Nguyên tắc 1 (dự đoán, giải thích, chẩn đoán, chọn, thiết kế). Hành động "viết" hoặc "sửa" chỉ được dùng cho ô thuộc layer `language` hoặc `core`.
+   - **Outcome của từng module**: BẮT BUỘC là hành động quan sát được, kiểm được theo Nguyên tắc 1 (dự đoán, giải thích, chẩn đoán, chọn, thiết kế, viết, sửa).
    - **Sản phẩm cuối khóa (`final_product`)**: Một tình huống app mới và sản phẩm nộp kèm trường `notes` giải thích các lựa chọn kỹ thuật. Viết mã nguồn chỉ là một phần để chứng minh thiết kế chạy được, không phải toàn bộ bài cuối khóa.
    - Các trường nộp bài hợp lệ theo `platform.md`: `github_url`, `deployment_url`, `contract_address`, `transaction_url`, `demo_url`, `notes`. Tuyệt đối không dùng tên trường sai chuẩn như `testnet_tx_hash` hay `deployed_url`.
    - **Tiêu chí `showable_product`**: Bài cuối khóa nộp được và chấm được theo rubric công bố rõ ràng.

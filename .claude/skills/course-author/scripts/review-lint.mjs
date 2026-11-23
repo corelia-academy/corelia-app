@@ -15,11 +15,13 @@ if (!fs.existsSync(reviewsDir)) {
   process.exit(1);
 }
 
+const HISTORY_REVIEW_REGEX = /\.r\d+\.json$/i;
+
 let ids = only.length
   ? only
   : fs
       .readdirSync(reviewsDir)
-      .filter((f) => f.endsWith(".json"))
+      .filter((f) => f.endsWith(".json") && !HISTORY_REVIEW_REGEX.test(f))
       .map((f) => f.replace(/\.json$/, ""));
 
 // Sắp xếp ids: curriculum trước, course, rồi đến các lesson
@@ -285,6 +287,10 @@ for (const id of ids) {
   for (let i = 0; i < issues.length; i++) {
     const is = issues[i];
     const idxStr = `issues[${i}]`;
+    if (!is || typeof is !== "object") {
+      add(id, "issue", `${idxStr}: phần tử issue không phải object`);
+      continue;
+    }
     const hasValidLocation =
       (typeof is.location === "string" && is.location.trim().length > 0) ||
       (Array.isArray(is.location) &&
@@ -298,6 +304,11 @@ for (const id of ids) {
     }
     if (!is.fix || typeof is.fix !== "string" || !is.fix.trim()) {
       add(id, "issue", `${idxStr}: thiếu fix`);
+    }
+    if (is.severity === "blocking") {
+      if (typeof is.rule_ref !== "string" || !is.rule_ref.trim()) {
+        add(id, "issue", `${idxStr}: blocking thiếu rule_ref (phải trích tên file và câu rule bị vi phạm)`);
+      }
     }
   }
 }

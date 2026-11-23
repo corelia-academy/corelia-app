@@ -117,7 +117,7 @@ test("E-05: course-status trên fixture dở dang nhận diện đủ 5 trạng 
     fs.writeFileSync(path.join(tmpDir, "verification", "L1-4.md"), "# Tự review\nĐầy đủ tiêu chí.");
     fs.writeFileSync(
       path.join(tmpDir, "reviews", "L1-4.json"),
-      JSON.stringify({ verdict: "needs_fix", issues: [{ category: "factual_accuracy", severity: "blocking", description: "Sai thông tin" }] })
+      JSON.stringify({ verdict: "needs_fix", issues: [{ category: "factual_accuracy", severity: "blocking", rule_ref: "roles/05-lesson/common.md: đối chiếu nguồn", description: "Sai thông tin" }] })
     );
     const runLogs = [
       JSON.stringify({ step: 6, lesson_id: "L1-4", event: "end" }),
@@ -371,7 +371,7 @@ test("E-05: course-status đọc action=end từ run-log.mjs, bỏ qua rerun và
     });
     const makeNeedsFix = () => ({
       verdict: "needs_fix",
-      issues: [{ category: "factual_accuracy", severity: "blocking", description: "Cần sửa" }],
+      issues: [{ category: "factual_accuracy", severity: "blocking", rule_ref: "roles/05-lesson/common.md: đối chiếu nguồn", description: "Cần sửa" }],
     });
 
     fs.writeFileSync(path.join(tmpDir, "lessons", "L1-1.json"), JSON.stringify(makeArticle("L1-1")));
@@ -441,6 +441,60 @@ test("E-05: course-status đọc action=end từ run-log.mjs, bỏ qua rerun và
     assert.equal(res.status, 0);
     data = JSON.parse(res.stdout);
     assert.equal(data.lessons.find((l) => l.lesson_id === "L1-3").status, "chờ_review");
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("T1: course-status bỏ qua reviews/*.r<N>.json và xử lý khi chỉ có file vòng", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "course-status-t1-"));
+  try {
+    fs.mkdirSync(path.join(tmpDir, "lessons"), { recursive: true });
+    fs.mkdirSync(path.join(tmpDir, "reviews"), { recursive: true });
+
+    fs.writeFileSync(
+      path.join(tmpDir, "curriculum.json"),
+      JSON.stringify({
+        modules: [
+          {
+            module_id: "M1",
+            lessons: [
+              { lesson_id: "L1-1", title: "Bài đã xong", type: "article" },
+              { lesson_id: "L1-2", title: "Bài chỉ có file vòng", type: "article" },
+            ],
+          },
+        ],
+      })
+    );
+    const makeArt = (id, title) => ({ lesson_id: id, title, article: { description_markdown: "Bạn hãy học bài này." } });
+    fs.writeFileSync(path.join(tmpDir, "lessons", "L1-1.json"), JSON.stringify(makeArt("L1-1", "Bài đã xong")));
+    fs.writeFileSync(path.join(tmpDir, "lessons", "L1-2.json"), JSON.stringify(makeArt("L1-2", "Bài chỉ có file vòng")));
+
+    const okChecks = [
+      "factual_accuracy",
+      "tool_versions",
+      "outcome_and_level",
+      "lesson_flow",
+      "learnability",
+      "diagrams",
+      "verification",
+      "language",
+      "tone_and_flow",
+    ].map((c) => ({ criterion: c, result: "ok", basis: "ok", refs: [] }));
+
+    // L1-1 có đủ .r1, .r2 và bản cuối pass
+    fs.writeFileSync(path.join(tmpDir, "reviews", "L1-1.r1.json"), JSON.stringify({ verdict: "needs_fix", checks: okChecks, issues: [] }));
+    fs.writeFileSync(path.join(tmpDir, "reviews", "L1-1.r2.json"), JSON.stringify({ verdict: "pass", checks: okChecks, issues: [] }));
+    fs.writeFileSync(path.join(tmpDir, "reviews", "L1-1.json"), JSON.stringify({ verdict: "pass", checks: okChecks, issues: [] }));
+    // L1-2 chỉ có .r1.json, chưa có bản cuối
+    fs.writeFileSync(path.join(tmpDir, "reviews", "L1-2.r1.json"), JSON.stringify({ verdict: "needs_fix", checks: okChecks, issues: [] }));
+
+    const res = run(`node ${path.join(scriptsDir, "course-status.mjs")} ${tmpDir} --json`);
+    assert.equal(res.status, 0, res.stdout + res.stderr);
+    const data = JSON.parse(res.stdout);
+    assert.equal(data.lessons.length, 2);
+    assert.equal(data.lessons.find((l) => l.lesson_id === "L1-1")?.status, "đạt");
+    assert.equal(data.lessons.find((l) => l.lesson_id === "L1-2")?.status, "chờ_review");
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

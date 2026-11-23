@@ -1,6 +1,8 @@
 // .claude/skills/course-author/scripts/labels-lib.mjs
 // Module dùng chung tính toán nhãn Part/Bài, phát hiện tham chiếu đến bài kẹt và cập nhật nhãn hiển thị.
 
+export const MAX_PARTS = 26;
+
 export function computeLabels(curriculum, options = {}) {
   const filterLessonId = options.filterLessonId || (() => true);
   const omitEmptyModules = Boolean(options.omitEmptyModules);
@@ -20,7 +22,11 @@ export function computeLabels(curriculum, options = {}) {
       continue;
     }
 
-    const partLetter = String.fromCharCode(65 + activePartIdx); // A, B, C...
+    if (activePartIdx >= MAX_PARTS) {
+      throw new Error(`Số phần vượt giới hạn ${MAX_PARTS} (Part A–Z)`);
+    }
+
+    const partLetter = String.fromCharCode(65 + activePartIdx); // A–Z
     const partLabel = `Part ${partLetter}`;
     if (mod.module_id) {
       labels.modules[mod.module_id] = partLabel;
