@@ -4,26 +4,9 @@
 
 export const VALID_PROPOSAL_STATUSES = new Set(["open", "chosen", "rejected", "produced"]);
 
-// Ràng buộc quy mô khóa học gom nhiều ô của map (AC-01 -> AC-07)
+// Ràng buộc quy mô khóa học gom nhiều ô của map (T5b sẽ dọn cùng backlog/rank/next)
 export const COURSE_MIN_NODES = 3;
 export const COURSE_MAX_NODES = 7;
-
-// Danh sách từ khóa nhận diện ô công cụ/môi trường (V-12: bỏ các từ khóa chung chung, chỉ giữ từ khóa cài đặt/công cụ)
-export const TOOLING_KEYWORDS = [
-  "cài đặt",
-  "cấu hình môi trường",
-  "setup",
-  "install",
-  "installation",
-  "tooling",
-];
-
-export function matchesToolingKeyword(text, keyword) {
-  if (!text || typeof text !== "string") return false;
-  const escaped = keyword.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const regex = new RegExp(`(^|[^\\p{L}\\p{N}_])${escaped}($|[^\\p{L}\\p{N}_])`, "iu");
-  return regex.test(text);
-}
 
 // Hành động quan sát được theo P1 cho outcome của module
 export const P1_OBSERVABLE_ACTIONS = [
@@ -58,7 +41,7 @@ export const MAP_LAYERS = {
 
 export const MAP_STATUSES = new Set(["draft", "approved"]);
 
-export const MAP_COVERAGE_STATUSES = new Set(["empty", "partial", "covered"]);
+export const MAP_TOPIC_MARKS = new Set(["essential", "optional"]);
 
 export const KNOWN_BAD_TOOLS = {
   "solana-cli": "solana",

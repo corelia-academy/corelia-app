@@ -21,7 +21,7 @@ Skill không ghi cơ sở dữ liệu và không import khóa học lên hệ th
 Tất cả dữ liệu được lưu trong thư mục `.course-plan/` ở gốc repo:
 
 - `.course-plan/backlog.json`: Danh sách backlog duy nhất lưu toàn bộ đề xuất khóa học (đang mở `open`, đã chọn `chosen`, đã bị loại `rejected`, đã sản xuất `produced`). Chứa trường `focus: { "paths": ["..."] }` hoặc `null`. Do role `00-shortlist.md` bổ sung đề xuất gom 3–7 ô cho các ô sẵn sàng của các map đang focus, script `rank.mjs` xếp hạng đề xuất `open`.
-- `.course-plan/paths/<slug>.json`: Bản đồ kỹ năng (Skill Map) thuộc một trong 3 loại: `ecosystem`, `role`, `skill`. Do role `01-path.md` dựng từ tài liệu chính thức, coordinator tự động kiểm tra và chuyển sang `status: "approved"` khi đạt kiểm tra.
+- `.course-plan/paths/<slug>.json`: Bản đồ kỹ năng (Skill Map) cho một khóa học trọn vẹn thuộc một trong 3 loại `ecosystem`, `role`, `skill`, tổ chức theo `phases[]` (đơn vị sản xuất, gồm các `topics[]` `essential`/`optional`). Do role `01-path.md` dựng từ tài liệu chính thức, coordinator tự động kiểm tra và chuyển sang `status: "approved"` khi đạt kiểm tra.
 - `.course-plan/catalog.json`: Bản chụp catalog hiện có (sinh bởi `scripts/catalog-snapshot.mjs`, không sửa tay).
 - `.course-plan/evaluations/<slug>.json`: Đánh giá chi tiết từng ứng viên khóa học (do role `02-candidate.md` lập).
 - `.course-plan/decisions/<YYYY-MM-DD>-<n>.json`: Nhật ký quyết định của từng phiên chạy `scripts/next.mjs`.
@@ -48,18 +48,18 @@ Script quét toàn bộ thư mục `.course-runs/*/` và `.course-plan/catalog-e
 ### Bước 2: Kiểm tra và Dựng Skill Map Focus (AC-06)
 1. Đọc trường `focus` trong `.course-plan/backlog.json` (`focus.paths` hoặc `focus.path` cũ).
 2. Nếu có `focus.paths`:
-   - Xác định danh sách các map còn thiếu file `.course-plan/paths/<map-slug>.json`.
+   - Xác định danh sách các map còn thiếu file `.course-plan/paths/<map-slug>.json` (hoặc map legacy cần dựng lại theo schema `phases`/`topics`).
    - **Dựng tối đa 3 map còn thiếu mỗi lần chạy** theo đúng thứ tự trong danh sách:
      - Với mỗi map cần dựng (tối đa 3 map):
-       - Chạy role `roles/01-path.md` để nghiên cứu tài liệu chính thức và dựng map (ban đầu ở `status: "draft"`).
+       - Chạy role `roles/01-path.md` để nghiên cứu tài liệu chính thức/roadmap và dựng map theo schema `phases[]` → `topics[]` (ban đầu ở `status: "draft"`).
        - Coordinator chạy kiểm tra tự động:
          1. `node .claude/skills/course-planner/scripts/plan-lint.mjs .course-plan/paths/<map-slug>.json`
-         2. `node .claude/skills/course-planner/scripts/evidence-check.mjs .course-plan/paths/<map-slug>.json`
+         2. `node .claude/skills/course-planner/scripts/evidence-check.mjs .course-plan/paths/<map-slug>.json` (kiểm cả `sources` cấp map lẫn `phases[].topics[].sources[]`)
        - Nếu cả hai kiểm tra đạt: Coordinator tự động đặt `status: "approved"`.
        - Nếu không đạt sau 2 lần sửa: giữ `draft` và ghi lỗi vào báo cáo.
    - Các map còn thiếu tiếp theo vượt quá trần 3 map được ghi nhận vào báo cáo phiên để tiếp tục xử lý ở lần chạy sau.
 3. Với các map đã có sẵn:
-   - Nếu `status === "approved"`: tái sử dụng, không sinh lại.
+   - Nếu `status === "approved"` và đạt `plan-lint.mjs`: tái sử dụng, không sinh lại.
    - Nếu `status === "draft"` có sẵn: coordinator không tự duyệt và báo giữ lại.
 
 ### Bước 3: Quản lý Backlog và Xếp hạng Đề xuất

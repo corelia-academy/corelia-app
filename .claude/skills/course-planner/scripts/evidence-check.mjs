@@ -129,6 +129,17 @@ export function extractUrlsFromData(data, filePath = "") {
       }
     });
   }
+  if (Array.isArray(data.phases)) {
+    data.phases.forEach((phase, phIdx) => {
+      if (!Array.isArray(phase?.topics)) return;
+      phase.topics.forEach((topic, tIdx) => {
+        if (!Array.isArray(topic?.sources)) return;
+        topic.sources.forEach((u, sIdx) => {
+          add(u, `phases[${phIdx}].topics[${tIdx}].sources[${sIdx}]`);
+        });
+      });
+    });
+  }
   if (Array.isArray(data.why_now?.urls)) {
     data.why_now.urls.forEach((u, idx) => {
       add(u, `why_now.urls[${idx}]`, {

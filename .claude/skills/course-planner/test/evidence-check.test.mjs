@@ -264,3 +264,68 @@ test("evidence-check: AC-09 - trích xuất URL từ backlog.json chỉ kiểm t
   assert.strictEqual(urls.includes("https://example.com/produced-why"), false, "Không kiểm tra produced why_now");
   assert.strictEqual(urls.includes("https://example.com/produced-alt"), false, "Không kiểm tra produced alternatives");
 });
+
+test("evidence-check: T5a - trích xuất và kiểm tra đủ sources cấp map và phases[].topics[].sources[] (không bắt quote cho topic)", async () => {
+  const newMapData = {
+    slug: "solana",
+    kind: "ecosystem",
+    entry: "Solana",
+    sources: [
+      {
+        url: "https://example.com/map-root",
+        quote: "Official Solana architecture overview",
+        observed_on: "2026-11-23"
+      }
+    ],
+    phases: [
+      {
+        id: "phase-1",
+        title: "Phase 1",
+        goal: "Học xong thiết kế được account",
+        topics: [
+          {
+            id: "accounts-model",
+            title: "Accounts Model",
+            mark: "essential",
+            sources: [
+              "https://example.com/topic-1",
+              "https://example.com/topic-2"
+            ]
+          },
+          {
+            id: "pda",
+            title: "PDA",
+            mark: "optional",
+            sources: ["https://example.com/topic-3"]
+          }
+        ]
+      }
+    ]
+  };
+
+  const extracted = extractUrlsFromData(newMapData, "paths/solana.json");
+  assert.strictEqual(extracted.length, 4);
+  assert.deepEqual(
+    extracted.map((x) => [x.field, x.url]),
+    [
+      ["sources[0].url", "https://example.com/map-root"],
+      ["phases[0].topics[0].sources[0]", "https://example.com/topic-1"],
+      ["phases[0].topics[0].sources[1]", "https://example.com/topic-2"],
+      ["phases[0].topics[1].sources[0]", "https://example.com/topic-3"],
+    ]
+  );
+
+  const mockFetch = async (url) => {
+    if (url === "https://example.com/topic-2") {
+      return { status: 404, ok: false, text: async () => "Not Found" };
+    }
+    return { status: 200, ok: true, text: async () => "<html><body>Documentation page without quote</body></html>" };
+  };
+
+  const checked = await checkUrls(extracted, { fetchFn: mockFetch });
+  assert.strictEqual(checked.total, 4);
+  assert.strictEqual(checked.passed, 3);
+  assert.strictEqual(checked.failed, 1);
+  assert.strictEqual(checked.errors[0].url, "https://example.com/topic-2");
+  assert.strictEqual(checked.errors[0].field, "phases[0].topics[0].sources[1]");
+});
