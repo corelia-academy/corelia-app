@@ -33,17 +33,25 @@ function runScriptAndCollect(
     .filter(Boolean);
 }
 
-function detectCoordinatorException(revJson: Record<string, unknown>): string | null {
+export function detectCoordinatorException(revJson: Record<string, unknown>): string | null {
   const verdict = typeof revJson.verdict === "string" ? revJson.verdict : "";
-  const summary = typeof revJson.summary === "string" ? revJson.summary : "";
-  const hay = `${verdict} ${summary}`.toLowerCase();
+  const issues = Array.isArray(revJson.issues) ? revJson.issues : [];
+  const problems = issues
+    .map((item) =>
+      item && typeof item === "object" && typeof (item as { problem?: unknown }).problem === "string"
+        ? (item as { problem: string }).problem
+        : "",
+    )
+    .filter(Boolean);
+  const problemText = problems.join(" | ");
+  const hay = `${verdict} ${problemText}`.toLowerCase();
   if (
     hay.includes("frame.md") ||
     hay.includes("thiếu nguồn") ||
     hay.includes("lệch curriculum") ||
     hay.includes("needs_coordinator")
   ) {
-    return summary || "Reviewer báo lỗi cần Coordinator xử lý (frame/research/curriculum).";
+    return problemText || "Reviewer báo lỗi cần Coordinator xử lý (frame/research/curriculum).";
   }
   return null;
 }

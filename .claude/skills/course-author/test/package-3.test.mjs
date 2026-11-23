@@ -204,6 +204,9 @@ test("W-02: mỗi dòng > 25 ký tự của 2 file gốc xuất hiện nguyên v
     "- Mở bài theo mục Mở bài dạy trong `principles.md`: \"Trước khi bắt đầu\", rồi tình huống và câu hỏi, rồi trả lời câu hỏi, rồi khái niệm. Kết thúc bài bằng việc giải quyết trọn tình huống mở bài. Phần \"Trước khi bắt đầu\" trỏ tới bài trong khóa bằng nhãn của app (xem mục Gọi tên bài và phần trong `principles.md`, nhãn lấy từ bảng nhãn coordinator đưa), tới nguồn ngoài bằng URL đã đọc. Không đưa `lesson_id`, `module_id` hay `source_ids` vào chữ người học.",
     "- Phương án nhiễu lấy từ `misconceptions`.",
     "- Các phương án của một câu có độ dài và mức chi tiết tương đương: đáp án đúng không dài hơn nhiễu, và vị trí đáp án đúng trải đều trong cả bài (không để người học đoán theo độ dài hay vị trí).",
+    // T2: bỏ cổng và mục ## Tự review trong verification/<lesson_id>.md
+    "4. Ghi mục `## Tự review` ở cuối `verification/<lesson_id>.md`: mỗi tiêu chí một dòng `criterion: ok` hoặc `criterion: đã sửa — <điều đã sửa>`, kèm kết quả `lesson-lint` (`ok`) và số vòng sửa. Có tiêu chí không tự kiểm được thì ghi `chưa kiểm` và lý do; không ghi `ok` cho điều chưa kiểm.",
+    "Bài thiếu mục `## Tự review`, hoặc `lesson-lint` còn báo, bị coordinator trả lại, chưa chuyển cho reviewer.",
   ]);
 
   const allowedExceptions06 = new Set([

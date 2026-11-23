@@ -151,7 +151,7 @@ export interface ProvidersReport {
 
 export interface VerifyCheck {
   id: string;
-  status: "pass" | "fail" | "skipped";
+  status: "pass" | "fail" | "not_run";
   detail: string;
 }
 
@@ -161,6 +161,7 @@ export interface VerifyReport {
   lesson_type: string;
   passed: boolean;
   checks: VerifyCheck[];
+  not_run: VerifyCheck[];
   lint_problems: string[];
   diagram_problems: string[];
   verification_markdown: string;

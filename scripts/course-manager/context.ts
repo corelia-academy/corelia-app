@@ -252,6 +252,7 @@ export function buildPromptBundle(
 
   const roleFile = roleDocName(lessonType);
   const principles = readOptional(path.join(skillDir, "references", "principles.md"));
+  const writing = readOptional(path.join(skillDir, "references", "writing.md"));
   const platform = readOptional(path.join(skillDir, "references", "platform.md"));
   const frameMd = readOptional(path.join(courseDir, "frame.md"));
 
@@ -265,8 +266,10 @@ export function buildPromptBundle(
       common,
       "\n\n# Role theo loại bài\n",
       specific,
-      "\n\n# Chuẩn nguyên tắc & nền tảng\n",
+      "\n\n# Chuẩn nguyên tắc, văn phong & nền tảng\n",
       principles,
+      "\n",
+      writing,
       "\n",
       platform,
     );
@@ -289,8 +292,10 @@ export function buildPromptBundle(
       common,
       "\n\n# Role review loại bài\n",
       specific,
-      "\n\n# Chuẩn nguyên tắc & nền tảng\n",
+      "\n\n# Chuẩn nguyên tắc, văn phong & nền tảng\n",
       principles,
+      "\n",
+      writing,
       "\n",
       platform,
     );

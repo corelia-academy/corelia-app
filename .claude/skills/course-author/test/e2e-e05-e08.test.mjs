@@ -103,7 +103,7 @@ test("E-05: course-status trên fixture dở dang nhận diện đủ 5 trạng 
         article: { description_markdown: "Bạn hãy học bài này." },
       })
     );
-    fs.writeFileSync(path.join(tmpDir, "verification", "L1-3.md"), "# Tự review\nĐầy đủ tiêu chí.");
+    fs.writeFileSync(path.join(tmpDir, "verification", "L1-3.md"), "# Verification Report: L1-3\n\n- `lint` — status: pass (ok)\n");
 
     // L1-4: có review verdict needs_fix, và run-log ghi 3 chu kỳ -> cần_sửa và capped = true
     fs.writeFileSync(
@@ -114,7 +114,7 @@ test("E-05: course-status trên fixture dở dang nhận diện đủ 5 trạng 
         article: { description_markdown: "Bạn hãy làm bài này." },
       })
     );
-    fs.writeFileSync(path.join(tmpDir, "verification", "L1-4.md"), "# Tự review\nĐầy đủ tiêu chí.");
+    fs.writeFileSync(path.join(tmpDir, "verification", "L1-4.md"), "# Verification Report: L1-4\n\n- `lint` — status: pass (ok)\n");
     fs.writeFileSync(
       path.join(tmpDir, "reviews", "L1-4.json"),
       JSON.stringify({ verdict: "needs_fix", issues: [{ category: "factual_accuracy", severity: "blocking", rule_ref: "roles/05-lesson/common.md: đối chiếu nguồn", description: "Sai thông tin" }] })
@@ -135,7 +135,7 @@ test("E-05: course-status trên fixture dở dang nhận diện đủ 5 trạng 
         article: { description_markdown: "Bạn hãy hoàn thành bài này." },
       })
     );
-    fs.writeFileSync(path.join(tmpDir, "verification", "L1-5.md"), "# Tự review\nĐầy đủ tiêu chí.");
+    fs.writeFileSync(path.join(tmpDir, "verification", "L1-5.md"), "# Verification Report: L1-5\n\n- `lint` — status: pass (ok)\n");
     fs.writeFileSync(
       path.join(tmpDir, "reviews", "L1-5.json"),
       JSON.stringify({
@@ -222,7 +222,7 @@ test("E-06: lesson-lint kiểm tra chuỗi frame.md (bài trích sai một ký t
     };
     fs.writeFileSync(path.join(tmpDir, "lessons", "L1-1.json"), JSON.stringify(goodLesson));
     fs.mkdirSync(path.join(tmpDir, "verification"), { recursive: true });
-    fs.writeFileSync(path.join(tmpDir, "verification", "L1-1.md"), "# Tự review");
+    fs.writeFileSync(path.join(tmpDir, "verification", "L1-1.md"), "# Verification Report: L1-1\n\n- `lint` — status: pass (ok)\n");
 
     const resGood = run(`node ${path.join(scriptsDir, "lesson-lint.mjs")} ${tmpDir} L1-1`);
     assert.equal(resGood.status, 0);
@@ -375,11 +375,11 @@ test("E-05: course-status đọc action=end từ run-log.mjs, bỏ qua rerun và
     });
 
     fs.writeFileSync(path.join(tmpDir, "lessons", "L1-1.json"), JSON.stringify(makeArticle("L1-1")));
-    fs.writeFileSync(path.join(tmpDir, "verification", "L1-1.md"), "# V\n## Tự review\nok");
+    fs.writeFileSync(path.join(tmpDir, "verification", "L1-1.md"), "# Verification Report: L1-1\n\n- `lint` — status: pass (ok)\n");
     fs.writeFileSync(path.join(tmpDir, "reviews", "L1-1.json"), JSON.stringify(makeNeedsFix()));
 
     fs.writeFileSync(path.join(tmpDir, "lessons", "L1-2.json"), JSON.stringify(makeArticle("L1-2")));
-    fs.writeFileSync(path.join(tmpDir, "verification", "L1-2.md"), "# V\n## Tự review\nok");
+    fs.writeFileSync(path.join(tmpDir, "verification", "L1-2.md"), "# Verification Report: L1-2\n\n- `lint` — status: pass (ok)\n");
     fs.writeFileSync(path.join(tmpDir, "reviews", "L1-2.json"), JSON.stringify(makeNeedsFix()));
 
     // Quiz có verification_plan nhưng chưa có verification/L1-3.md -> chờ_kiểm_chứng
@@ -436,7 +436,7 @@ test("E-05: course-status đọc action=end từ run-log.mjs, bỏ qua rerun và
     assert.equal(l13.status, "chờ_kiểm_chứng");
 
     // Khi có verification/L1-3.md -> chuyển sang chờ_review
-    fs.writeFileSync(path.join(tmpDir, "verification", "L1-3.md"), "# V\n## Tự review\nok");
+    fs.writeFileSync(path.join(tmpDir, "verification", "L1-3.md"), "# Verification Report: L1-3\n\n- `lint` — status: pass (ok)\n");
     res = run(`node ${path.join(scriptsDir, "course-status.mjs")} ${tmpDir} --json`);
     assert.equal(res.status, 0);
     data = JSON.parse(res.stdout);

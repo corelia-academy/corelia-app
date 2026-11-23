@@ -299,10 +299,13 @@ export function inspectCourse(
       const lintProblems = lintMap.get(lessonId) ?? [];
       const reviewProblems = revLintMap.get(lessonId) ?? [];
 
-      const blocking = Array.isArray(revJson?.blocking_issues)
-        ? revJson.blocking_issues.length
-        : 0;
-      const minor = Array.isArray(revJson?.minor_issues) ? revJson.minor_issues.length : 0;
+      const issuesList = Array.isArray(revJson?.issues) ? revJson.issues : [];
+      const blocking = issuesList.filter(
+        (i) => i && typeof i === "object" && (i as { severity?: unknown }).severity === "blocking",
+      ).length;
+      const minor = issuesList.filter(
+        (i) => i && typeof i === "object" && (i as { severity?: unknown }).severity === "minor",
+      ).length;
 
       const needsRun = (() => {
         if (!hasLesson) return false;
@@ -310,7 +313,7 @@ export function inspectCourse(
         if (raw.includes("```")) return true;
         const lj = readJsonOptional(lessonFile);
         if (!lj) return false;
-        const hasCode = lj.code_exercise !== undefined && lj.code_exercise !== null;
+        const hasCode = lj.code !== undefined && lj.code !== null;
         const hasPractice = lj.practice !== undefined && lj.practice !== null;
         const hasPlan =
           Array.isArray(lj.verification_plan) && lj.verification_plan.length > 0;
