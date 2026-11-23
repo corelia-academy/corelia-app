@@ -1,19 +1,35 @@
 import fs from "node:fs";
 import path from "node:path";
 import { appendRunLog, executeWithProfile, mergeJsonPatch } from "./adapter.ts";
-import { buildCourseStepBundle, buildPromptBundle, stepNumber } from "./context.ts";
+import {
+  buildCourseStepBundle,
+  buildPromptBundle,
+  computeJsonDiffPaths,
+  stepNumber,
+} from "./context.ts";
 import { findExecutable, runCmd } from "./exec.ts";
 import { loadProfile, resolveStepTarget } from "./profile.ts";
 import { inspectCourse } from "./state.ts";
 import type {
+  AgentProfile,
+  AgentTarget,
   CourseRunOutcome,
   CourseStepKind,
   CourseStepOutcome,
   LessonRunOutcome,
+  PatchRecord,
   RunOptions,
   StepTrace,
 } from "./types.ts";
-import { verifyLesson } from "./verify.ts";
+import {
+  TIER2_HEADING,
+  findPendingTier2Steps,
+  hasTier2Section,
+  stripTier2Section,
+  verifyLesson,
+} from "./verify.ts";
+
+const VALID_UPSTREAMS = new Set(["research", "curriculum", "frame"]);
 
 function runScriptAndCollect(
   repoRoot: string,
@@ -34,26 +50,171 @@ function runScriptAndCollect(
 }
 
 export function detectCoordinatorException(revJson: Record<string, unknown>): string | null {
-  const verdict = typeof revJson.verdict === "string" ? revJson.verdict : "";
   const issues = Array.isArray(revJson.issues) ? revJson.issues : [];
-  const problems = issues
-    .map((item) =>
-      item && typeof item === "object" && typeof (item as { problem?: unknown }).problem === "string"
-        ? (item as { problem: string }).problem
-        : "",
-    )
-    .filter(Boolean);
-  const problemText = problems.join(" | ");
-  const hay = `${verdict} ${problemText}`.toLowerCase();
-  if (
-    hay.includes("frame.md") ||
-    hay.includes("thiếu nguồn") ||
-    hay.includes("lệch curriculum") ||
-    hay.includes("needs_coordinator")
-  ) {
-    return problemText || "Reviewer báo lỗi cần Coordinator xử lý (frame/research/curriculum).";
+  const reasons: string[] = [];
+  for (const item of issues) {
+    if (!item || typeof item !== "object") continue;
+    const rec = item as { severity?: unknown; upstream?: unknown; problem?: unknown };
+    if (rec.severity !== "blocking") continue;
+    if (typeof rec.upstream === "string" && VALID_UPSTREAMS.has(rec.upstream)) {
+      const prob =
+        typeof rec.problem === "string" && rec.problem.trim()
+          ? rec.problem.trim()
+          : "cần xử lý ở bước trước";
+      reasons.push(`[upstream=${rec.upstream}] ${prob}`);
+    }
   }
-  return null;
+  return reasons.length > 0 ? reasons.join(" | ") : null;
+}
+
+export function countReviewRounds(courseDir: string, id: string): number {
+  const reviewsDir = path.join(courseDir, "reviews");
+  if (!fs.existsSync(reviewsDir)) return 0;
+  const escaped = id.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const re = new RegExp(`^${escaped}\\.r(\\d+)\\.json$`, "i");
+  let count = 0;
+  for (const f of fs.readdirSync(reviewsDir)) {
+    if (re.test(f)) count += 1;
+  }
+  return count;
+}
+
+export function writeReviewWithHistory(
+  courseDir: string,
+  id: string,
+  data: unknown,
+): { latestPath: string; roundPath: string; round: number } {
+  const reviewsDir = path.join(courseDir, "reviews");
+  fs.mkdirSync(reviewsDir, { recursive: true });
+  const round = countReviewRounds(courseDir, id) + 1;
+  const payload = `${JSON.stringify(data, null, 2)}\n`;
+  const latestPath = path.join(reviewsDir, `${id}.json`);
+  const roundPath = path.join(reviewsDir, `${id}.r${round}.json`);
+  fs.writeFileSync(latestPath, payload, "utf8");
+  fs.writeFileSync(roundPath, payload, "utf8");
+  return { latestPath, roundPath, round };
+}
+
+function savePatchRecordForRound(
+  courseDir: string,
+  lessonId: string,
+  round: number,
+  beforePatch: Record<string, unknown>,
+  afterPatch: Record<string, unknown>,
+): string {
+  const cacheDir = path.join(courseDir, ".cm-cache");
+  fs.mkdirSync(cacheDir, { recursive: true });
+  const recordPath = path.join(cacheDir, `${lessonId}.patch.r${round}.json`);
+  let baseline = beforePatch;
+  if (fs.existsSync(recordPath)) {
+    try {
+      const prev = JSON.parse(fs.readFileSync(recordPath, "utf8")) as Partial<PatchRecord>;
+      if (prev && typeof prev.before_lesson === "object" && prev.before_lesson !== null && !Array.isArray(prev.before_lesson)) {
+        baseline = prev.before_lesson as Record<string, unknown>;
+      }
+    } catch {
+      // keep current beforePatch as baseline if existing cache file is corrupted
+    }
+  }
+  const record: PatchRecord = {
+    round,
+    changed_fields: computeJsonDiffPaths(baseline, afterPatch),
+    before_lesson: baseline,
+  };
+  fs.writeFileSync(recordPath, `${JSON.stringify(record, null, 2)}\n`, "utf8");
+  return recordPath;
+}
+
+async function executeLoggedAttempt(
+  opts: RunOptions,
+  profile: AgentProfile,
+  courseDir: string,
+  repoRoot: string,
+  stepNum: number,
+  lessonId: string | null,
+  role: string,
+  stepKey: string,
+  prompt: string,
+  lessonType?: string,
+): Promise<{
+  provider: string;
+  model: string;
+  raw_output: string;
+  parsed_json: unknown;
+  tokens: number | null;
+  duration_ms: number;
+}> {
+  const executor = opts.execute ?? executeWithProfile;
+  const fallbackTarget = resolveStepTarget(profile, stepKey, lessonType);
+  let startedByHook = false;
+  let erroredByHook = false;
+
+  try {
+    const res = await executor(profile, stepKey, repoRoot, prompt, opts.timeout_secs * 1000, {
+      lessonType,
+      onAttemptStart: (target: AgentTarget) => {
+        startedByHook = true;
+        appendRunLog(
+          courseDir,
+          stepNum,
+          lessonId,
+          role,
+          `${target.provider}:${target.model}`,
+          "start",
+        );
+      },
+      onAttemptError: (target: AgentTarget) => {
+        erroredByHook = true;
+        appendRunLog(
+          courseDir,
+          stepNum,
+          lessonId,
+          role,
+          `${target.provider}:${target.model}`,
+          "end",
+          "error",
+        );
+      },
+    });
+    if (!startedByHook) {
+      appendRunLog(
+        courseDir,
+        stepNum,
+        lessonId,
+        role,
+        `${res.provider}:${res.model}`,
+        "start",
+      );
+    }
+    return res;
+  } catch (err) {
+    if (!startedByHook) {
+      appendRunLog(
+        courseDir,
+        stepNum,
+        lessonId,
+        role,
+        `${fallbackTarget.provider}:${fallbackTarget.model}`,
+        "start",
+      );
+    }
+    if (!erroredByHook) {
+      appendRunLog(
+        courseDir,
+        stepNum,
+        lessonId,
+        role,
+        `${fallbackTarget.provider}:${fallbackTarget.model}`,
+        "end",
+        "error",
+      );
+    }
+    const msg =
+      typeof err === "object" && err !== null && "message" in err
+        ? String((err as { message: unknown }).message)
+        : String(err);
+    throw new Error(msg);
+  }
 }
 
 export async function runCourseStep(
@@ -81,40 +242,17 @@ export async function runCourseStep(
   }
 
   const sNum = stepNumber(step);
-  appendRunLog(
+  const res = await executeLoggedAttempt(
+    opts,
+    profile,
     courseDir,
+    repoRoot,
     sNum,
     null,
     step,
-    `${target.provider}:${target.model}`,
-    "start",
+    step,
+    bundle.prompt,
   );
-
-  let res;
-  try {
-    res = await executeWithProfile(
-      profile,
-      step,
-      repoRoot,
-      bundle.prompt,
-      opts.timeout_secs * 1000,
-    );
-  } catch (err) {
-    appendRunLog(
-      courseDir,
-      sNum,
-      null,
-      step,
-      `${target.provider}:${target.model}`,
-      "end",
-      "error",
-    );
-    const msg =
-      typeof err === "object" && err !== null && "message" in err
-        ? String((err as { message: unknown }).message)
-        : String(err);
-    throw new Error(msg);
-  }
 
   const writeJson = (filePath: string, val: unknown): string => {
     fs.mkdirSync(path.dirname(filePath), { recursive: true });
@@ -163,12 +301,14 @@ export async function runCourseStep(
     lintProblems = runScriptAndCollect(repoRoot, "curriculum-lint.mjs", [courseDir]);
     if (lintProblems.length > 0) logResult = "cần_sửa";
   } else if (step === "curriculum-review") {
-    writtenFiles.push(writeJson(path.join(courseDir, "reviews", "curriculum.json"), parsed));
+    const saved = writeReviewWithHistory(courseDir, "curriculum", parsed);
+    writtenFiles.push(saved.latestPath, saved.roundPath);
     lintProblems = runScriptAndCollect(repoRoot, "review-lint.mjs", [courseDir, "curriculum"]);
     const verdict = typeof parsed.verdict === "string" ? parsed.verdict : "needs_fix";
     logResult = verdict === "pass" && lintProblems.length === 0 ? "đạt" : "cần_sửa";
   } else {
-    writtenFiles.push(writeJson(path.join(courseDir, "reviews", "course.json"), parsed));
+    const saved = writeReviewWithHistory(courseDir, "course", parsed);
+    writtenFiles.push(saved.latestPath, saved.roundPath);
     lintProblems = runScriptAndCollect(repoRoot, "review-lint.mjs", [courseDir, "course"]);
     const verdict = typeof parsed.verdict === "string" ? parsed.verdict : "needs_fix";
     logResult = verdict === "pass" && lintProblems.length === 0 ? "đạt" : "cần_sửa";
@@ -232,14 +372,16 @@ export async function runLesson(
     };
   }
 
+  const lessonType = current.lesson_type;
   const lessonPath = path.join(courseDir, "lessons", `${lessonId}.json`);
-  const reviewPath = path.join(courseDir, "reviews", `${lessonId}.json`);
+  const verPath = path.join(courseDir, "verification", `${lessonId}.md`);
   const traces: StepTrace[] = [];
 
   if (opts.dry_run) {
     const mode = fs.existsSync(lessonPath) ? "patch" : "write";
-    const bundle = buildPromptBundle(repoRoot, slug, lessonId, mode, []);
-    const wt = resolveStepTarget(profile, "lesson");
+    const reviewRound = countReviewRounds(courseDir, lessonId) + 1;
+    const bundle = buildPromptBundle(repoRoot, slug, lessonId, mode, [], { reviewRound });
+    const wt = resolveStepTarget(profile, "lesson", lessonType);
     const rt = resolveStepTarget(profile, "lesson-review");
     traces.push(
       {
@@ -247,7 +389,7 @@ export async function runLesson(
         provider: wt.provider,
         model: wt.model,
         result: "planned",
-        detail: `Bundle ${bundle.bundle_path} (${bundle.chars} chars)`,
+        detail: `type=${lessonType}, effort=${wt.effort ?? "-"}, bundle=${bundle.bundle_path} (${bundle.chars} chars)`,
       },
       {
         phase: "dry_run_verify",
@@ -256,60 +398,79 @@ export async function runLesson(
         result: "planned",
         detail: "Chạy kiểm chứng Tầng 1 + lesson-lint.mjs",
       },
-      {
-        phase: "dry_run_review",
-        provider: rt.provider,
-        model: rt.model,
-        result: "planned",
-        detail: "Review bài học & chạy review-lint.mjs",
-      },
     );
+
+    let dryNeedsCoordinator = false;
+    let dryCoordReason: string | null = null;
+    if (fs.existsSync(lessonPath)) {
+      const existingLesson = JSON.parse(fs.readFileSync(lessonPath, "utf8")) as Record<string, unknown>;
+      const pendingTier2 = findPendingTier2Steps(existingLesson);
+      if (pendingTier2.length > 0 && !hasTier2Section(verPath)) {
+        dryNeedsCoordinator = true;
+        dryCoordReason = `Sẽ dừng trước review: cần child kiểm chứng Tầng 2 cho các bước ${pendingTier2.join(", ")} (thiếu mục "${TIER2_HEADING}" trong verification/${lessonId}.md).`;
+        traces.push({
+          phase: "dry_run_tier2_gate",
+          provider: "-",
+          model: "-",
+          result: "needs_coordinator",
+          detail: dryCoordReason,
+        });
+      }
+    }
+
+    traces.push({
+      phase: "dry_run_review",
+      provider: rt.provider,
+      model: rt.model,
+      result: dryNeedsCoordinator ? "blocked_by_tier2" : "planned",
+      detail: `effort=${rt.effort ?? "-"}, Review bài học & chạy review-lint.mjs`,
+    });
+
     return {
       lesson_id: lessonId,
       final_status: current.status,
       dry_run: true,
       cycles_used: current.cycles,
-      needs_coordinator: false,
-      coordinator_reason: null,
+      needs_coordinator: dryNeedsCoordinator,
+      coordinator_reason: dryCoordReason,
       traces,
     };
   }
 
-  const timeoutMs = opts.timeout_secs * 1000;
   if (!fs.existsSync(lessonPath)) {
     const bundle = buildPromptBundle(repoRoot, slug, lessonId, "write", []);
-    const wt = resolveStepTarget(profile, "lesson");
-    appendRunLog(courseDir, 5, lessonId, "lesson", `${wt.provider}:${wt.model}`, "start");
-    try {
-      const res = await executeWithProfile(profile, "lesson", repoRoot, bundle.prompt, timeoutMs);
-      fs.mkdirSync(path.dirname(lessonPath), { recursive: true });
-      fs.writeFileSync(lessonPath, `${JSON.stringify(res.parsed_json, null, 2)}\n`, "utf8");
-      appendRunLog(
-        courseDir,
-        5,
-        lessonId,
-        "lesson",
-        `${res.provider}:${res.model}`,
-        "end",
-        "ok",
-        res.tokens,
-        res.duration_ms,
-      );
-      traces.push({
-        phase: "write",
-        provider: res.provider,
-        model: res.model,
-        result: "ok",
-        detail: `Đã viết ${lessonPath}`,
-      });
-    } catch (err) {
-      appendRunLog(courseDir, 5, lessonId, "lesson", `${wt.provider}:${wt.model}`, "end", "error");
-      const msg =
-        typeof err === "object" && err !== null && "message" in err
-          ? String((err as { message: unknown }).message)
-          : String(err);
-      throw new Error(msg);
-    }
+    const res = await executeLoggedAttempt(
+      opts,
+      profile,
+      courseDir,
+      repoRoot,
+      5,
+      lessonId,
+      "lesson",
+      "lesson",
+      bundle.prompt,
+      lessonType,
+    );
+    fs.mkdirSync(path.dirname(lessonPath), { recursive: true });
+    fs.writeFileSync(lessonPath, `${JSON.stringify(res.parsed_json, null, 2)}\n`, "utf8");
+    appendRunLog(
+      courseDir,
+      5,
+      lessonId,
+      "lesson",
+      `${res.provider}:${res.model}`,
+      "end",
+      "ok",
+      res.tokens,
+      res.duration_ms,
+    );
+    traces.push({
+      phase: "write",
+      provider: res.provider,
+      model: res.model,
+      result: "ok",
+      detail: `Đã viết ${lessonPath}`,
+    });
   }
 
   let cycles = current.cycles;
@@ -318,8 +479,8 @@ export async function runLesson(
   let coordinatorReason: string | null = null;
 
   while (cycles < opts.max_cycles) {
-    const vRep = verifyLesson(repoRoot, slug, lessonId, true);
-    const machineErrors = [
+    let vRep = verifyLesson(repoRoot, slug, lessonId, true);
+    let machineErrors = [
       ...vRep.lint_problems,
       ...vRep.diagram_problems,
       ...vRep.checks.filter((c) => c.status === "fail").map((c) => `${c.id}: ${c.detail}`),
@@ -333,50 +494,102 @@ export async function runLesson(
     });
 
     if (!vRep.passed) {
-      const bundle = buildPromptBundle(repoRoot, slug, lessonId, "patch", machineErrors);
-      const wt = resolveStepTarget(profile, "lesson");
-      appendRunLog(courseDir, 5, lessonId, "lesson-patch", `${wt.provider}:${wt.model}`, "start");
-      const res = await executeWithProfile(profile, "lesson", repoRoot, bundle.prompt, timeoutMs);
-      const existing = JSON.parse(fs.readFileSync(lessonPath, "utf8")) as unknown;
-      const merged = mergeJsonPatch(existing, res.parsed_json);
-      fs.writeFileSync(lessonPath, `${JSON.stringify(merged, null, 2)}\n`, "utf8");
-      appendRunLog(
-        courseDir,
-        5,
-        lessonId,
-        "lesson-patch",
-        `${res.provider}:${res.model}`,
-        "end",
-        "ok",
-        res.tokens,
-        res.duration_ms,
-      );
-      traces.push({
-        phase: "patch_lint",
-        provider: res.provider,
-        model: res.model,
-        result: "ok",
-        detail: "Đã merge patch sửa lỗi lint/verify",
-      });
-      const v2 = verifyLesson(repoRoot, slug, lessonId, true);
-      if (!v2.passed) {
+      const targetRound = countReviewRounds(courseDir, lessonId) + 1;
+      for (let attempt = 1; attempt <= 2; attempt++) {
+        const beforePatch = JSON.parse(fs.readFileSync(lessonPath, "utf8")) as Record<string, unknown>;
+        const bundle = buildPromptBundle(repoRoot, slug, lessonId, "patch", machineErrors);
+        const res = await executeLoggedAttempt(
+          opts,
+          profile,
+          courseDir,
+          repoRoot,
+          5,
+          lessonId,
+          "lesson-patch",
+          "lesson",
+          bundle.prompt,
+          lessonType,
+        );
+        const merged = mergeJsonPatch(beforePatch, res.parsed_json) as Record<string, unknown>;
+        fs.writeFileSync(lessonPath, `${JSON.stringify(merged, null, 2)}\n`, "utf8");
+
+        if (targetRound >= 2) {
+          savePatchRecordForRound(courseDir, lessonId, targetRound, beforePatch, merged);
+        }
+        if (
+          JSON.stringify(beforePatch.verification_plan ?? null) !==
+          JSON.stringify(merged.verification_plan ?? null)
+        ) {
+          stripTier2Section(verPath);
+        }
+
+        vRep = verifyLesson(repoRoot, slug, lessonId, true);
+        machineErrors = [
+          ...vRep.lint_problems,
+          ...vRep.diagram_problems,
+          ...vRep.checks.filter((c) => c.status === "fail").map((c) => `${c.id}: ${c.detail}`),
+        ];
+        appendRunLog(
+          courseDir,
+          5,
+          lessonId,
+          "lesson-patch",
+          `${res.provider}:${res.model}`,
+          "end",
+          vRep.passed ? "ok" : "needs_fix",
+          res.tokens,
+          res.duration_ms,
+        );
+        traces.push({
+          phase: `patch_lint_retry_${attempt}`,
+          provider: res.provider,
+          model: res.model,
+          result: vRep.passed ? "ok" : "fail",
+          detail: vRep.passed
+            ? "Đã merge patch sửa lỗi lint/verify"
+            : `Vẫn fail sau patch (${attempt}/2): ${machineErrors.join(" | ")}`,
+        });
+        if (vRep.passed) break;
+      }
+
+      if (!vRep.passed) {
         finalStatus = "cần_sửa";
         break;
       }
     }
 
-    const revBundle = buildPromptBundle(repoRoot, slug, lessonId, "review", []);
-    const rt = resolveStepTarget(profile, "lesson-review");
-    appendRunLog(courseDir, 6, lessonId, "lesson-review", `${rt.provider}:${rt.model}`, "start");
-    const revRes = await executeWithProfile(
+    const latestLesson = JSON.parse(fs.readFileSync(lessonPath, "utf8")) as Record<string, unknown>;
+    const pendingTier2 = findPendingTier2Steps(latestLesson);
+    if (pendingTier2.length > 0 && !hasTier2Section(verPath)) {
+      needsCoordinator = true;
+      coordinatorReason = `Cần child kiểm chứng Tầng 2 cho các bước: ${pendingTier2.join(", ")} (ghi kết quả vào mục "${TIER2_HEADING}" của verification/${lessonId}.md rồi chạy lại run-lesson).`;
+      finalStatus = "chờ_kiểm_chứng";
+      traces.push({
+        phase: "tier2_gate",
+        provider: "-",
+        model: "-",
+        result: "needs_coordinator",
+        detail: coordinatorReason,
+      });
+      break;
+    }
+
+    const nextReviewRound = countReviewRounds(courseDir, lessonId) + 1;
+    const revBundle = buildPromptBundle(repoRoot, slug, lessonId, "review", [], {
+      reviewRound: nextReviewRound,
+    });
+    const revRes = await executeLoggedAttempt(
+      opts,
       profile,
-      "lesson-review",
+      courseDir,
       repoRoot,
+      6,
+      lessonId,
+      "lesson-review",
+      "lesson-review",
       revBundle.prompt,
-      timeoutMs,
     );
-    fs.mkdirSync(path.dirname(reviewPath), { recursive: true });
-    fs.writeFileSync(reviewPath, `${JSON.stringify(revRes.parsed_json, null, 2)}\n`, "utf8");
+    writeReviewWithHistory(courseDir, lessonId, revRes.parsed_json);
 
     const revObj = revRes.parsed_json as Record<string, unknown>;
     const verdict = typeof revObj.verdict === "string" ? revObj.verdict : "needs_fix";
@@ -423,19 +636,32 @@ export async function runLesson(
       break;
     }
 
+    const beforePatch = JSON.parse(fs.readFileSync(lessonPath, "utf8")) as Record<string, unknown>;
     const patchBundle = buildPromptBundle(repoRoot, slug, lessonId, "patch", revLint);
-    const wt = resolveStepTarget(profile, "lesson");
-    appendRunLog(courseDir, 5, lessonId, "lesson-patch", `${wt.provider}:${wt.model}`, "start");
-    const patchRes = await executeWithProfile(
+    const patchRes = await executeLoggedAttempt(
+      opts,
       profile,
-      "lesson",
+      courseDir,
       repoRoot,
+      5,
+      lessonId,
+      "lesson-patch",
+      "lesson",
       patchBundle.prompt,
-      timeoutMs,
+      lessonType,
     );
-    const existing = JSON.parse(fs.readFileSync(lessonPath, "utf8")) as unknown;
-    const merged = mergeJsonPatch(existing, patchRes.parsed_json);
+    const merged = mergeJsonPatch(beforePatch, patchRes.parsed_json) as Record<string, unknown>;
     fs.writeFileSync(lessonPath, `${JSON.stringify(merged, null, 2)}\n`, "utf8");
+
+    const upcomingRound = countReviewRounds(courseDir, lessonId) + 1;
+    savePatchRecordForRound(courseDir, lessonId, upcomingRound, beforePatch, merged);
+    if (
+      JSON.stringify(beforePatch.verification_plan ?? null) !==
+      JSON.stringify(merged.verification_plan ?? null)
+    ) {
+      stripTier2Section(verPath);
+    }
+
     appendRunLog(
       courseDir,
       5,

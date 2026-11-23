@@ -60,18 +60,16 @@ Bước 5 và 6 chạy theo từng lesson. Các lesson không phụ thuộc nhau
 
 ## Gọi child
 
-Mỗi child nhận:
+Coordinator điều phối các bước qua CLI `pnpm cm`:
+- Bước 1–4 và 7: chạy `pnpm cm run-step <slug> <brief|research|curriculum|curriculum-review|course-review>`.
+- Bước 5–6: chạy `pnpm cm run-lesson <slug> <lesson_id>` hoặc `pnpm cm run-course <slug>`.
+- Xem tiến độ: `pnpm cm status <slug>` (hoặc `node .claude/skills/course-author/scripts/course-status.mjs .course-runs/<slug>`).
 
-1. Nội dung file role của bước đó. Riêng bước 5 và 6: child nhận `common.md` và đúng file của loại bài (`article.md`, `video.md`, `quiz.md`, `code.md`, `practice.md`). Nếu lesson loại video rơi về article (`video: null`), nhận file role của article.
-2. Đường dẫn tới `references/principles.md`, `references/writing.md` và `references/platform.md`. Riêng child viết và review article nhận thêm `references/platform-diagrams.md`.
-3. Đường dẫn tuyệt đối tới các file đầu vào và file đầu ra nó được ghi.
-4. Với bước 5 và 6: child nhận output của `node .claude/skills/course-author/scripts/lesson-context.mjs .course-runs/<slug> <lesson_id>` thay cho `curriculum.json` và `research.json` nguyên file. Không đưa mã nội bộ vào chữ người học.
+`pnpm cm` tự đóng gói bundle (gồm role chung + role theo loại bài, `references/principles.md`, `references/writing.md`, `references/platform.md`, `references/platform-diagrams.md` với article/video, `frame.md` nếu có, và output `lesson-context.mjs`), tự gọi provider theo profile, và tự ghi `run-log.jsonl` (kèm `tokens`/`duration_ms` thật khi provider báo, không ước lượng). Coordinator **không** tự gọi `run-log.mjs` cho các bước chạy qua `cm`. Tầng 1 (biên dịch tĩnh + `lesson-lint.mjs`) do `cm verify` chạy; không mở child kiểm chứng cho Tầng 1, chỉ dùng child kiểm chứng khi có bước Tầng 2 (`tier: 2` có `not_run_reason == null`).
 
-Coordinator gọi `node .claude/skills/course-author/scripts/run-log.mjs .course-runs/<slug> <step> <lesson_id|-> <role> <model> start` trước khi gọi child, và gọi lại với `end [result]` (`ok`, `needs_fix` hoặc `rerun`) sau khi child kết thúc. Ở lệnh `end`, thêm `--tokens <N> --tool-uses <N> --duration-ms <N>` bằng đúng số liệu sử dụng mà kết quả của child báo về. Nền tảng không báo số nào thì bỏ cờ đó; không ước lượng. `node .claude/skills/course-author/scripts/cost-summary.mjs .course-runs/<slug>` in bảng chi phí theo bước và model; `run-report.md` có sẵn mục này.
+Child không gọi child khác, không sửa file ngoài phạm vi đầu ra được giao, không ghi lên DB.
 
-Child không gọi child khác, không sửa file ngoài file đầu ra của mình, không ghi lên DB.
-
-Việc user gọi skill này là cho phép coordinator spawn child theo bảng Model trong phạm vi một khóa; không hỏi lại. Quyền này không mở rộng sang việc khác ngoài khóa đang làm.
+Việc user gọi skill này là cho phép coordinator chạy `pnpm cm` và spawn child Tầng 2 khi cần trong phạm vi một khóa; không hỏi lại. Quyền này không mở rộng sang việc khác ngoài khóa đang làm.
 
 ## Khóa nền tảng và khóa kế thừa
 
@@ -113,10 +111,12 @@ Bảng model child có hai cột đa model (Claude và ChatGPT) và một chế 
 | Bước 2: research | `haiku` | `luna` | `medium` |
 | Bước 3: curriculum | `sonnet` | `terra` | `high` |
 | Bước 4: review curriculum | `sonnet` | `terra` | `high` |
-| Bước 5: viết lesson | `haiku` | `luna` | `xhigh` |
-| Bước 5: chạy kiểm chứng (`verification/<id>.md`) | `haiku` | `luna` | `low` |
-| Bước 6: review lesson | `sonnet` | `terra` | `medium` |
+| Bước 5: viết lesson | `haiku` | `luna` | `xhigh` (`article`, `video`, `code_exercise`) / `high` (`quiz`, `practice`) |
+| Bước 5 (Tầng 2): chạy kiểm chứng (`## Tầng 2` trong `verification/<id>.md`) | `haiku` | `luna` | `low` |
+| Bước 6: review lesson | `sonnet` | `terra` | `medium` (không đổi theo loại bài) |
 | Bước 7: review cấp khóa | `sonnet` | `terra` | `medium` |
+
+Cấu hình mặc định trong `scripts/course-manager/profile.ts` (`defaultAgentProfile()`) và bảng trên dùng chung một bộ số này (xem hoặc chỉnh bằng `pnpm cm profile show|set`). Trong profile, `lesson:quiz` và `lesson:practice` mặc định chỉ đặt `{ "effort": "high" }` để kế thừa provider/model từ `lesson`; các loại bài khác dùng thẳng `lesson` (vẫn có thể đặt target đầy đủ cho `lesson:<type>` khi cần).
 
 ### Chế độ 1 model (`hydrogen`) — quy ước gọi child `medium` / `high`
 
@@ -130,14 +130,14 @@ Khi chạy trên một model duy nhất (`hydrogen` / Gemini 4 Hydrogen), toàn 
 | Bước 3: curriculum | `hydrogen` | `high` | Thiết kế cấu trúc, `outcomes`, `mental_models`, `code_exercise` và `final_assignment` |
 | Bước 4: review curriculum | `hydrogen` | `high` | Cổng kiến trúc chặn lỗi flow/format trước khi sinh bài |
 | Bước 5: viết lesson | `hydrogen` | `high` | Viết bài dạy đầy đủ, ví dụ chạy thật, sơ đồ, blank/test `code_exercise`, quiz |
-| Bước 5: chạy kiểm chứng (`verification/<id>.md`) | `hydrogen` | `medium` | Chạy shell kiểm chứng theo `verification_plan` và ghi output thật |
+| Bước 5 (Tầng 2): chạy kiểm chứng (`## Tầng 2` trong `verification/<id>.md`) | `hydrogen` | `medium` | Chạy các bước `tier: 2` có `not_run_reason == null` và ghi output thật vào mục `## Tầng 2` |
 | Bước 6: review lesson | `hydrogen` | `medium` | Đối chiếu từng tiêu chí cố định trên 1 lesson và file verification |
 | Bước 7: review cấp khóa | `hydrogen` | `high` | Tổng hợp chéo toàn khóa qua digest, bắt mâu thuẫn và sai thứ tự khái niệm |
 
 - Nếu nền tảng hỗ trợ chỉ định effort theo từng child: truyền đúng `medium` hoặc `high` như bảng trên và ghi `<model>` vào `run-log.jsonl` dưới dạng `hydrogen-medium` / `hydrogen-high`.
 - Nếu nền tảng chạy `hydrogen` theo effort chung của session (như Antigravity `invoke_subagent` với `Model: "inherit"`, không có tham số effort riêng cho từng child): giữ `Model: "inherit"`, ghi `hydrogen` vào `run-log.jsonl` và ghi chú trong `run-report.md` rằng mọi child kế thừa chung effort của session.
 
-Ở bước 5, child viết lesson soạn danh sách bước cần chạy. Một child kiểm chứng riêng (`haiku` / `luna` ở mức `low`, hoặc `hydrogen` ở mức `medium`) chạy các bước đó và ghi `verification/<id>.md`. Child viết lesson đọc kết quả rồi sửa bài nếu output thật khác `expected`.
+Ở bước 5, child viết lesson soạn `verification_plan` gắn rõ `tier: 1` (kiểm tĩnh do `cm verify` chạy) hoặc `tier: 2` (bước thực thi). Chỉ khi bài có bước `tier: 2` với `not_run_reason == null` và chưa có mục `## Tầng 2` trong `verification/<id>.md`, `cm run-lesson` mới dừng trước review và trả `needs_coordinator` để coordinator giao child kiểm chứng Tầng 2 (`haiku` / `luna` mức `low`, hoặc `hydrogen` mức `medium`) chạy các bước đó và ghi kết quả vào mục `## Tầng 2`. Child viết lesson sửa bài theo output thật qua patch khi có `fail`.
 
 Child viết lesson chỉ nhận phần research thuộc `source_ids` của lesson và các `misconceptions`, `setup_steps`, `videos` của topic liên quan (kèm hồ sơ nội dung video và đoạn phát được chọn nếu là bài video), không nhận toàn bộ `research.json`.
 
@@ -147,38 +147,39 @@ Sau mỗi child, kiểm output theo phần **Output** trong file role: đủ tr�
 
 Với curriculum, kiểm cấu trúc gồm: mỗi outcome nằm trong `check_lesson_ids` hoặc `final_assignment.outcome_ids`; mọi `final_assignment.outcome_ids` thuộc `outcomes`; mỗi bài `fill` có tối đa 5 chỗ điền trong mô tả. Coordinator chạy `node .claude/skills/course-author/scripts/curriculum-lint.mjs .course-runs/<slug>` để kiểm tra các ràng buộc tất định về bài video (ứng viên primary, trần mỗi module, đoạn phát ≤ 720s hoặc cả video ≤ 900s có bằng chứng, giải trình cho primary không dùng và cho khóa 0 video); còn dòng báo lỗi thì coi là không đạt. Coordinator sinh nhãn bằng `node .claude/skills/course-author/scripts/labels.mjs .course-runs/<slug>` sau bước 3 và sau mỗi lần curriculum đổi thứ tự.
 
-**Cổng trước reviewer (bước 5 → 6).** Lesson chỉ được chuyển cho reviewer khi: (1) kết quả verify Tầng 1 không có check nào `fail` (bước không chạy được vì thiếu toolchain/module ngoài ghi rõ `not_run` kèm lý do); (2) `node .claude/skills/course-author/scripts/lesson-lint.mjs .course-runs/<slug> <lesson_id>` cho kết quả `ok`. Không đạt một trong hai thì gọi lại child bước 5 với đúng các dòng lỗi, chưa tốn lượt reviewer. Với khóa có bài `fill`, `lesson-lint` kiểm số ô điền, marker, và câu hứa app chạy test; kiểm chứng biên dịch `reference_solution` và toàn bộ tổ hợp đáp án do `cm verify` hoặc toolchain chạy.
+**Cổng trước reviewer (bước 5 → 6).** Lesson chỉ được chuyển cho reviewer khi: (1) kết quả `cm verify` Tầng 1 không có check nào `fail` (bước không chạy được vì thiếu toolchain/module ngoài ghi rõ `not_run` kèm lý do) và `lesson-lint.mjs` cho kết quả `ok`; (2) nếu có bước `tier: 2` với `not_run_reason == null`, file `verification/<lesson_id>.md` đã có mục `## Tầng 2`. `pnpm cm run-lesson` tự kiểm cổng này; nếu patch xong mà Tầng 1/`lesson-lint` vẫn fail, `cm` tự retry patch lỗi máy tối đa 2 lần mỗi vòng (không tính vào số vòng review), hết 2 lần mới đánh dấu `cần_sửa`. Với khóa có bài `fill`, `lesson-lint` kiểm số ô điền, marker, và câu hứa app chạy test; `cm verify` biên dịch `reference_solution` và toàn bộ tổ hợp đáp án.
 
 **Mọi `blocking` đều bắt buộc sửa.** Review trả `needs_fix` khi còn một `blocking` bất kể category (xem phân loại trong `roles/06-lesson-review/common.md`). `minor` còn lại không chặn và được liệt kê ở báo cáo cuối; không mở vòng sửa chỉ vì `minor`.
 
-Sau mỗi review (bước 4 `curriculum`, bước 6 `<lesson_id>`, bước 7 `course`), coordinator sao lưu kết quả vòng đó thành `reviews/<id>.r<N>.json` (với `N` bắt đầu từ `1`, tăng theo từng vòng) đồng thời vẫn giữ bản mới nhất ở `reviews/<id>.json`, rồi chạy `node .claude/skills/course-author/scripts/review-lint.mjs .course-runs/<slug> <id>`; có dòng lỗi thì coi là `needs_fix` và gọi lại đúng child (reviewer nếu review thiếu, writer nếu còn issue phải sửa), kèm các dòng lỗi. Issue `blocking` của bước 7 quay lại child bước 5 của đúng bài được nêu, rồi review lại bài đó. `review-lint.mjs` kiểm cả `reviews/course.json` và tự bỏ qua các file lịch sử `*.r<N>.json`.
+Sau mỗi review (bước 4 `curriculum`, bước 6 `<lesson_id>`, bước 7 `course`), `pnpm cm` tự lưu bản của vòng đó thành `reviews/<id>.r<N>.json` (với `N = số bản r* hiện có + 1`), giữ bản mới nhất ở `reviews/<id>.json`, rồi chạy `review-lint.mjs`; có dòng lỗi thì coi là `needs_fix`. Vòng sửa bài sau khi đã tồn tại luôn dùng JSON Merge Patch; từ vòng review `N >= 2`, khi có thông tin patch `.cm-cache/<id>.patch.r<N>.json`, `cm` gửi cho reviewer bundle rút gọn gồm issue vòng trước, danh sách field đã patch và nguyên mục `##`/object chứa đoạn sửa (thiếu file patch thì review đầy đủ). Issue `blocking` của bước 7 quay lại chạy sửa đúng bài được nêu rồi review lại bài đó. `review-lint.mjs` kiểm cả `reviews/course.json` và tự bỏ qua `*.r<N>.json`.
 
-Lesson có sơ đồ: coordinator chạy thêm `deno run -A --no-config scripts/studio/diagram-lint.ts lessons/<lesson_id>.json`; còn dòng báo lỗi thì kết quả là không đạt, kèm đúng các dòng đó.
+Lesson có sơ đồ: chạy thêm `deno run -A --no-config scripts/studio/diagram-lint.ts lessons/<lesson_id>.json`; còn dòng báo lỗi thì kết quả là không đạt, kèm đúng các dòng đó.
 
 - **Đạt:** sang bước sau.
-- **Không đạt, hoặc review trả `needs_fix`:** gọi lại child của bước đó, đưa kèm lý do không đạt (hoặc các issue blocking của review) và output cũ. Child sửa đúng các điểm được nêu, giữ nguyên phần đã đạt.
-- **Xử lý khi lần chạy lại bị từ chối với đúng lý do cũ:** Khi có handoff, coordinator không dừng hỏi user mà đánh dấu bài học/phần đó bị kẹt, tiếp tục các bài khác của khóa và đưa vào báo cáo cuối. Khi KHÔNG có handoff, dừng và báo user vì lỗi nằm ở hợp đồng (file role, platform hoặc đầu vào); báo lý do, bước và file liên quan để user sửa hợp đồng.
+- **Không đạt, hoặc review trả `needs_fix`:** `cm` tự chạy patch cho lesson (giữ nguyên phần đã đạt), hoặc coordinator gọi lại `run-step` cho bước 1–4.
+- **Ngoại lệ cần coordinator (`needs_coordinator`, `quá_trần`, quay lại bước 2/3):** coordinator chỉ can thiệp khi `cm` trả `needs_coordinator` kèm lý do (thiếu mục `## Tầng 2` cần child kiểm chứng chạy bước `tier: 2`, hoặc review có issue `blocking` gắn `upstream: "research" | "curriculum" | "frame"`), khi bài chạm trần 3 vòng `quá_trần`, hoặc khi cần quay lại bước 2/3. Khi có handoff mà lần chạy lại vẫn kẹt với đúng lý do cũ: đánh dấu bài học bị kẹt, tiếp tục các bài khác và đưa vào báo cáo cuối. Khi KHÔNG có handoff, dừng và báo user lý do, bước và file liên quan.
 
 ## Chạy tiếp và trần số vòng viết-review
 
 Khi bắt đầu một khóa học hoặc tiếp tục sau khi bị gián đoạn:
-1. Chạy `node .claude/skills/course-author/scripts/course-status.mjs .course-runs/<slug>`.
-2. Tiếp tục từ bước tiếp theo được script báo cho các bài chưa hoàn thành (`chưa_viết`, `chờ_kiểm_chứng`, `chờ_review`, `cần_sửa`), không làm lại các bước đã `đạt`.
-3. Trần vòng lặp: Mỗi bài học tối đa 3 vòng viết–review (bước 5 → bước 6). Nếu sau 3 vòng bài vẫn ở trạng thái `cần_sửa`, dừng xử lý bài đó, tiếp tục các bài khác của khóa, và lập danh sách các bài bị kẹt để báo user ở báo cáo cuối cùng.
+1. Chạy `pnpm cm status <slug>` (hoặc `node .claude/skills/course-author/scripts/course-status.mjs .course-runs/<slug>`).
+2. Chạy `pnpm cm run-course <slug>` (hoặc `pnpm cm run-lesson <slug> <lesson_id>`) cho các bài chưa hoàn thành (`chưa_viết`, `chờ_kiểm_chứng`, `chờ_review`, `cần_sửa`), không làm lại các bước đã `đạt`.
+3. Trần vòng lặp: Mỗi bài học tối đa 3 vòng viết–review (bước 5 → bước 6). Nếu sau 3 vòng bài vẫn ở trạng thái `cần_sửa`, `cm` dừng ở trạng thái `quá_trần`, coordinator tiếp tục các bài khác và báo user ở báo cáo cuối cùng.
 
-Research thiếu nguồn cho một chủ đề cốt lõi (curriculum hoặc review chỉ ra) thì quay lại bước 2 với danh sách mục cần bổ sung; áp dụng cùng quy tắc dừng.
-Khi lesson hoặc lesson review chỉ ra kiến thức nền hay hướng dẫn cốt lõi chưa đủ bằng chứng, quay lại bước 2 bổ sung nguồn và phạm vi áp dụng; sau đó chuyển research cập nhật cho người viết lesson và review lại. Không coi `unverified` ở phần cốt lõi là `pass`; giữ nguyên các issue blocking khác khi chạy lại.
+Research thiếu nguồn hoặc lỗi từ `curriculum.json`/`frame.md` (review đặt `upstream: "research" | "curriculum" | "frame"` trên issue `blocking`) thì `cm` trả `needs_coordinator`; coordinator quay lại chạy bước 2/3 hoặc sửa `frame.md`, rồi chạy lại các bài bị ảnh hưởng. Không coi `unverified` ở phần cốt lõi là `pass`; giữ nguyên các issue blocking khác khi chạy lại.
 
 ## Kiểm chứng bước thực hành
 
-Mỗi lesson có ví dụ chạy được, `code_exercise` hoặc `practice` phải có `verification/<id>.md`. Mặc định AI tự chạy theo hai tầng:
+Mỗi lesson có ví dụ chạy được, `code_exercise` hoặc `practice` phải có `verification/<id>.md`:
+- Phần **Tầng 1** và **Lesson Lint** do `pnpm cm verify --write` sinh tự động và giữ nguyên mục `## Tầng 2` nếu đã có.
+- Child kiểm chứng chỉ chạy các bước `verification_plan` có `tier: 2` (kể cả bài cũ thiếu `tier`) với `not_run_reason == null` và ghi kết quả vào mục `## Tầng 2` trong `verification/<id>.md`. Bước `tier: 2` đã có `not_run_reason != null` được `cm verify` ghi thẳng thành `not_run: <lý do>`, không cần spawn child.
 
 - **Tầng 1 — Biên dịch / kiểm tra tĩnh cô lập (BẮT BUỘC `pass`, cấm `not_run`):** Mọi snippet code và toàn bộ tổ hợp `accepted_answers` của `code_exercise` phải được biên dịch/kiểm tra cú pháp-kiểu bằng toolchain của khóa trong thư mục tạm riêng của lesson, ghi lệnh và output thật. Nếu là `code_exercise`, kiểm tra gộp các tổ hợp trong một lượt shell.
 - **Tầng 2 — Dịch vụ ngoài / tài khoản thật / giao diện (được `not_run` kèm lý do):**
   - Bước cần giao diện (trình duyệt, IDE, ví): dùng computer use, ghi lại thao tác và kết quả quan sát được.
   - Không dùng ví, private key, tài khoản hay tiền thật. Chỉ các bước cần tài nguyên ngoài/dịch vụ chưa có trên máy hoặc DB thực hành riêng mới ghi `not_run` kèm lý do cụ thể; không lấy lý do thiếu DB/dịch vụ ngoài để bỏ qua kiểm chứng biên dịch ở Tầng 1.
 
-Nếu user chọn tự chạy, child chỉ chuẩn bị danh sách bước cần chạy; user điền kết quả vào cùng file.
+Nếu user chọn tự chạy, child chỉ chuẩn bị danh sách bước cần chạy; user điền kết quả vào mục `## Tầng 2` cùng file.
 
 **Tài nguyên riêng của khóa.** Trước khi giao bước kiểm chứng đầu tiên, coordinator chạy `node .claude/skills/course-author/scripts/resources.mjs <slug>` và đưa JSON in ra cho mọi child kiểm chứng: validator cục bộ dùng `rpc_port`, `faucet_port`, `dynamic_port_range`; server ví dụ của bài thực hành dùng cổng trong `app_ports`; database Postgres tạm (trong container `supabase_db_corelia-app`) dùng tên `temp_db`, tạo khi cần và `DROP` khi xong. Không dùng cổng mặc định (8899, 3000...) hay tên DB tự đặt khi chạy kiểm chứng, vì app khác có thể đang chạy khóa khác cùng lúc; trong chữ người học vẫn ghi cổng mặc định, ghi là substitution trong `verification/<id>.md`. Khi khóa xong (hoặc dừng hẳn), chạy `resources.mjs <slug> --release`.
 

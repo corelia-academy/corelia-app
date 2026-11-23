@@ -207,6 +207,10 @@ test("W-02: mỗi dòng > 25 ký tự của 2 file gốc xuất hiện nguyên v
     // T2: bỏ cổng và mục ## Tự review trong verification/<lesson_id>.md
     "4. Ghi mục `## Tự review` ở cuối `verification/<lesson_id>.md`: mỗi tiêu chí một dòng `criterion: ok` hoặc `criterion: đã sửa — <điều đã sửa>`, kèm kết quả `lesson-lint` (`ok`) và số vòng sửa. Có tiêu chí không tự kiểm được thì ghi `chưa kiểm` và lý do; không ghi `ok` cho điều chưa kiểm.",
     "Bài thiếu mục `## Tự review`, hoặc `lesson-lint` còn báo, bị coordinator trả lại, chưa chuyển cho reviewer.",
+    // T3 (F4): thêm trường tier (1|2) và mục ## Tầng 2 vào verification_plan / 05-lesson/common.md
+    "Lesson có ví dụ chạy được, `code_exercise` hoặc `practice` thì trả kèm `verification_plan`: danh sách bước cần chạy, mỗi bước gồm lệnh hoặc thao tác và `expected`. Với `code_exercise`, có bước chạy `reference_solution` bằng toolchain của `code_language`. Bước cần ví, private key, tài khoản hoặc tiền thật thì đánh dấu `not_run` kèm lý do.",
+    "Coordinator giao plan cho child kiểm chứng; child đó ghi `verification/<lesson_id>.md` (lệnh hoặc thao tác, output thật, `pass` / `fail` / `not_run`). Khi nhận lại kết quả có `fail`, sửa bài theo output thật.",
+    "{ \"verification_plan\": [{ \"id\": \"v1\", \"kind\": \"shell|gui\", \"action\": \"\", \"expected\": \"\", \"not_run_reason\": null }] }",
   ]);
 
   const allowedExceptions06 = new Set([

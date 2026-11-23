@@ -292,6 +292,20 @@ for (const id of ids) {
     }
   }
 
+  if (rec.verification_plan !== undefined) {
+    if (!Array.isArray(rec.verification_plan)) {
+      add(id, "verification_plan", "verification_plan phải là mảng");
+    } else {
+      rec.verification_plan.forEach((step, i) => {
+        if (step && typeof step === "object" && Object.hasOwn(step, "tier") && step.tier !== undefined) {
+          if (step.tier !== 1 && step.tier !== 2) {
+            add(id, "verification_plan", `bước ${step.id || i + 1}: tier phải là 1 hoặc 2 (nhận ${JSON.stringify(step.tier)})`);
+          }
+        }
+      });
+    }
+  }
+
   const needsRun = /```/.test(md) || rec.code || rec.practice;
   if (needsRun && !fs.existsSync(path.join(dir, "verification", `${id}.md`))) add(id, "verification", "thiếu verification/<id>.md");
 }

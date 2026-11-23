@@ -5,26 +5,7 @@ import { findExecutable, runCmd } from "./exec.ts";
 import type { VerifyCheck, VerifyReport } from "./types.ts";
 
 const MAX_FILL_COMBOS = 2000;
-
-export function generateBoundedCombos(
-  blanks: Array<{ id: string; choices: string[] }>,
-  maxCombos = 144,
-): Array<Record<string, string>> {
-  let combos: Array<Record<string, string>> = [{}];
-  for (const blank of blanks) {
-    if (blank.choices.length === 0) continue;
-    const next: Array<Record<string, string>> = [];
-    for (const existing of combos) {
-      for (const ch of blank.choices) {
-        next.push({ ...existing, [blank.id]: ch });
-        if (next.length >= maxCombos) break;
-      }
-      if (next.length >= maxCombos) break;
-    }
-    combos = next;
-  }
-  return combos;
-}
+export const TIER2_HEADING = "## Tầng 2";
 
 function normCode(s: string): string {
   return s.replace(/\r\n/g, "\n").trim();
@@ -154,6 +135,65 @@ function compileSource(
   }
 }
 
+const SCRIPT_SCOPE_CONFLICT_CODES = new Set(["TS2300", "TS2451", "TS2393"]);
+
+export function classifyBatchTscOutput(
+  output: string,
+  comboCount: number,
+): {
+  perFileErrors: Map<number, Array<{ code: string; message: string }>>;
+  needsIsolatedFallback: boolean;
+  ts2307Modules: string[];
+} {
+  const perFileErrors = new Map<number, Array<{ code: string; message: string }>>();
+  const ts2307Modules = new Set<string>();
+  let needsIsolatedFallback = false;
+  let errorLineCount = 0;
+
+  for (const line of output.split(/\r?\n/)) {
+    const errMatch = line.match(/\berror\s+(TS\d+)\s*:(.*)$/);
+    if (!errMatch) continue;
+    errorLineCount += 1;
+    const code = errMatch[1];
+    const message = errMatch[2].trim();
+
+    if (SCRIPT_SCOPE_CONFLICT_CODES.has(code)) {
+      needsIsolatedFallback = true;
+    }
+
+    const fileMatch = line.match(/(?:^|[\\/])c(\d+)\.tsx?\(\d+,\d+\):\s*error\s+TS\d+\s*:/);
+    if (!fileMatch) {
+      needsIsolatedFallback = true;
+      continue;
+    }
+
+    const idx = Number(fileMatch[1]);
+    if (!Number.isInteger(idx) || idx < 0 || idx >= comboCount) {
+      needsIsolatedFallback = true;
+      continue;
+    }
+
+    if (code === "TS2307") {
+      const modMatch = message.match(/Cannot find module ['"]([^'"]+)['"]/);
+      if (modMatch) ts2307Modules.add(modMatch[1]);
+    }
+
+    const existing = perFileErrors.get(idx) ?? [];
+    existing.push({ code, message });
+    perFileErrors.set(idx, existing);
+  }
+
+  if (errorLineCount === 0) {
+    needsIsolatedFallback = true;
+  }
+
+  return {
+    perFileErrors,
+    needsIsolatedFallback,
+    ts2307Modules: [...ts2307Modules],
+  };
+}
+
 function compileFillCombos(
   repoRoot: string,
   lang: string,
@@ -201,19 +241,50 @@ function compileFillCombos(
             detail: `${sources.length}/${sources.length} tổ hợp thoát mã 0`,
           };
         }
-        const classified = classifyTscOutput(`${out.stderr}\n${out.stdout}`);
-        if (classified.kind === "not_run_ts2307") {
-          const modList =
-            classified.modules.length > 0
-              ? `: ${classified.modules.join(", ")}`
-              : "";
+        const combined = `${out.stderr}\n${out.stdout}`;
+        const batch = classifyBatchTscOutput(combined, sources.length);
+        if (!batch.needsIsolatedFallback) {
+          let passCount = 0;
+          let failCount = 0;
+          let notRunCount = 0;
+          let firstFailDetail = "";
+          for (let i = 0; i < sources.length; i++) {
+            const errs = batch.perFileErrors.get(i) ?? [];
+            if (errs.length === 0) {
+              passCount += 1;
+            } else if (errs.every((e) => e.code === "TS2307")) {
+              notRunCount += 1;
+            } else {
+              failCount += 1;
+              if (!firstFailDetail) {
+                const non2307 = errs.find((e) => e.code !== "TS2307") ?? errs[0];
+                firstFailDetail = `c${i}.${ext} ${non2307.code}: ${non2307.message}`.slice(0, 300);
+              }
+            }
+          }
+          if (passCount === sources.length) {
+            return {
+              id: "fill_combinations_compile",
+              status: "pass",
+              detail: `${passCount}/${sources.length} tổ hợp thoát mã 0`,
+            };
+          }
+          if (notRunCount === sources.length) {
+            const modList =
+              batch.ts2307Modules.length > 0 ? `: ${batch.ts2307Modules.join(", ")}` : "";
+            return {
+              id: "fill_combinations_compile",
+              status: "not_run",
+              detail: `Không resolve được module ngoài môi trường cô lập (TS2307${modList}) (${sources.length} tổ hợp)`,
+            };
+          }
           return {
             id: "fill_combinations_compile",
-            status: "not_run",
-            detail: `Không resolve được module ngoài môi trường cô lập (TS2307${modList}) (${sources.length} tổ hợp)`,
+            status: "fail",
+            detail: `${passCount}/${sources.length} tổ hợp pass (${failCount} fail, ${notRunCount} not_run)${firstFailDetail ? `; mẫu lỗi: ${firstFailDetail}` : ""}`,
           };
         }
-        // Fallback to isolated per-combo checks when batch fails with non-TS2307 (e.g. script-mode cross-file global conflict or localized combo error)
+        // Fallback to isolated per-combo checks when errors cannot be mapped cleanly per file (e.g. script-mode global conflicts)
       } finally {
         fs.rmSync(tmpDir, { recursive: true, force: true });
       }
@@ -390,6 +461,63 @@ function readLessonTypeFromCurriculum(courseDir: string, lessonId: string): stri
     }
   }
   throw new Error(`Không tìm thấy bài '${lessonId}' trong curriculum.json (${curriculumPath}).`);
+}
+
+export function extractTier2Section(content: string): string | null {
+  const m = content.match(/(?:^|\r?\n)(## Tầng 2[ \t]*(?=\r?\n|$))/);
+  if (!m || m.index === undefined) return null;
+  const eolLen = m[0].startsWith("\r\n") ? 2 : m[0].startsWith("\n") ? 1 : 0;
+  const start = m.index + eolLen;
+  const afterHeading = start + m[1].length;
+  const rest = content.slice(afterHeading);
+  const nextH2 = rest.match(/\r?\n## (?!Tầng 2(?:[ \t]*(?:\r?\n|$)))/);
+  const end = nextH2 && nextH2.index !== undefined ? afterHeading + nextH2.index : content.length;
+  return content.slice(start, end);
+}
+
+export function hasTier2Section(verFilePath: string): boolean {
+  if (!fs.existsSync(verFilePath)) return false;
+  return extractTier2Section(fs.readFileSync(verFilePath, "utf8")) !== null;
+}
+
+export function stripTier2Section(verFilePath: string): boolean {
+  if (!fs.existsSync(verFilePath)) return false;
+  const raw = fs.readFileSync(verFilePath, "utf8");
+  const m = raw.match(/(?:^|\r?\n)(## Tầng 2[ \t]*(?=\r?\n|$))/);
+  if (!m || m.index === undefined) return false;
+  const eolLen = m[0].startsWith("\r\n") ? 2 : m[0].startsWith("\n") ? 1 : 0;
+  const start = m.index + eolLen;
+  const afterHeading = start + m[1].length;
+  const rest = raw.slice(afterHeading);
+  const nextH2 = rest.match(/\r?\n## (?!Tầng 2(?:[ \t]*(?:\r?\n|$)))/);
+  const end = nextH2 && nextH2.index !== undefined ? afterHeading + nextH2.index : raw.length;
+  const before = raw.slice(0, m.index).replace(/[\r\n]+$/, "");
+  const after = raw.slice(end).replace(/^[\r\n]+/, "");
+  const updated = after ? `${before}\n\n${after}` : `${before}\n`;
+  fs.writeFileSync(verFilePath, updated, "utf8");
+  return true;
+}
+
+export function findPendingTier2Steps(lesson: Record<string, unknown>): string[] {
+  const plan = lesson.verification_plan;
+  if (!Array.isArray(plan)) return [];
+  const pending: string[] = [];
+  for (let i = 0; i < plan.length; i++) {
+    const raw = plan[i];
+    if (!raw || typeof raw !== "object") continue;
+    const step = raw as { id?: unknown; tier?: unknown; not_run_reason?: unknown };
+    const tier = step.tier === 1 || step.tier === 2 ? step.tier : 2;
+    if (tier !== 2) continue;
+    const hasReason =
+      step.not_run_reason !== null &&
+      step.not_run_reason !== undefined &&
+      String(step.not_run_reason).trim() !== "";
+    if (!hasReason) {
+      const sid = typeof step.id === "string" && step.id.trim() ? step.id.trim() : `v${i + 1}`;
+      pending.push(sid);
+    }
+  }
+  return pending;
 }
 
 export function formatVerificationMarkdown(
@@ -605,6 +733,27 @@ export function verifyLesson(
     }
   }
 
+  const planRaw = Array.isArray(lesson.verification_plan) ? lesson.verification_plan : [];
+  for (let idx = 0; idx < planRaw.length; idx++) {
+    const raw = planRaw[idx];
+    if (!raw || typeof raw !== "object") continue;
+    const step = raw as { id?: unknown; tier?: unknown; not_run_reason?: unknown };
+    const tier = step.tier === 1 || step.tier === 2 ? step.tier : 2;
+    if (
+      tier === 2 &&
+      step.not_run_reason !== null &&
+      step.not_run_reason !== undefined &&
+      String(step.not_run_reason).trim() !== ""
+    ) {
+      const stepId = typeof step.id === "string" && step.id.trim() ? step.id.trim() : `v${idx + 1}`;
+      checks.push({
+        id: `plan_${stepId}`,
+        status: "not_run",
+        detail: String(step.not_run_reason).trim(),
+      });
+    }
+  }
+
   const lintScript = path.join(
     repoRoot,
     ".claude",
@@ -628,7 +777,7 @@ export function verifyLesson(
 
   const passed = !checks.some((c) => c.status === "fail") && lintProblems.length === 0;
   const notRun = checks.filter((c) => c.status === "not_run");
-  const verification_markdown = formatVerificationMarkdown(
+  let verification_markdown = formatVerificationMarkdown(
     lessonId,
     lessonType,
     checks,
@@ -640,6 +789,15 @@ export function verifyLesson(
     const verDir = path.join(courseDir, "verification");
     fs.mkdirSync(verDir, { recursive: true });
     written_path = path.join(verDir, `${lessonId}.md`);
+    if (fs.existsSync(written_path)) {
+      const preservedTier2 = extractTier2Section(fs.readFileSync(written_path, "utf8"));
+      if (preservedTier2 !== null) {
+        const prefix = verification_markdown.endsWith("\n")
+          ? verification_markdown
+          : `${verification_markdown}\n`;
+        verification_markdown = `${prefix}\n${preservedTier2}`;
+      }
+    }
     fs.writeFileSync(written_path, verification_markdown, "utf8");
   }
 

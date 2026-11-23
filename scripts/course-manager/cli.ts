@@ -201,7 +201,7 @@ async function main(): Promise<void> {
     if (action === "init") {
       const slug = tail[0];
       const { profile } = loadProfile(repoRoot, slug);
-      const saved = saveProfile(repoRoot, slug, profile);
+      const saved = saveProfile(repoRoot, slug, profile, { includeDefaults: true });
       console.log(json ? JSON.stringify({ path: saved, profile }, null, 2) : `Đã ghi ${saved}`);
       return;
     }
@@ -249,7 +249,7 @@ async function main(): Promise<void> {
       }
       for (const [k, v] of steps) {
         const key = normalizeStepKey(k);
-        if (!key) throw new Error(`Step không hợp lệ: ${k}`);
+        if (!key) throw new Error(`Step không hợp lệ: ${k} (hỗ trợ brief, research, curriculum, curriculum-review, lesson, lesson:<type>, lesson-review, course-review)`);
         profile.steps[key] = parseAgentTarget(v);
       }
 

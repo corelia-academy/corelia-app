@@ -13,6 +13,12 @@ export interface AgentTarget {
   effort?: string;
 }
 
+export interface StepOverride {
+  provider?: string;
+  model?: string;
+  effort?: string;
+}
+
 export interface FallbackTarget {
   enabled: boolean;
   provider: string;
@@ -24,7 +30,7 @@ export interface FallbackTarget {
 export interface AgentProfile {
   coordinator: AgentTarget;
   default_child: AgentTarget;
-  steps: Record<string, AgentTarget>;
+  steps: Record<string, AgentTarget | StepOverride>;
   fallback?: FallbackTarget;
   litellm_url: string;
 }
@@ -178,11 +184,41 @@ export interface PromptBundle {
   prompt: string;
 }
 
+export interface PatchDiffEntry {
+  path: string;
+  kind: "added" | "modified" | "removed";
+}
+
+export interface PatchRecord {
+  round: number;
+  changed_fields: PatchDiffEntry[];
+  before_lesson: Record<string, unknown>;
+}
+
 export interface RunOptions {
   dry_run: boolean;
   max_cycles: number;
   timeout_secs: number;
   force: boolean;
+  execute?: (
+    profile: AgentProfile,
+    stepKey: string,
+    cwd: string,
+    prompt: string,
+    timeoutMs: number,
+    hooks?: {
+      lessonType?: string;
+      onAttemptStart?: (target: AgentTarget) => void;
+      onAttemptError?: (target: AgentTarget, error: { message: string; is_rate_limit: boolean }) => void;
+    },
+  ) => Promise<{
+    provider: string;
+    model: string;
+    raw_output: string;
+    parsed_json: unknown;
+    tokens: number | null;
+    duration_ms: number;
+  }>;
 }
 
 export interface StepTrace {

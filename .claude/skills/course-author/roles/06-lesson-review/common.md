@@ -22,7 +22,7 @@ Mỗi tiêu chí có đúng một mục trong `checks`:
 
 ## Issue
 
-Mỗi issue có `location` (một đường dẫn field), `criterion`, `problem`, `fix`, `category`, `severity`, `verified_by`; riêng issue `severity: "blocking"` bắt buộc có `rule_ref` trích đúng rule bị vi phạm (tên file + câu rule).
+Mỗi issue có `location` (một đường dẫn field), `criterion`, `problem`, `fix`, `category`, `severity`, `verified_by`; riêng issue `severity: "blocking"` bắt buộc có `rule_ref` trích đúng rule bị vi phạm (tên file + câu rule). Trường tùy chọn `upstream`: `"research" | "curriculum" | "frame"` — chỉ đặt trên issue `blocking` khi cách sửa đòi đổi `research.json`, `curriculum.json` hoặc `frame.md` mà tác giả lesson không tự sửa được trong bài.
 
 **Phân loại.** Mọi vi phạm một quy tắc viết bằng chữ trong `principles.md`, `writing.md`, `platform.md`, `roles/05-lesson/` hoặc `frame.md` là `blocking`, bất kể category (chọn category đúng nhất, kể cả `style_or_wording`, `insufficient_description`, `other`), với điều kiện trích được đúng `rule_ref` và `location`. `minor` dành cho `tone_and_flow` (trừ xưng hô sai), bố cục sơ đồ, gợi ý không vi phạm quy tắc nào và không làm người học hiểu sai, làm sai hay đọc sai, hoặc issue không trích được `rule_ref` cụ thể.
 
@@ -56,7 +56,7 @@ Liệt kê mọi issue blocking trong một lần review. Khi nhận `previous_r
 ```json
 { "verdict": "pass|needs_fix",
   "checks": [{ "criterion": "factual_accuracy", "result": "ok|issue|unverified", "basis": "", "refs": [""], "verified_by": "tool|source|reasoning" }],
-  "issues": [{ "location": "", "criterion": "", "problem": "", "fix": "", "category": "", "severity": "blocking|minor", "rule_ref": "file + câu rule (bắt buộc khi blocking)", "verified_by": "" }] }
+  "issues": [{ "location": "", "criterion": "", "problem": "", "fix": "", "category": "", "severity": "blocking|minor", "rule_ref": "file + câu rule (bắt buộc khi blocking)", "upstream": "research|curriculum|frame (tùy chọn)", "verified_by": "" }] }
 ```
 
 `verdict` là `pass` khi không có issue blocking hợp lệ, không có check `unverified` (trừ ngoại lệ `verification` có `not_run` kèm lý do), và không có issue thuộc 5 criteria cốt lõi.

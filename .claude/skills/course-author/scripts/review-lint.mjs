@@ -310,6 +310,11 @@ for (const id of ids) {
         add(id, "issue", `${idxStr}: blocking thiếu rule_ref (phải trích tên file và câu rule bị vi phạm)`);
       }
     }
+    if (Object.hasOwn(is, "upstream") && is.upstream !== undefined) {
+      if (!["research", "curriculum", "frame"].includes(is.upstream)) {
+        add(id, "issue", `${idxStr}: upstream không hợp lệ (${JSON.stringify(is.upstream)}; chỉ nhận "research", "curriculum" hoặc "frame")`);
+      }
+    }
   }
 }
 

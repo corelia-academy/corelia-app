@@ -34,9 +34,12 @@ Với video, `description_markdown` bên dưới video tuân theo các yêu cầ
 
 ## Kiểm chứng
 
-Lesson có ví dụ chạy được, `code_exercise` hoặc `practice` thì trả kèm `verification_plan`: danh sách bước cần chạy, mỗi bước gồm lệnh hoặc thao tác và `expected`. Với `code_exercise`, có bước chạy `reference_solution` bằng toolchain của `code_language`. Bước cần ví, private key, tài khoản hoặc tiền thật thì đánh dấu `not_run` kèm lý do.
+Lesson có ví dụ chạy được, `code_exercise` hoặc `practice` thì trả kèm `verification_plan`: danh sách bước cần chạy, mỗi bước gồm `id`, `kind` (`"shell"` | `"gui"`), `tier` (`1` | `2`), `action`, `expected` và `not_run_reason`. Với `code_exercise`, có bước `tier: 1` chạy `reference_solution` bằng toolchain của `code_language`. Bước cần ví, private key, tài khoản hoặc tiền thật thì ghi lý do vào `not_run_reason`.
 
-Coordinator giao plan cho child kiểm chứng; child đó ghi `verification/<lesson_id>.md` (lệnh hoặc thao tác, output thật, `pass` / `fail` / `not_run`). Khi nhận lại kết quả có `fail`, sửa bài theo output thật.
+- `tier: 1`: kiểm tĩnh do `cm verify` tự chạy (biên dịch `reference_solution` / tổ hợp `accepted_answers`, kiểm cú pháp-kiểu snippet). Không cần child kiểm chứng.
+- `tier: 2`: mọi bước phải thực thi (chạy chương trình, script, server, SQL trên DB tạm, validator, GUI, API ngoài); thiếu `tier` ở bài cũ mặc định tính là `2`.
+
+Chỉ các bước `tier: 2` có `not_run_reason == null` mới cần child kiểm chứng Tầng 2 chạy và ghi kết quả (lệnh/thao tác, output thật, `pass` / `fail` / `not_run`) vào mục `## Tầng 2` ở cuối `verification/<lesson_id>.md`; phần Tầng 1 và `lesson-lint` do `cm verify --write` sinh ở phía trên và giữ nguyên mục `## Tầng 2`. Khi nhận lại kết quả có `fail`, sửa bài theo output thật.
 
 Phân tách bắt buộc 2 tầng trong `verification_plan`:
 - **Tầng 1 — Biên dịch / kiểm tra tĩnh cô lập (BẮT BUỘC `pass`, CẤM `not_run`):** mọi snippet code trong bài viết và toàn bộ `reference_solution` / tổ hợp `accepted_answers` của `code_exercise` phải được biên dịch hoặc kiểm tra cú pháp-kiểu trong thư mục tạm (`os.tmpdir()`) bằng toolchain có sẵn trên máy (như `tsc`, `node --check`, `cargo check`, `python -m py_compile`). Nếu thiếu tool biên dịch trên máy mới ghi `not_run` kèm tên tool thiếu; với bài `code_exercise` trên ngôn ngữ đã bật thì bắt buộc chạy kiểm chứng bằng toolchain, không được gộp chung vào `not_run` của dịch vụ ngoài.
@@ -78,5 +81,5 @@ Bài có lỗi `lesson-lint` hoặc check Tầng 1 `fail` bị trả lại, chư
 `verification_plan` (cùng file, khi lesson cần kiểm chứng):
 
 ```json
-{ "verification_plan": [{ "id": "v1", "kind": "shell|gui", "action": "", "expected": "", "not_run_reason": null }] }
+{ "verification_plan": [{ "id": "v1", "kind": "shell|gui", "tier": 1, "action": "", "expected": "", "not_run_reason": null }] }
 ```

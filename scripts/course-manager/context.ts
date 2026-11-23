@@ -1,7 +1,207 @@
 import fs from "node:fs";
 import path from "node:path";
 import { findExecutable, runCmd } from "./exec.ts";
-import type { ContextMode, CourseStepKind, PromptBundle } from "./types.ts";
+import type { ContextMode, CourseStepKind, PatchDiffEntry, PatchRecord, PromptBundle } from "./types.ts";
+
+function isPlainObj(v: unknown): v is Record<string, unknown> {
+  return typeof v === "object" && v !== null && !Array.isArray(v);
+}
+
+export function computeJsonDiffPaths(
+  before: unknown,
+  after: unknown,
+  prefix = "",
+): PatchDiffEntry[] {
+  if (isPlainObj(before) && isPlainObj(after)) {
+    const keys = new Set([...Object.keys(before), ...Object.keys(after)]);
+    const out: PatchDiffEntry[] = [];
+    for (const k of keys) {
+      const p = prefix ? `${prefix}.${k}` : k;
+      const inBefore = Object.hasOwn(before, k);
+      const inAfter = Object.hasOwn(after, k);
+      if (inBefore && !inAfter) {
+        out.push({ path: p, kind: "removed" });
+      } else if (!inBefore && inAfter) {
+        out.push({ path: p, kind: "added" });
+      } else {
+        out.push(...computeJsonDiffPaths(before[k], after[k], p));
+      }
+    }
+    return out;
+  }
+
+  if (Array.isArray(before) && Array.isArray(after)) {
+    if (JSON.stringify(before) === JSON.stringify(after)) return [];
+    const maxLen = Math.max(before.length, after.length);
+    const out: PatchDiffEntry[] = [];
+    for (let i = 0; i < maxLen; i++) {
+      const itemPath = prefix ? `${prefix}[${i}]` : `[${i}]`;
+      if (i >= after.length) {
+        out.push({ path: itemPath, kind: "removed" });
+      } else if (i >= before.length) {
+        out.push({ path: itemPath, kind: "added" });
+      } else {
+        out.push(...computeJsonDiffPaths(before[i], after[i], itemPath));
+      }
+    }
+    return out;
+  }
+
+  if (!Object.is(before, after) && JSON.stringify(before) !== JSON.stringify(after)) {
+    return [{ path: prefix || "(root)", kind: "modified" }];
+  }
+  return [];
+}
+
+function splitMarkdownSections(md: string): string[] {
+  const lines = md.split(/\r?\n/);
+  const sections: string[] = [];
+  let current: string[] = [];
+  let inFence = false;
+
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (/^(?:```|~~~)/.test(trimmed)) {
+      inFence = !inFence;
+    }
+    if (!inFence && /^##\s+/.test(line)) {
+      if (current.length > 0 && current.some((l) => l.trim() !== "")) {
+        sections.push(current.join("\n"));
+      }
+      current = [line];
+    } else {
+      current.push(line);
+    }
+  }
+  if (current.length > 0 && current.some((l) => l.trim() !== "")) {
+    sections.push(current.join("\n"));
+  }
+  return sections;
+}
+
+export function extractChangedMarkdownSections(beforeMd: string, afterMd: string): string {
+  const afterSections = splitMarkdownSections(afterMd);
+  if (afterSections.length === 0) return afterMd;
+  const hasAnyH2 = afterSections.some((s) => /^##\s+/m.test(s));
+  if (!hasAnyH2) return afterMd;
+
+  const norm = (s: string) => s.replace(/\r\n/g, "\n").trim();
+  const beforeCounts = new Map<string, number>();
+  for (const s of splitMarkdownSections(beforeMd)) {
+    const k = norm(s);
+    beforeCounts.set(k, (beforeCounts.get(k) ?? 0) + 1);
+  }
+
+  const changed: string[] = [];
+  for (const s of afterSections) {
+    const k = norm(s);
+    const cnt = beforeCounts.get(k) ?? 0;
+    if (cnt > 0) {
+      beforeCounts.set(k, cnt - 1);
+    } else {
+      changed.push(s);
+    }
+  }
+  if (changed.length === 0) {
+    return "(Nội dung markdown chỉ xóa/đổi chỗ mục hoặc khoảng trắng)";
+  }
+  return changed.join("\n\n");
+}
+
+function getByPath(root: unknown, dotPath: string): unknown {
+  if (!dotPath || dotPath === "(root)") return root;
+  const tokens: Array<string | number> = [];
+  for (const seg of dotPath.split(".")) {
+    const bracketRe = /([^[\]]+)|\[(\d+)\]/g;
+    let m: RegExpExecArray | null;
+    while ((m = bracketRe.exec(seg)) !== null) {
+      if (m[1] !== undefined) tokens.push(m[1]);
+      else if (m[2] !== undefined) tokens.push(Number(m[2]));
+    }
+  }
+  let cur: unknown = root;
+  for (const tok of tokens) {
+    if (typeof tok === "number") {
+      if (!Array.isArray(cur)) return undefined;
+      cur = cur[tok];
+    } else {
+      if (!isPlainObj(cur)) return undefined;
+      cur = cur[tok];
+    }
+  }
+  return cur;
+}
+
+const MARKDOWN_FIELD_PATHS = new Set([
+  "article.description_markdown",
+  "video.description_markdown",
+  "practice.instructions_markdown",
+]);
+
+function containerForPath(dotPath: string): { key: string; isMarkdown: boolean } {
+  if (MARKDOWN_FIELD_PATHS.has(dotPath)) {
+    return { key: dotPath, isMarkdown: true };
+  }
+  const qMatch = dotPath.match(/^quiz\.questions\[(\d+)\](?:\.|$)/);
+  if (qMatch) return { key: `quiz.questions[${qMatch[1]}]`, isMarkdown: false };
+  const pMatch = dotPath.match(/^practice\.checklist_items\[(\d+)\](?:\.|$)/);
+  if (pMatch) return { key: `practice.checklist_items[${pMatch[1]}]`, isMarkdown: false };
+  const dMatch = dotPath.match(/^article\.diagrams\[(\d+)\](?:\.|$)/);
+  if (dMatch) return { key: `article.diagrams[${dMatch[1]}]`, isMarkdown: false };
+  if (/^code(?:\.|\[|$)/.test(dotPath)) return { key: "code", isMarkdown: false };
+  const vMatch = dotPath.match(/^verification_plan\[(\d+)\](?:\.|$)/);
+  if (vMatch) return { key: `verification_plan[${vMatch[1]}]`, isMarkdown: false };
+  return { key: dotPath, isMarkdown: false };
+}
+
+export function buildScopedPatchSection(
+  beforeLesson: Record<string, unknown>,
+  afterLesson: Record<string, unknown>,
+  changedFields: readonly PatchDiffEntry[],
+): string {
+  if (changedFields.length === 0) {
+    return "Không có field nào thay đổi trong patch vòng này (patch rỗng). Hãy kết luận từng issue cũ trong `previous_review` và trả kết quả.";
+  }
+
+  const lines: string[] = ["### Danh sách field path bị patch", ""];
+  for (const entry of changedFields) {
+    lines.push(`- \`${entry.path}\` (${entry.kind})`);
+  }
+
+  lines.push("", "### Nội dung sau patch tại các vùng thay đổi", "");
+  const renderedKeys = new Set<string>();
+
+  for (const entry of changedFields) {
+    if (entry.kind === "removed") {
+      lines.push(`#### \`${entry.path}\` (đã xóa)`, "", "_Field đã bị xóa (`null` trong Merge Patch)._", "");
+      continue;
+    }
+    const { key, isMarkdown } = containerForPath(entry.path);
+    if (renderedKeys.has(key)) continue;
+    renderedKeys.add(key);
+
+    if (isMarkdown) {
+      const beforeVal = getByPath(beforeLesson, key);
+      const afterVal = getByPath(afterLesson, key);
+      const beforeMd = typeof beforeVal === "string" ? beforeVal : "";
+      const afterMd = typeof afterVal === "string" ? afterVal : "";
+      const excerpt = extractChangedMarkdownSections(beforeMd, afterMd);
+      lines.push(`#### \`${key}\` (các mục chứa đoạn sửa)`, "", excerpt, "");
+    } else {
+      const val = getByPath(afterLesson, key);
+      lines.push(
+        `#### \`${key}\``,
+        "",
+        "```json",
+        JSON.stringify(val ?? null, null, 2),
+        "```",
+        "",
+      );
+    }
+  }
+
+  return lines.join("\n");
+}
 
 function readOptional(filePath: string): string {
   try {
@@ -220,12 +420,24 @@ export function buildCourseStepBundle(
   };
 }
 
+function countExistingReviewRounds(reviewsDir: string, id: string): number {
+  if (!fs.existsSync(reviewsDir)) return 0;
+  const escaped = id.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const re = new RegExp(`^${escaped}\\.r(\\d+)\\.json$`, "i");
+  let count = 0;
+  for (const f of fs.readdirSync(reviewsDir)) {
+    if (re.test(f)) count += 1;
+  }
+  return count;
+}
+
 export function buildPromptBundle(
   repoRoot: string,
   slug: string,
   lessonId: string,
   mode: ContextMode,
   extraErrors: readonly string[] = [],
+  options?: { reviewRound?: number },
 ): PromptBundle {
   const courseDir = path.join(repoRoot, ".course-runs", slug);
   const skillDir = path.join(repoRoot, ".claude", "skills", "course-author");
@@ -282,34 +494,97 @@ export function buildPromptBundle(
   } else if (mode === "review") {
     const common = readOptional(path.join(skillDir, "roles", "06-lesson-review", "common.md"));
     const specific = readOptional(path.join(skillDir, "roles", "06-lesson-review", roleFile));
-    const lessonJson = readOptional(path.join(courseDir, "lessons", `${lessonId}.json`));
+    const lessonJsonRaw = readOptional(path.join(courseDir, "lessons", `${lessonId}.json`));
     const verificationMd = readOptional(path.join(courseDir, "verification", `${lessonId}.md`));
     const prevReview = readOptional(path.join(courseDir, "reviews", `${lessonId}.json`));
 
-    parts.push(
-      "Bạn là child REVIEW MỘT lesson Corelia. Toàn bộ ngữ cảnh và bài học đã được bơm sẵn bên dưới; KHÔNG cần đọc lại từng file rời. Trả về đúng JSON schema `reviews/<lesson_id>.json`.\n\n",
-      "# Role review chung\n",
-      common,
-      "\n\n# Role review loại bài\n",
-      specific,
-      "\n\n# Chuẩn nguyên tắc, văn phong & nền tảng\n",
-      principles,
-      "\n",
-      writing,
-      "\n",
-      platform,
-    );
-    if (frameMd) parts.push("\n\n# Khung chuẩn frame.md\n", frameMd);
-    parts.push(
-      "\n\n# Lesson Context JSON\n```json\n",
-      ctxOut.stdout.trim(),
-      "\n```\n\n# Nội dung bài học hiện tại\n```json\n",
-      lessonJson.trim(),
-      "\n```\n\n# Verification hiện tại\n",
-      verificationMd,
-    );
-    if (prevReview.trim()) {
-      parts.push("\n\n# Review vòng trước (`previous_review`)\n```json\n", prevReview.trim(), "\n```\n");
+    const reviewRound =
+      options?.reviewRound ?? countExistingReviewRounds(path.join(courseDir, "reviews"), lessonId) + 1;
+    const patchRecordPath = path.join(courseDir, ".cm-cache", `${lessonId}.patch.r${reviewRound}.json`);
+    let patchRecord: PatchRecord | null = null;
+    if (reviewRound >= 2 && prevReview.trim() && fs.existsSync(patchRecordPath)) {
+      try {
+        const parsed = JSON.parse(fs.readFileSync(patchRecordPath, "utf8")) as PatchRecord;
+        if (
+          parsed &&
+          Array.isArray(parsed.changed_fields) &&
+          isPlainObj(parsed.before_lesson)
+        ) {
+          patchRecord = parsed;
+        }
+      } catch {
+        patchRecord = null;
+      }
+    }
+
+    if (patchRecord) {
+      let afterLesson: Record<string, unknown> = {};
+      try {
+        afterLesson = JSON.parse(lessonJsonRaw) as Record<string, unknown>;
+      } catch {
+        afterLesson = {};
+      }
+      const scopedPatchMd = buildScopedPatchSection(
+        patchRecord.before_lesson,
+        afterLesson,
+        patchRecord.changed_fields,
+      );
+      parts.push(
+        `Bạn là child REVIEW MỘT lesson Corelia (vòng ${reviewRound} — ngữ cảnh rút gọn theo patch). Không đọc lại toàn file lesson gốc nếu không cần. Trả về đúng JSON schema đầy đủ của \`reviews/<lesson_id>.json\` để vượt qua \`review-lint.mjs\`.\n\n`,
+        `## Chỉ dẫn review vòng ${reviewRound}\n`,
+        "- Kết luận rõ từng issue `blocking` trong `previous_review.issues` là đã sửa hay chưa (kể cả khi `location` của issue đó đã đổi hoặc bị xóa sau patch).\n",
+        "- Chỉ nêu issue mới nằm trong vùng đã patch bên dưới.\n",
+        "- Với các tiêu chí không bị patch chạm tới, chép lại kết quả `checks` tương ứng từ `previous_review`.\n",
+        "- Vẫn giữ đầy đủ toàn bộ danh sách `checks` theo đúng loại bài và đúng schema `reviews/<lesson_id>.json`.\n\n",
+        "# Role review chung\n",
+        common,
+        "\n\n# Role review loại bài\n",
+        specific,
+        "\n\n# Chuẩn nguyên tắc, văn phong & nền tảng\n",
+        principles,
+        "\n",
+        writing,
+        "\n",
+        platform,
+      );
+      if (frameMd) parts.push("\n\n# Khung chuẩn frame.md\n", frameMd);
+      parts.push(
+        "\n\n# Lesson Context JSON\n```json\n",
+        ctxOut.stdout.trim(),
+        "\n```\n\n# Verification hiện tại\n",
+        verificationMd,
+        `\n\n# Phần đã patch (vòng ${reviewRound})\n`,
+        scopedPatchMd,
+        "\n\n# Review vòng trước (`previous_review`)\n```json\n",
+        prevReview.trim(),
+        "\n```\n",
+      );
+    } else {
+      parts.push(
+        "Bạn là child REVIEW MỘT lesson Corelia. Toàn bộ ngữ cảnh và bài học đã được bơm sẵn bên dưới; KHÔNG cần đọc lại từng file rời. Trả về đúng JSON schema `reviews/<lesson_id>.json`.\n\n",
+        "# Role review chung\n",
+        common,
+        "\n\n# Role review loại bài\n",
+        specific,
+        "\n\n# Chuẩn nguyên tắc, văn phong & nền tảng\n",
+        principles,
+        "\n",
+        writing,
+        "\n",
+        platform,
+      );
+      if (frameMd) parts.push("\n\n# Khung chuẩn frame.md\n", frameMd);
+      parts.push(
+        "\n\n# Lesson Context JSON\n```json\n",
+        ctxOut.stdout.trim(),
+        "\n```\n\n# Nội dung bài học hiện tại\n```json\n",
+        lessonJsonRaw.trim(),
+        "\n```\n\n# Verification hiện tại\n",
+        verificationMd,
+      );
+      if (prevReview.trim()) {
+        parts.push("\n\n# Review vòng trước (`previous_review`)\n```json\n", prevReview.trim(), "\n```\n");
+      }
     }
   } else {
     const lessonJson = readOptional(path.join(courseDir, "lessons", `${lessonId}.json`));

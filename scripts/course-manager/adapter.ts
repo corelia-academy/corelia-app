@@ -181,7 +181,11 @@ function runClaude(
     } else if (outer.result !== undefined) {
       rawText = JSON.stringify(outer.result);
     }
-    if (outer.usage) {
+    if (
+      outer.usage &&
+      (typeof outer.usage.input_tokens === "number" ||
+        typeof outer.usage.output_tokens === "number")
+    ) {
       tokens = (outer.usage.input_tokens ?? 0) + (outer.usage.output_tokens ?? 0);
     }
   } catch {
@@ -324,7 +328,11 @@ function runAgy(
       usage?: { input_tokens?: number; output_tokens?: number };
     };
     if (typeof outer.result === "string") rawText = outer.result;
-    if (outer.usage) {
+    if (
+      outer.usage &&
+      (typeof outer.usage.input_tokens === "number" ||
+        typeof outer.usage.output_tokens === "number")
+    ) {
       tokens = (outer.usage.input_tokens ?? 0) + (outer.usage.output_tokens ?? 0);
     }
   } catch {
@@ -440,18 +448,31 @@ async function executeTarget(
   }
 }
 
+export interface ExecuteProfileHooks {
+  lessonType?: string;
+  onAttemptStart?: (target: AgentTarget) => void;
+  onAttemptError?: (target: AgentTarget, error: ExecutionError) => void;
+}
+
 export async function executeWithProfile(
   profile: AgentProfile,
   stepKey: string,
   cwd: string,
   prompt: string,
   timeoutMs: number,
+  hooksOrLessonType?: string | ExecuteProfileHooks,
 ): Promise<ExecutionResult> {
-  const primary = resolveStepTarget(profile, stepKey);
+  const hooks: ExecuteProfileHooks =
+    typeof hooksOrLessonType === "string"
+      ? { lessonType: hooksOrLessonType }
+      : (hooksOrLessonType ?? {});
+  const primary = resolveStepTarget(profile, stepKey, hooks.lessonType);
+  hooks.onAttemptStart?.(primary);
   try {
     return await executeTarget(profile, primary, cwd, prompt, timeoutMs);
   } catch (err) {
     const execErr = err as ExecutionError;
+    hooks.onAttemptError?.(primary, execErr);
     const fb = profile.fallback;
     if (fb && fb.enabled && (!fb.on_rate_limit || execErr.is_rate_limit)) {
       const fbTarget: AgentTarget = {
@@ -459,7 +480,13 @@ export async function executeWithProfile(
         model: fb.model,
         effort: fb.effort,
       };
-      return executeTarget(profile, fbTarget, cwd, prompt, timeoutMs);
+      hooks.onAttemptStart?.(fbTarget);
+      try {
+        return await executeTarget(profile, fbTarget, cwd, prompt, timeoutMs);
+      } catch (fbErr) {
+        hooks.onAttemptError?.(fbTarget, fbErr as ExecutionError);
+        throw fbErr;
+      }
     }
     throw execErr;
   }

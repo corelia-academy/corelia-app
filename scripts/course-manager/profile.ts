@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import type { AgentProfile, AgentTarget } from "./types.ts";
+import type { AgentProfile, AgentTarget, StepOverride } from "./types.ts";
 
 export function defaultAgentProfile(): AgentProfile {
   return {
@@ -9,18 +9,20 @@ export function defaultAgentProfile(): AgentProfile {
       model: "gemini-3.8-flash-medium",
     },
     default_child: {
-      provider: "codex",
-      model: "gpt-6-luna",
+      provider: "claude",
+      model: "haiku",
       effort: "xhigh",
     },
     steps: {
-      brief: { provider: "claude", model: "sonnet" },
-      research: { provider: "claude", model: "sonnet" },
-      curriculum: { provider: "claude", model: "opus" },
-      "curriculum-review": { provider: "codex", model: "gpt-6.1-terra", effort: "high" },
-      lesson: { provider: "codex", model: "gpt-6-luna", effort: "xhigh" },
-      "lesson-review": { provider: "claude", model: "sonnet" },
-      "course-review": { provider: "claude", model: "sonnet" },
+      brief: { provider: "claude", model: "haiku", effort: "low" },
+      research: { provider: "claude", model: "haiku", effort: "medium" },
+      curriculum: { provider: "claude", model: "sonnet", effort: "high" },
+      "curriculum-review": { provider: "claude", model: "sonnet", effort: "high" },
+      lesson: { provider: "claude", model: "haiku", effort: "xhigh" },
+      "lesson:quiz": { effort: "high" },
+      "lesson:practice": { effort: "high" },
+      "lesson-review": { provider: "claude", model: "sonnet", effort: "medium" },
+      "course-review": { provider: "claude", model: "sonnet", effort: "medium" },
     },
     fallback: {
       enabled: false,
@@ -32,8 +34,30 @@ export function defaultAgentProfile(): AgentProfile {
   };
 }
 
+const VALID_LESSON_TYPES = new Set([
+  "article",
+  "video",
+  "quiz",
+  "code_exercise",
+  "practice",
+]);
+
+export function normalizeLessonTypeKey(rawType: string): string | null {
+  const lower = rawType.trim().toLowerCase();
+  if (lower === "code") return "code_exercise";
+  return VALID_LESSON_TYPES.has(lower) ? lower : null;
+}
+
 export function normalizeStepKey(raw: string): string | null {
   const lower = raw.trim().toLowerCase();
+  if (lower.includes(":")) {
+    const [baseRaw, typeRaw, ...rest] = lower.split(":");
+    if (rest.length > 0) return null;
+    const base = normalizeStepKey(baseRaw);
+    if (base !== "lesson") return null;
+    const normType = normalizeLessonTypeKey(typeRaw);
+    return normType ? `lesson:${normType}` : null;
+  }
   switch (lower) {
     case "1":
     case "brief":
@@ -120,17 +144,73 @@ export function loadProfile(
   return { path: activePath, profile: base };
 }
 
+export function pruneDefaultProfileFields(profile: AgentProfile): Partial<AgentProfile> {
+  const defaults = defaultAgentProfile();
+  const out: Partial<AgentProfile> = {};
+
+  if (JSON.stringify(profile.coordinator) !== JSON.stringify(defaults.coordinator)) {
+    out.coordinator = profile.coordinator;
+  }
+  if (JSON.stringify(profile.default_child) !== JSON.stringify(defaults.default_child)) {
+    out.default_child = profile.default_child;
+  }
+  const diffSteps: Record<string, AgentTarget | StepOverride> = {};
+  for (const [k, v] of Object.entries(profile.steps)) {
+    if (JSON.stringify(v) !== JSON.stringify(defaults.steps[k])) {
+      diffSteps[k] = v;
+    }
+  }
+  if (Object.keys(diffSteps).length > 0) {
+    out.steps = diffSteps;
+  }
+  if (
+    profile.fallback !== undefined &&
+    JSON.stringify(profile.fallback) !== JSON.stringify(defaults.fallback)
+  ) {
+    out.fallback = profile.fallback;
+  }
+  if (profile.litellm_url !== defaults.litellm_url) {
+    out.litellm_url = profile.litellm_url;
+  }
+  return out;
+}
+
 export function saveProfile(
   repoRoot: string,
   slug: string | undefined,
   profile: AgentProfile,
+  options?: { includeDefaults?: boolean },
 ): string {
   const target = slug ? courseProfilePath(repoRoot, slug) : globalProfilePath(repoRoot);
   fs.mkdirSync(path.dirname(target), { recursive: true });
-  fs.writeFileSync(target, `${JSON.stringify(profile, null, 2)}\n`, "utf8");
+  const payload = options?.includeDefaults ? profile : pruneDefaultProfileFields(profile);
+  fs.writeFileSync(target, `${JSON.stringify(payload, null, 2)}\n`, "utf8");
   return target;
 }
 
-export function resolveStepTarget(profile: AgentProfile, stepKey: string): AgentTarget {
-  return profile.steps[stepKey] ?? profile.default_child;
+function materializeTarget(
+  entry: StepOverride | undefined,
+  fallback: AgentTarget,
+): AgentTarget {
+  if (!entry) return fallback;
+  const provider = entry.provider?.trim() || fallback.provider;
+  const model = entry.model?.trim() || fallback.model;
+  const effort = entry.effort?.trim() || fallback.effort;
+  return effort ? { provider, model, effort } : { provider, model };
+}
+
+export function resolveStepTarget(
+  profile: AgentProfile,
+  stepKey: string,
+  lessonType?: string,
+): AgentTarget {
+  const baseTarget = materializeTarget(profile.steps[stepKey], profile.default_child);
+  if (stepKey === "lesson" && lessonType) {
+    const normType = normalizeLessonTypeKey(lessonType);
+    const typeOverride = normType ? profile.steps[`lesson:${normType}`] : undefined;
+    if (typeOverride) {
+      return materializeTarget(typeOverride, baseTarget);
+    }
+  }
+  return baseTarget;
 }

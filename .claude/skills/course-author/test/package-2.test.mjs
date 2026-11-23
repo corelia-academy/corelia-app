@@ -121,12 +121,16 @@ test("AC2.4: bảng Các bước và bảng Model trong SKILL.md nhất quán v�
   // Kiểm tra bảng Các bước
   assert.match(skillContent, /\| 7 \| `roles\/07-course-review\.md`/);
 
-  // Kiểm tra bảng Model: bước 3, 4, 6, 7 là sonnet; viết lesson là haiku effort xhigh
-  assert.match(skillContent, /\| Bước 3: curriculum \| `sonnet` \|/);
-  assert.match(skillContent, /\| Bước 4: review curriculum \| `sonnet` \|/);
-  assert.match(skillContent, /\| Bước 5: viết lesson \| `haiku` \| `luna` \| `xhigh` \|/);
-  assert.match(skillContent, /\| Bước 6: review lesson \| `sonnet` \|/);
-  assert.match(skillContent, /\| Bước 7: review cấp khóa \| `sonnet` \|/);
+  // Kiểm tra bảng Model: đồng bộ T3 (effort bước 5 theo loại bài, reviewer medium, bước 5 Tầng 2 low)
+  assert.match(skillContent, /\| Bước 1: metadata, brief \| `haiku` \| `luna` \| `low` \|/);
+  assert.match(skillContent, /\| Bước 2: research \| `haiku` \| `luna` \| `medium` \|/);
+  assert.match(skillContent, /\| Bước 3: curriculum \| `sonnet` \| `terra` \| `high` \|/);
+  assert.match(skillContent, /\| Bước 4: review curriculum \| `sonnet` \| `terra` \| `high` \|/);
+  assert.match(skillContent, /\| Bước 5: viết lesson \| `haiku` \| `luna` \| `xhigh` \(`article`, `video`, `code_exercise`\) \/ `high` \(`quiz`, `practice`\) \|/);
+  assert.match(skillContent, /\| Bước 5 \(Tầng 2\): chạy kiểm chứng \(`## Tầng 2` trong `verification\/<id>\.md`\) \| `haiku` \| `luna` \| `low` \|/);
+  assert.match(skillContent, /\| Bước 6: review lesson \| `sonnet` \| `terra` \| `medium`/);
+  assert.match(skillContent, /\| Bước 7: review cấp khóa \| `sonnet` \| `terra` \| `medium` \|/);
+  assert.match(skillContent, /defaultAgentProfile\(\)/);
 
   // File role 07 tồn tại
   assert.ok(fs.existsSync(path.join(rootDir, ".claude/skills/course-author/roles/07-course-review.md")));
@@ -136,7 +140,7 @@ test("AC2.4: bảng Các bước và bảng Model trong SKILL.md nhất quán v�
   assert.match(skillContent, /\| Bước 2: research \| `hydrogen` \| `medium` \|/);
   assert.match(skillContent, /\| Bước 3: curriculum \| `hydrogen` \| `high` \|/);
   assert.match(skillContent, /\| Bước 5: viết lesson \| `hydrogen` \| `high` \|/);
-  assert.match(skillContent, /\| Bước 5: chạy kiểm chứng \(`verification\/<id>\.md`\) \| `hydrogen` \| `medium` \|/);
+  assert.match(skillContent, /\| Bước 5 \(Tầng 2\): chạy kiểm chứng \(`## Tầng 2` trong `verification\/<id>\.md`\) \| `hydrogen` \| `medium` \|/);
   assert.match(skillContent, /\| Bước 6: review lesson \| `hydrogen` \| `medium` \|/);
   assert.match(skillContent, /\| Bước 7: review cấp khóa \| `hydrogen` \| `high` \|/);
 });

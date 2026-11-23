@@ -6,16 +6,37 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { extractJson, mergeJsonPatch } from "./adapter.ts";
-import { buildCourseStepBundle, buildPromptBundle } from "./context.ts";
-import { detectCoordinatorException } from "./orchestrator.ts";
-import { extractQueueSlugs, proposalToHandoff } from "./planner.ts";
-import { normalizeStepKey, parseAgentTarget } from "./profile.ts";
-import { inspectCourse } from "./state.ts";
 import {
+  buildCourseStepBundle,
+  buildPromptBundle,
+  buildScopedPatchSection,
+  computeJsonDiffPaths,
+  extractChangedMarkdownSections,
+} from "./context.ts";
+import {
+  detectCoordinatorException,
+  runCourseStep,
+  runLesson,
+  writeReviewWithHistory,
+} from "./orchestrator.ts";
+import { extractQueueSlugs, proposalToHandoff } from "./planner.ts";
+import {
+  defaultAgentProfile,
+  loadProfile,
+  normalizeStepKey,
+  parseAgentTarget,
+  resolveStepTarget,
+  saveProfile,
+} from "./profile.ts";
+import { inspectCourse } from "./state.ts";
+import type { RunOptions } from "./types.ts";
+import {
+  classifyBatchTscOutput,
   classifyTscOutput,
   evaluateEditTests,
+  findPendingTier2Steps,
   formatVerificationMarkdown,
-  generateBoundedCombos,
+  hasTier2Section,
   verifyLesson,
 } from "./verify.ts";
 
@@ -76,16 +97,7 @@ test("adapter: merges RFC 7396 JSON patch preserving unchanged fields", () => {
   assert.deepEqual(mergeJsonPatch({ a: 1, b: 2 }, { b: null }), { a: 1 });
 });
 
-test("verify: generates bounded combinations and checks edit tests schema", () => {
-  const combos = generateBoundedCombos(
-    [
-      { id: "b1", choices: ["a", "b", "c"] },
-      { id: "b2", choices: ["1", "2"] },
-    ],
-    4,
-  );
-  assert.equal(combos.length, 4);
-
+test("verify: checks edit tests schema", () => {
   // Valid edit tests: required=true fails starter & passes ref; required=false ignored
   const ok = evaluateEditTests({
     starter_source: "function add(a: number, b: number) { return 0; }\r\n",
@@ -488,7 +500,14 @@ test("state & orchestrator: counts blocking/minor from issues[], checks lj.code,
         verdict: "needs_fix",
         issues: [{ problem: "Lệch curriculum so với mục tiêu", severity: "blocking" }],
       }),
-      "Lệch curriculum so với mục tiêu",
+      null,
+    );
+    assert.match(
+      detectCoordinatorException({
+        verdict: "needs_fix",
+        issues: [{ problem: "Lệch curriculum so với mục tiêu", upstream: "curriculum", severity: "blocking" }],
+      }) ?? "",
+      /Lệch curriculum so với mục tiêu/,
     );
     assert.equal(
       detectCoordinatorException({
@@ -556,4 +575,776 @@ test("planner: maps backlog proposal to handoff and extracts queue slugs", () =>
   assert.equal(handoff.path, "devops");
   assert.equal(handoff.is_foundation, true);
   assert.deepEqual(extractQueueSlugs({ queue: ["a", { slug: "b" }] }), ["a", "b"]);
+});
+
+function createMinimalSkillRepo(tmp: string): string {
+  const skillDir = path.join(tmp, ".claude", "skills", "course-author");
+  fs.mkdirSync(path.join(skillDir, "references"), { recursive: true });
+  fs.mkdirSync(path.join(skillDir, "roles", "05-lesson"), { recursive: true });
+  fs.mkdirSync(path.join(skillDir, "roles", "06-lesson-review"), { recursive: true });
+  fs.mkdirSync(path.join(skillDir, "scripts"), { recursive: true });
+
+  fs.writeFileSync(path.join(skillDir, "references", "principles.md"), "PRINCIPLES");
+  fs.writeFileSync(path.join(skillDir, "references", "writing.md"), "WRITING_RULES");
+  fs.writeFileSync(path.join(skillDir, "references", "platform.md"), "PLATFORM");
+  fs.writeFileSync(path.join(skillDir, "roles", "01-brief.md"), "BRIEF_ROLE");
+  fs.writeFileSync(path.join(skillDir, "roles", "04-curriculum-review.md"), "CURR_REV_ROLE");
+  fs.writeFileSync(path.join(skillDir, "roles", "07-course-review.md"), "COURSE_REV_ROLE");
+  for (const name of ["common.md", "article.md", "quiz.md", "practice.md", "code.md", "video.md"]) {
+    fs.writeFileSync(path.join(skillDir, "roles", "05-lesson", name), `05_${name}`);
+    fs.writeFileSync(path.join(skillDir, "roles", "06-lesson-review", name), `06_${name}`);
+  }
+  fs.writeFileSync(
+    path.join(skillDir, "scripts", "lesson-context.mjs"),
+    `import fs from "node:fs";
+import path from "node:path";
+const dir = path.resolve(process.argv[2]);
+const id = process.argv[3];
+const curr = JSON.parse(fs.readFileSync(path.join(dir, "curriculum.json"), "utf8"));
+let found = null;
+for (const m of curr.modules ?? []) {
+  for (const l of m.lessons ?? []) {
+    if ((l.lesson_id ?? l.id) === id) found = l;
+  }
+}
+console.log(JSON.stringify({ lesson: found ?? { lesson_id: id, type: "article" } }));
+`,
+  );
+  // Copy real review-lint.mjs & lesson-lint.mjs so integration checks match production behavior
+  const realScripts = path.join(REPO_ROOT, ".claude", "skills", "course-author", "scripts");
+  for (const script of ["review-lint.mjs", "lesson-lint.mjs", "cost-lib.mjs"]) {
+    fs.copyFileSync(path.join(realScripts, script), path.join(skillDir, "scripts", script));
+  }
+  return skillDir;
+}
+
+function makePassReview(lessonType: string) {
+  const criteriaByType: Record<string, string[]> = {
+    article: [
+      "factual_accuracy",
+      "tool_versions",
+      "outcome_and_level",
+      "lesson_flow",
+      "learnability",
+      "verification",
+      "diagrams",
+      "language",
+      "tone_and_flow",
+    ],
+    quiz: [
+      "factual_accuracy",
+      "tool_versions",
+      "outcome_and_level",
+      "lesson_flow",
+      "answers",
+      "verification",
+      "language",
+      "tone_and_flow",
+    ],
+  };
+  const crits = criteriaByType[lessonType] ?? criteriaByType.article;
+  return {
+    verdict: "pass",
+    checks: crits.map((criterion) => ({
+      criterion,
+      result: "ok",
+      basis: "verified",
+      refs: ["title"],
+      verified_by: "tool",
+    })),
+    issues: [],
+  };
+}
+
+test("T3-B: defaultAgentProfile matches SKILL.md and resolves lesson effort by type", () => {
+  const profile = defaultAgentProfile();
+  assert.deepEqual(profile.steps.brief, { provider: "claude", model: "haiku", effort: "low" });
+  assert.deepEqual(profile.steps.research, { provider: "claude", model: "haiku", effort: "medium" });
+  assert.deepEqual(profile.steps.curriculum, { provider: "claude", model: "sonnet", effort: "high" });
+  assert.deepEqual(profile.steps["curriculum-review"], {
+    provider: "claude",
+    model: "sonnet",
+    effort: "high",
+  });
+  assert.deepEqual(profile.steps["lesson-review"], {
+    provider: "claude",
+    model: "sonnet",
+    effort: "medium",
+  });
+  assert.deepEqual(profile.steps["course-review"], {
+    provider: "claude",
+    model: "sonnet",
+    effort: "medium",
+  });
+
+  assert.equal(normalizeStepKey("lesson:quiz"), "lesson:quiz");
+  assert.equal(normalizeStepKey("write:practice"), "lesson:practice");
+  assert.equal(normalizeStepKey("5:code"), "lesson:code_exercise");
+  assert.equal(normalizeStepKey("lesson-review:quiz"), null);
+
+  assert.equal(resolveStepTarget(profile, "lesson", "quiz").effort, "high");
+  assert.equal(resolveStepTarget(profile, "lesson", "practice").effort, "high");
+  assert.equal(resolveStepTarget(profile, "lesson", "article").effort, "xhigh");
+  assert.equal(resolveStepTarget(profile, "lesson", "video").effort, "xhigh");
+  assert.equal(resolveStepTarget(profile, "lesson", "code_exercise").effort, "xhigh");
+  assert.equal(resolveStepTarget(profile, "lesson-review", "quiz").effort, "medium");
+
+  // Default profile only sets effort override on quiz/practice; no lesson:article/video/code_exercise keys
+  assert.deepEqual(profile.steps["lesson:quiz"], { effort: "high" });
+  assert.deepEqual(profile.steps["lesson:practice"], { effort: "high" });
+  assert.equal(profile.steps["lesson:article"], undefined);
+  assert.equal(profile.steps["lesson:video"], undefined);
+  assert.equal(profile.steps["lesson:code_exercise"], undefined);
+
+  // V-01 Acceptance: profile file only setting steps.lesson = codex:gpt-6-luna:xhigh
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "cm-v01-profile-"));
+  try {
+    const courseDir = path.join(tmp, ".course-runs", "demo");
+    fs.mkdirSync(courseDir, { recursive: true });
+    // Case 1: no profile file -> matches defaultAgentProfile
+    const noFile = loadProfile(tmp, "demo").profile;
+    assert.deepEqual(resolveStepTarget(noFile, "lesson", "article"), {
+      provider: "claude",
+      model: "haiku",
+      effort: "xhigh",
+    });
+    assert.deepEqual(resolveStepTarget(noFile, "lesson", "quiz"), {
+      provider: "claude",
+      model: "haiku",
+      effort: "high",
+    });
+
+    // Case 2: file only sets steps.lesson -> applies to article/video/code_exercise, quiz/practice keep effort=high on new model
+    fs.writeFileSync(
+      path.join(courseDir, "agent-profile.json"),
+      JSON.stringify({
+        steps: { lesson: { provider: "codex", model: "gpt-6-luna", effort: "xhigh" } },
+      }),
+    );
+    const loadedFromFile = loadProfile(tmp, "demo").profile;
+    assert.deepEqual(resolveStepTarget(loadedFromFile, "lesson", "article"), {
+      provider: "codex",
+      model: "gpt-6-luna",
+      effort: "xhigh",
+    });
+    assert.deepEqual(resolveStepTarget(loadedFromFile, "lesson", "video"), {
+      provider: "codex",
+      model: "gpt-6-luna",
+      effort: "xhigh",
+    });
+    assert.deepEqual(resolveStepTarget(loadedFromFile, "lesson", "code_exercise"), {
+      provider: "codex",
+      model: "gpt-6-luna",
+      effort: "xhigh",
+    });
+    assert.deepEqual(resolveStepTarget(loadedFromFile, "lesson", "quiz"), {
+      provider: "codex",
+      model: "gpt-6-luna",
+      effort: "high",
+    });
+    assert.deepEqual(resolveStepTarget(loadedFromFile, "lesson", "practice"), {
+      provider: "codex",
+      model: "gpt-6-luna",
+      effort: "high",
+    });
+
+    // Case 3: cm profile set --step lesson=codex:gpt-6-luna:xhigh -> saved pruned & resolved identically
+    fs.unlinkSync(path.join(courseDir, "agent-profile.json"));
+    const cliRes = spawnSync(
+      "node",
+      [
+        path.join(REPO_ROOT, "scripts", "course-manager", "cli.ts"),
+        "--repo",
+        tmp,
+        "profile",
+        "set",
+        "demo",
+        "--step",
+        "lesson=codex:gpt-6-luna:xhigh",
+      ],
+      { encoding: "utf8" },
+    );
+    assert.equal(cliRes.status, 0, cliRes.stderr);
+    const rawSaved = JSON.parse(fs.readFileSync(path.join(courseDir, "agent-profile.json"), "utf8"));
+    assert.deepEqual(Object.keys(rawSaved.steps ?? {}), ["lesson"]);
+    const afterCliLoad = loadProfile(tmp, "demo").profile;
+    assert.deepEqual(resolveStepTarget(afterCliLoad, "lesson", "article"), {
+      provider: "codex",
+      model: "gpt-6-luna",
+      effort: "xhigh",
+    });
+    assert.deepEqual(resolveStepTarget(afterCliLoad, "lesson", "quiz"), {
+      provider: "codex",
+      model: "gpt-6-luna",
+      effort: "high",
+    });
+
+    // Case 4: full target override for lesson:quiz -> only quiz switches, others unchanged
+    afterCliLoad.steps["lesson:quiz"] = parseAgentTarget("claude:sonnet:medium");
+    saveProfile(tmp, "demo", afterCliLoad);
+    const withFullQuiz = loadProfile(tmp, "demo").profile;
+    assert.deepEqual(resolveStepTarget(withFullQuiz, "lesson", "quiz"), {
+      provider: "claude",
+      model: "sonnet",
+      effort: "medium",
+    });
+    assert.deepEqual(resolveStepTarget(withFullQuiz, "lesson", "practice"), {
+      provider: "codex",
+      model: "gpt-6-luna",
+      effort: "high",
+    });
+    assert.deepEqual(resolveStepTarget(withFullQuiz, "lesson", "article"), {
+      provider: "codex",
+      model: "gpt-6-luna",
+      effort: "xhigh",
+    });
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("T3-C: round>=2 review bundle contains old issues, changed paths, changed ## section only, and handles edge cases", () => {
+  const beforeArticle = {
+    lesson_id: "L1-1",
+    title: "Bài mẫu",
+    summary: "Tóm tắt cũ",
+    article: {
+      description_markdown: [
+        "Trước khi bắt đầu: giới thiệu mở bài.",
+        "",
+        "## Mục 1: Khái niệm A",
+        `Nội dung mục 1 không đổi. ${"Giải thích chi tiết mục 1 không bị sửa. ".repeat(25)}`,
+        "",
+        "## Mục 2: Lỗi cần sửa",
+        "Đoạn sai ở mục 2.",
+        "",
+        "## Mục 3: Kết luận",
+        `Nội dung mục 3 giữ nguyên hoàn toàn. ${"Tóm lược chi tiết mục 3 giữ nguyên hoàn toàn. ".repeat(25)}`,
+      ].join("\n"),
+    },
+    quiz: {
+      questions: [
+        { id: "q1", prompt: "Câu 1 không đổi", correct_index: 0 },
+        { id: "q2", prompt: "Câu 2 cũ", correct_index: 1 },
+      ],
+    },
+  };
+
+  // 1) Patch modifying ## Mục 2 and quiz.questions[1].prompt, deleting summary
+  const patch1 = {
+    summary: null,
+    article: {
+      description_markdown: beforeArticle.article.description_markdown.replace(
+        "Đoạn sai ở mục 2.",
+        "Đoạn ĐÃ SỬA ở mục 2.",
+      ),
+    },
+    quiz: {
+      questions: [
+        { id: "q1", prompt: "Câu 1 không đổi", correct_index: 0 },
+        { id: "q2", prompt: "Câu 2 mới đã sửa", correct_index: 1 },
+      ],
+    },
+  };
+  const after1 = mergeJsonPatch(beforeArticle, patch1) as Record<string, unknown>;
+  const diff1 = computeJsonDiffPaths(beforeArticle, after1);
+  assert.deepEqual(
+    diff1.map((d) => `${d.path}:${d.kind}`).sort(),
+    [
+      "article.description_markdown:modified",
+      "quiz.questions[1].prompt:modified",
+      "summary:removed",
+    ],
+  );
+
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "cm-t3-bundle-"));
+  try {
+    createMinimalSkillRepo(tmp);
+    const courseDir = path.join(tmp, ".course-runs", "demo");
+    fs.mkdirSync(path.join(courseDir, "lessons"), { recursive: true });
+    fs.mkdirSync(path.join(courseDir, "reviews"), { recursive: true });
+    fs.mkdirSync(path.join(courseDir, "verification"), { recursive: true });
+    fs.mkdirSync(path.join(courseDir, ".cm-cache"), { recursive: true });
+
+    fs.writeFileSync(
+      path.join(courseDir, "curriculum.json"),
+      JSON.stringify({ modules: [{ lessons: [{ lesson_id: "L1-1", type: "article" }] }] }),
+    );
+    fs.writeFileSync(path.join(courseDir, "lessons", "L1-1.json"), JSON.stringify(after1, null, 2));
+    fs.writeFileSync(path.join(courseDir, "verification", "L1-1.md"), "# Verification\n- `lint` — status: pass (ok)\n");
+    fs.writeFileSync(
+      path.join(courseDir, "reviews", "L1-1.json"),
+      JSON.stringify({
+        verdict: "needs_fix",
+        checks: makePassReview("article").checks,
+        issues: [{ location: "article.description_markdown", severity: "blocking", problem: "Mục 2 sai", fix: "Sửa", rule_ref: "writing.md" }],
+      }),
+    );
+    fs.writeFileSync(path.join(courseDir, "reviews", "L1-1.r1.json"), "{}");
+    fs.writeFileSync(
+      path.join(courseDir, ".cm-cache", "L1-1.patch.r2.json"),
+      JSON.stringify({ round: 2, changed_fields: diff1, before_lesson: beforeArticle }),
+    );
+
+    const r2Bundle = buildPromptBundle(tmp, "demo", "L1-1", "review", [], { reviewRound: 2 });
+    assert.ok(r2Bundle.prompt.includes("Mục 2 sai")); // old issue included
+    assert.ok(r2Bundle.prompt.includes("article.description_markdown"));
+    assert.ok(r2Bundle.prompt.includes("## Mục 2: Lỗi cần sửa"));
+    assert.ok(r2Bundle.prompt.includes("Đoạn ĐÃ SỬA ở mục 2."));
+    assert.ok(r2Bundle.prompt.includes("Câu 2 mới đã sửa"));
+    assert.ok(r2Bundle.prompt.includes("`summary` (đã xóa)"));
+    assert.ok(!r2Bundle.prompt.includes("## Mục 1: Khái niệm A"));
+    assert.ok(!r2Bundle.prompt.includes("## Mục 3: Kết luận"));
+    assert.ok(!r2Bundle.prompt.includes("Câu 1 không đổi"));
+
+    // Missing patch file -> safe fallback to full review
+    fs.unlinkSync(path.join(courseDir, ".cm-cache", "L1-1.patch.r2.json"));
+    const fullFallback = buildPromptBundle(tmp, "demo", "L1-1", "review", [], { reviewRound: 2 });
+    assert.ok(fullFallback.prompt.includes("## Mục 1: Khái niệm A"));
+    assert.ok(fullFallback.prompt.includes("## Mục 3: Kết luận"));
+    assert.ok(r2Bundle.chars < fullFallback.chars);
+
+    // Edge case: patch modifying intro before first ## heading
+    const afterIntro = beforeArticle.article.description_markdown.replace(
+      "giới thiệu mở bài.",
+      "giới thiệu mở bài ĐÃ CẬP NHẬT.",
+    );
+    const introSection = extractChangedMarkdownSections(
+      beforeArticle.article.description_markdown,
+      afterIntro,
+    );
+    assert.ok(introSection.includes("giới thiệu mở bài ĐÃ CẬP NHẬT."));
+    assert.ok(!introSection.includes("## Mục 1"));
+    assert.ok(!introSection.includes("## Mục 2"));
+
+    // Edge case: empty patch {}
+    const emptySection = buildScopedPatchSection(beforeArticle, beforeArticle, []);
+    assert.match(emptySection, /patch rỗng/i);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("T3-D: detectCoordinatorException uses blocking upstream only and review-lint validates upstream", () => {
+  assert.equal(
+    detectCoordinatorException({
+      verdict: "needs_fix",
+      issues: [{ severity: "blocking", problem: "Bài lệch frame.md ở dòng 2" }],
+    }),
+    null,
+  );
+  assert.equal(
+    detectCoordinatorException({
+      verdict: "needs_fix",
+      issues: [{ severity: "minor", upstream: "curriculum", problem: "Nên chỉnh nhẹ" }],
+    }),
+    null,
+  );
+  assert.match(
+    detectCoordinatorException({
+      verdict: "needs_fix",
+      issues: [{ severity: "blocking", upstream: "research", problem: "Thiếu nguồn cho khái niệm" }],
+    }) ?? "",
+    /upstream=research/,
+  );
+
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "cm-t3-revlint-up-"));
+  const reviewLint = path.join(REPO_ROOT, ".claude", "skills", "course-author", "scripts", "review-lint.mjs");
+  try {
+    const courseDir = path.join(tmp, ".course-runs", "demo");
+    fs.mkdirSync(path.join(courseDir, "reviews"), { recursive: true });
+    fs.writeFileSync(
+      path.join(courseDir, "curriculum.json"),
+      JSON.stringify({ modules: [{ lessons: [{ lesson_id: "L1-1", type: "article" }] }] }),
+    );
+    const baseIssue = {
+      location: "article.description_markdown",
+      criterion: "factual_accuracy",
+      problem: "Thiếu bằng chứng",
+      fix: "Bổ sung nguồn",
+      category: "wrong_source",
+      severity: "blocking",
+      rule_ref: "roles/06-lesson-review/common.md: đối chiếu nguồn",
+      verified_by: "source",
+    };
+
+    // Valid upstream
+    fs.writeFileSync(
+      path.join(courseDir, "reviews", "L1-1.json"),
+      JSON.stringify({
+        verdict: "needs_fix",
+        checks: makePassReview("article").checks,
+        issues: [{ ...baseIssue, upstream: "research" }],
+      }),
+    );
+    assert.equal(spawnSync("node", [reviewLint, courseDir], { encoding: "utf8" }).status, 0);
+
+    // Invalid upstream
+    fs.writeFileSync(
+      path.join(courseDir, "reviews", "L1-1.json"),
+      JSON.stringify({
+        verdict: "needs_fix",
+        checks: makePassReview("article").checks,
+        issues: [{ ...baseIssue, upstream: "invalid_layer" }],
+      }),
+    );
+    const bad = spawnSync("node", [reviewLint, courseDir], { encoding: "utf8" });
+    assert.notEqual(bad.status, 0);
+    assert.match(bad.stdout, /upstream/);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("T3-E: saves r<N> history for curriculum-review, course-review, and lesson-review", async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "cm-t3-hist-"));
+  try {
+    createMinimalSkillRepo(tmp);
+    const courseDir = path.join(tmp, ".course-runs", "demo");
+    fs.mkdirSync(path.join(courseDir, "lessons"), { recursive: true });
+    fs.writeFileSync(path.join(courseDir, "brief.json"), JSON.stringify({ title: "Demo" }));
+    fs.writeFileSync(
+      path.join(courseDir, "curriculum.json"),
+      JSON.stringify({ modules: [{ lessons: [{ lesson_id: "L1-1", title: "Bài 1", type: "article" }] }] }),
+    );
+
+    const makeExec = (payload: unknown): RunOptions["execute"] => async () => ({
+      provider: "claude",
+      model: "sonnet",
+      raw_output: JSON.stringify(payload),
+      parsed_json: payload,
+      tokens: 100,
+      duration_ms: 10,
+    });
+
+    await runCourseStep(tmp, "demo", "curriculum-review", {
+      dry_run: false,
+      max_cycles: 3,
+      timeout_secs: 30,
+      force: false,
+      execute: makeExec({ verdict: "needs_fix", checks: [], issues: [] }),
+    });
+    await runCourseStep(tmp, "demo", "curriculum-review", {
+      dry_run: false,
+      max_cycles: 3,
+      timeout_secs: 30,
+      force: false,
+      execute: makeExec({ verdict: "pass", checks: [], issues: [] }),
+    });
+    assert.ok(fs.existsSync(path.join(courseDir, "reviews", "curriculum.r1.json")));
+    assert.ok(fs.existsSync(path.join(courseDir, "reviews", "curriculum.r2.json")));
+    assert.equal(
+      JSON.parse(fs.readFileSync(path.join(courseDir, "reviews", "curriculum.json"), "utf8")).verdict,
+      "pass",
+    );
+
+    await runCourseStep(tmp, "demo", "course-review", {
+      dry_run: false,
+      max_cycles: 3,
+      timeout_secs: 30,
+      force: false,
+      execute: makeExec({ verdict: "pass", checks: [], issues: [] }),
+    });
+    assert.ok(fs.existsSync(path.join(courseDir, "reviews", "course.r1.json")));
+
+    const directHist = writeReviewWithHistory(courseDir, "L1-1", { verdict: "pass" });
+    assert.equal(directHist.round, 1);
+    assert.ok(fs.existsSync(path.join(courseDir, "reviews", "L1-1.r1.json")));
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("T3-F: preserves ## Tầng 2 byte-for-byte, validates tier lint, stops run-lesson when missing, strips on plan change", async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "cm-t3-tier2-"));
+  try {
+    createMinimalSkillRepo(tmp);
+    const courseDir = path.join(tmp, ".course-runs", "demo");
+    fs.mkdirSync(path.join(courseDir, "lessons"), { recursive: true });
+    fs.mkdirSync(path.join(courseDir, "verification"), { recursive: true });
+    fs.writeFileSync(
+      path.join(courseDir, "curriculum.json"),
+      JSON.stringify({
+        modules: [
+          {
+            lessons: [
+              { lesson_id: "L1-1", title: "Bài A", type: "article" },
+              { lesson_id: "L1-2", title: "Bài B", type: "article" },
+              { lesson_id: "L1-3", title: "Bài C", type: "article" },
+            ],
+          },
+        ],
+      }),
+    );
+
+    const makeArticleBody = (id: string, title: string, plan?: unknown[]) => ({
+      lesson_id: id,
+      title,
+      short_description: "Bạn học ngắn gọn.",
+      summary: "Tóm tắt.",
+      article: { description_markdown: "Bạn bắt đầu bài học với ví dụ cụ thể." },
+      ...(plan ? { verification_plan: plan } : {}),
+    });
+
+    // L1-1: tier 2 without not_run_reason -> stops before review
+    fs.writeFileSync(
+      path.join(courseDir, "lessons", "L1-1.json"),
+      JSON.stringify(
+        makeArticleBody("L1-1", "Bài A", [
+          { id: "v1", kind: "shell", tier: 1, action: "lint", expected: "ok", not_run_reason: null },
+          { id: "v2", kind: "gui", tier: 2, action: "mở UI", expected: "hiển thị", not_run_reason: null },
+        ]),
+      ),
+    );
+    // L1-2: tier 2 WITH not_run_reason != null -> proceeds directly, records not_run
+    fs.writeFileSync(
+      path.join(courseDir, "lessons", "L1-2.json"),
+      JSON.stringify(
+        makeArticleBody("L1-2", "Bài B", [
+          { id: "v2", kind: "shell", tier: 2, action: "call api", expected: "200", not_run_reason: "Không có API key" },
+        ]),
+      ),
+    );
+    // L1-3: old lesson missing tier -> treated as tier 2 -> stops before review
+    fs.writeFileSync(
+      path.join(courseDir, "lessons", "L1-3.json"),
+      JSON.stringify(
+        makeArticleBody("L1-3", "Bài C", [
+          { id: "v_old", kind: "shell", action: "psql", expected: "ok", not_run_reason: null },
+        ]),
+      ),
+    );
+
+    assert.deepEqual(
+      findPendingTier2Steps(JSON.parse(fs.readFileSync(path.join(courseDir, "lessons", "L1-1.json"), "utf8"))),
+      ["v2"],
+    );
+    assert.deepEqual(
+      findPendingTier2Steps(JSON.parse(fs.readFileSync(path.join(courseDir, "lessons", "L1-3.json"), "utf8"))),
+      ["v_old"],
+    );
+
+    let llmCalled = 0;
+    const passExec: RunOptions["execute"] = async () => {
+      llmCalled += 1;
+      return {
+        provider: "claude",
+        model: "sonnet",
+        raw_output: "{}",
+        parsed_json: makePassReview("article"),
+        tokens: 50,
+        duration_ms: 5,
+      };
+    };
+
+    const stop1 = await runLesson(tmp, "demo", "L1-1", {
+      dry_run: false,
+      max_cycles: 3,
+      timeout_secs: 30,
+      force: false,
+      execute: passExec,
+    });
+    assert.equal(stop1.needs_coordinator, true);
+    assert.match(stop1.coordinator_reason ?? "", /\bv2\b/);
+    assert.equal(llmCalled, 0);
+
+    // Add ## Tầng 2 with exact trailing spaces/CRLF bytes inside, run verify --write -> preserved byte-for-byte
+    const tier2Exact = "## Tầng 2\r\n- `v2` — status: pass (UI rendered)\r\n  note: exact_bytes  ";
+    fs.appendFileSync(path.join(courseDir, "verification", "L1-1.md"), `\n${tier2Exact}`, "utf8");
+    const vKeep = verifyLesson(tmp, "demo", "L1-1", true);
+    assert.ok(vKeep.verification_markdown.includes(tier2Exact));
+    assert.equal(hasTier2Section(path.join(courseDir, "verification", "L1-1.md")), true);
+
+    // Run L1-1 again -> proceeds past Tier-2 gate to review & passes
+    const res1 = await runLesson(tmp, "demo", "L1-1", {
+      dry_run: false,
+      max_cycles: 3,
+      timeout_secs: 30,
+      force: false,
+      execute: passExec,
+    });
+    assert.equal(res1.final_status, "đạt");
+    assert.equal(res1.needs_coordinator, false);
+
+    // L1-2 (not_run_reason != null) -> proceeds without stopping and writes not_run in verification
+    const res2 = await runLesson(tmp, "demo", "L1-2", {
+      dry_run: false,
+      max_cycles: 3,
+      timeout_secs: 30,
+      force: false,
+      execute: passExec,
+    });
+    assert.equal(res2.final_status, "đạt");
+    const ver2Md = fs.readFileSync(path.join(courseDir, "verification", "L1-2.md"), "utf8");
+    assert.match(ver2Md, /not_run: Không có API key/);
+
+    // L1-3 (missing tier) -> stops before review
+    const res3 = await runLesson(tmp, "demo", "L1-3", {
+      dry_run: false,
+      max_cycles: 3,
+      timeout_secs: 30,
+      force: false,
+      execute: passExec,
+    });
+    assert.equal(res3.needs_coordinator, true);
+    assert.match(res3.coordinator_reason ?? "", /v_old/);
+
+    // Edge case: existing ## Tầng 2 stripped when patch updates verification_plan
+    fs.writeFileSync(path.join(courseDir, "verification", "L1-3.md"), "# V\n\n## Tầng 2\n- `v_old` — status: pass\n");
+    let stepCalls = 0;
+    const patchPlanExec: RunOptions["execute"] = async (_p, stepKey) => {
+      stepCalls += 1;
+      if (stepKey === "lesson-review" && stepCalls === 1) {
+        return {
+          provider: "claude",
+          model: "sonnet",
+          raw_output: "{}",
+          parsed_json: {
+            verdict: "needs_fix",
+            checks: makePassReview("article").checks,
+            issues: [
+              {
+                location: "verification_plan",
+                criterion: "verification",
+                problem: "Cần thêm bước v_new",
+                fix: "Cập nhật verification_plan",
+                category: "verification_mismatch",
+                severity: "blocking",
+                rule_ref: "roles/06-lesson-review/common.md: verification",
+                verified_by: "reasoning",
+              },
+            ],
+          },
+          tokens: 10,
+          duration_ms: 5,
+        };
+      }
+      return {
+        provider: "claude",
+        model: "haiku",
+        raw_output: "{}",
+        parsed_json: {
+          verification_plan: [
+            { id: "v_new", kind: "shell", tier: 2, action: "run new", expected: "ok", not_run_reason: null },
+          ],
+        },
+        tokens: 10,
+        duration_ms: 5,
+      };
+    };
+    const resPatchPlan = await runLesson(tmp, "demo", "L1-3", {
+      dry_run: false,
+      max_cycles: 3,
+      timeout_secs: 30,
+      force: false,
+      execute: patchPlanExec,
+    });
+    assert.equal(resPatchPlan.needs_coordinator, true);
+    assert.match(resPatchPlan.coordinator_reason ?? "", /v_new/);
+    assert.equal(hasTier2Section(path.join(courseDir, "verification", "L1-3.md")), false);
+
+    // lesson-lint.mjs rejects non-(1|2) tier like string "2"
+    const lessonLint = path.join(tmp, ".claude", "skills", "course-author", "scripts", "lesson-lint.mjs");
+    fs.writeFileSync(
+      path.join(courseDir, "lessons", "L1-1.json"),
+      JSON.stringify(
+        makeArticleBody("L1-1", "Bài A", [
+          { id: "v1", kind: "shell", tier: "2", action: "run", expected: "ok", not_run_reason: null },
+        ]),
+      ),
+    );
+    const badTierLint = spawnSync("node", [lessonLint, courseDir, "L1-1"], { encoding: "utf8" });
+    assert.notEqual(badTierLint.status, 0);
+    assert.match(badTierLint.stdout, /tier phải là 1 hoặc 2/);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("T3-G: classifyBatchTscOutput maps errors by combo filename and isolates global conflicts", () => {
+  const fileErrOut = [
+    "C:/tmp/cm-verify-batch-xyz/c1.ts(2,14): error TS2322: Type 'string' is not assignable to type 'number'.",
+    "C:/tmp/cm-verify-batch-xyz/c3.ts(1,1): error TS2307: Cannot find module 'zod' or its corresponding type declarations.",
+  ].join("\n");
+  const parsed = classifyBatchTscOutput(fileErrOut, 4);
+  assert.equal(parsed.needsIsolatedFallback, false);
+  assert.equal(parsed.perFileErrors.get(0), undefined);
+  assert.equal(parsed.perFileErrors.get(1)?.[0]?.code, "TS2322");
+  assert.equal(parsed.perFileErrors.get(3)?.[0]?.code, "TS2307");
+  assert.deepEqual(parsed.ts2307Modules, ["zod"]);
+
+  const globalConflict = "c0.ts(1,7): error TS2451: Cannot redeclare block-scoped variable 'x'.";
+  assert.equal(classifyBatchTscOutput(globalConflict, 2).needsIsolatedFallback, true);
+});
+
+test("T3-C & T3-H: retries machine patch max 2 times per cycle and matches run-log start/end on model fallback", async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "cm-t3-retry-log-"));
+  try {
+    createMinimalSkillRepo(tmp);
+    const courseDir = path.join(tmp, ".course-runs", "demo");
+    fs.mkdirSync(path.join(courseDir, "lessons"), { recursive: true });
+    fs.mkdirSync(path.join(courseDir, "verification"), { recursive: true });
+    fs.writeFileSync(
+      path.join(courseDir, "curriculum.json"),
+      JSON.stringify({ modules: [{ lessons: [{ lesson_id: "L1-1", title: "Bài chuẩn", type: "article" }] }] }),
+    );
+    // Starts with xưng hô error ("tôi") so lesson-lint fails -> triggers machine patch retries
+    fs.writeFileSync(
+      path.join(courseDir, "lessons", "L1-1.json"),
+      JSON.stringify({
+        lesson_id: "L1-1",
+        title: "Bài chuẩn",
+        article: { description_markdown: "Hôm nay tôi hướng dẫn." },
+      }),
+    );
+
+    let patchCalls = 0;
+    const alwaysFailPatch: RunOptions["execute"] = async (
+      _p,
+      _s,
+      _c,
+      _pr,
+      _t,
+      hooks,
+    ) => {
+      patchCalls += 1;
+      // Simulate primary failure followed by fallback model without tokens
+      hooks?.onAttemptStart?.({ provider: "claude", model: "haiku" });
+      hooks?.onAttemptError?.({ provider: "claude", model: "haiku" }, { message: "429 rate limit", is_rate_limit: true });
+      const fb = { provider: "litellm", model: "claude-sonnet" };
+      hooks?.onAttemptStart?.(fb);
+      return {
+        provider: fb.provider,
+        model: fb.model,
+        raw_output: "{}",
+        parsed_json: { article: { description_markdown: `Vẫn sai tôi (${patchCalls})` } },
+        tokens: null,
+        duration_ms: 15,
+      };
+    };
+
+    const failOut = await runLesson(tmp, "demo", "L1-1", {
+      dry_run: false,
+      max_cycles: 3,
+      timeout_secs: 30,
+      force: false,
+      execute: alwaysFailPatch,
+    });
+    assert.equal(patchCalls, 2);
+    assert.equal(failOut.cycles_used, 0);
+    assert.equal(failOut.final_status, "cần_sửa");
+
+    // Verify cost-lib.mjs pairs all start/end entries with 0 open calls & 0 measured calls (no token estimation)
+    const { summarizeRunLog } = await import(
+      `file:///${path.join(tmp, ".claude", "skills", "course-author", "scripts", "cost-lib.mjs").replace(/\\/g, "/")}`
+    );
+    const cost = summarizeRunLog(courseDir);
+    assert.equal(cost.open_calls, 0);
+    assert.equal(cost.totals.measured_calls, 0);
+    assert.equal(cost.totals.tokens, 0);
+    const statusRep = inspectCourse(tmp, courseDir, false);
+    assert.equal(statusRep.open_calls.length, 0);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
 });
