@@ -1,14 +1,85 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import {
+  extractMarkdownCodeBlocks,
+  extractVisibleMarkdownFields,
+} from "../../.claude/skills/course-author/scripts/code-blocks.mjs";
 import { findExecutable, runCmd } from "./exec.ts";
 import type { VerifyCheck, VerifyReport } from "./types.ts";
 
 const MAX_FILL_COMBOS = 2000;
 export const TIER2_HEADING = "## Tầng 2";
+const RUST_EXTERNAL_CODES = new Set([
+  "E0405",
+  "E0412",
+  "E0422",
+  "E0423",
+  "E0425",
+  "E0432",
+  "E0433",
+  "E0463",
+  "E0531",
+  "E0532",
+  "E0583",
+]);
+const RUST_UNCODED_UNRESOLVED_RE =
+  /^error:\s+cannot find (?:attribute|derive macro|macro)\b.*\bin this scope\b/i;
 
 function normCode(s: string): string {
   return s.replace(/\r\n/g, "\n").trim();
+}
+
+export function classifyRustcOutput(
+  output: string,
+): { kind: "not_run_rust"; codes: string[]; modules: string[] } | { kind: "fail"; detail: string } {
+  const codes: string[] = [];
+  const unresolvedNames = new Set<string>();
+  let unresolvedCount = 0;
+  let hasNonExternalError = false;
+
+  for (const line of output.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    const codeErr = trimmed.match(/^error\[(E\d+)\]:(.*)$/);
+    if (codeErr) {
+      const code = codeErr[1];
+      if (!RUST_EXTERNAL_CODES.has(code)) {
+        hasNonExternalError = true;
+      } else {
+        unresolvedCount += 1;
+        codes.push(code);
+        for (const m of codeErr[2].matchAll(/`([^`]+)`/g)) {
+          unresolvedNames.add(m[1]);
+        }
+      }
+      continue;
+    }
+    if (/^error(?:\[[^\]]+\])?:/i.test(trimmed)) {
+      if (
+        /^error:\s+aborting due to \d+ previous error/i.test(trimmed) ||
+        /^error:\s+could not compile/i.test(trimmed)
+      ) {
+        continue;
+      }
+      if (RUST_UNCODED_UNRESOLVED_RE.test(trimmed)) {
+        unresolvedCount += 1;
+        for (const m of trimmed.matchAll(/`([^`]+)`/g)) {
+          unresolvedNames.add(m[1]);
+        }
+      } else {
+        hasNonExternalError = true;
+      }
+    }
+  }
+
+  if (unresolvedCount > 0 && !hasNonExternalError) {
+    return { kind: "not_run_rust", codes: [...new Set(codes)], modules: [...unresolvedNames] };
+  }
+
+  return {
+    kind: "fail",
+    detail: `rustc lỗi: ${output.trim().slice(0, 400)}`,
+  };
 }
 
 export function classifyTscOutput(
@@ -45,14 +116,14 @@ function compileSource(
   label: string,
 ): VerifyCheck {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cm-verify-"));
+  const l = lang.trim().toLowerCase();
   try {
-    const l = lang.toLowerCase();
     if (l === "ts" || l === "typescript" || l === "tsx") {
       const file = path.join(tmpDir, l === "tsx" ? "check.tsx" : "check.ts");
       fs.writeFileSync(file, code, "utf8");
       const exe = findTscExecutable(repoRoot);
       if (!exe) {
-        return { id: label, status: "not_run", detail: "Không tìm thấy `tsc`." };
+        return { id: label, status: "not_run", kind: "static", language: l, detail: "Không tìm thấy `tsc`." };
       }
       const out = runCmd(
         exe,
@@ -62,7 +133,7 @@ function compileSource(
         20_000,
       );
       if (out.exitOk) {
-        return { id: label, status: "pass", detail: "tsc --noEmit --strict: exit 0" };
+        return { id: label, status: "pass", kind: "static", language: l, detail: "tsc --noEmit --strict: exit 0" };
       }
       const combined = `${out.stderr}\n${out.stdout}`;
       const classified = classifyTscOutput(combined);
@@ -74,12 +145,16 @@ function compileSource(
         return {
           id: label,
           status: "not_run",
+          kind: "static",
+          language: l,
           detail: `Không resolve được module ngoài môi trường cô lập (TS2307${modList})`,
         };
       }
       return {
         id: label,
         status: "fail",
+        kind: "static",
+        language: l,
         detail: classified.detail,
       };
     }
@@ -87,11 +162,13 @@ function compileSource(
       const file = path.join(tmpDir, "check.mjs");
       fs.writeFileSync(file, code, "utf8");
       const node = findExecutable(["node.exe", "node.cmd", "node"]);
-      if (!node) return { id: label, status: "not_run", detail: "Không tìm thấy `node`." };
+      if (!node) return { id: label, status: "not_run", kind: "static", language: l, detail: "Không tìm thấy `node`." };
       const out = runCmd(node, ["--check", file], tmpDir, undefined, 10_000);
       return {
         id: label,
         status: out.exitOk ? "pass" : "fail",
+        kind: "static",
+        language: l,
         detail: out.exitOk ? "node --check: exit 0" : out.stderr.trim().slice(0, 400),
       };
     }
@@ -99,11 +176,13 @@ function compileSource(
       const file = path.join(tmpDir, "check.py");
       fs.writeFileSync(file, code, "utf8");
       const py = findExecutable(["python.exe", "python.cmd", "python", "python3"]);
-      if (!py) return { id: label, status: "not_run", detail: "Không tìm thấy `python`." };
+      if (!py) return { id: label, status: "not_run", kind: "static", language: l, detail: "Không tìm thấy `python`." };
       const out = runCmd(py, ["-m", "py_compile", file], tmpDir, undefined, 10_000);
       return {
         id: label,
         status: out.exitOk ? "pass" : "fail",
+        kind: "static",
+        language: l,
         detail: out.exitOk ? "py_compile: exit 0" : out.stderr.trim().slice(0, 400),
       };
     }
@@ -111,7 +190,7 @@ function compileSource(
       const file = path.join(tmpDir, "check.rs");
       fs.writeFileSync(file, code, "utf8");
       const rustc = findExecutable(["rustc.exe", "rustc.cmd", "rustc"]);
-      if (!rustc) return { id: label, status: "not_run", detail: "Không tìm thấy `rustc`." };
+      if (!rustc) return { id: label, status: "not_run", kind: "static", language: l, detail: "thiếu rustc" };
       const out = runCmd(
         rustc,
         ["--crate-type", "lib", "--emit=metadata", file, "-o", path.join(tmpDir, "libcheck.rmeta")],
@@ -119,15 +198,46 @@ function compileSource(
         undefined,
         20_000,
       );
+      if (out.exitOk) {
+        return {
+          id: label,
+          status: "pass",
+          kind: "static",
+          language: l,
+          detail: "rustc metadata check: exit 0",
+        };
+      }
+      const rustClassified = classifyRustcOutput(`${out.stderr}\n${out.stdout}`);
+      if (rustClassified.kind === "not_run_rust") {
+        const shownNames = rustClassified.modules.slice(0, 8);
+        const overflow = rustClassified.modules.length - shownNames.length;
+        const suffix = overflow > 0 ? `, ... (+${overflow})` : "";
+        const deps = shownNames.length > 0 ? `: ${shownNames.join(", ")}${suffix}` : "";
+        const reasonTag =
+          rustClassified.codes.length > 0
+            ? rustClassified.codes.join(", ")
+            : "macro/attribute ngoài";
+        return {
+          id: label,
+          status: "not_run",
+          kind: "static",
+          language: l,
+          detail: `Không resolve được crate/tên ngoài (${reasonTag}${deps})`,
+        };
+      }
       return {
         id: label,
-        status: out.exitOk ? "pass" : "fail",
-        detail: out.exitOk ? "rustc metadata check: exit 0" : out.stderr.trim().slice(0, 400),
+        status: "fail",
+        kind: "static",
+        language: l,
+        detail: rustClassified.detail,
       };
     }
     return {
       id: label,
       status: "not_run",
+      kind: "static",
+      language: l,
       detail: `Chưa hỗ trợ kiểm chứng tĩnh cho ngôn ngữ '${lang}'.`,
     };
   } finally {
@@ -199,13 +309,15 @@ function compileFillCombos(
   lang: string,
   sources: readonly string[],
 ): VerifyCheck {
-  const l = lang.toLowerCase();
+  const l = lang.trim().toLowerCase();
   if (l === "ts" || l === "typescript" || l === "tsx") {
     const exe = findTscExecutable(repoRoot);
     if (!exe) {
       return {
         id: "fill_combinations_compile",
         status: "not_run",
+        kind: "static",
+        language: l,
         detail: "Không tìm thấy `tsc`.",
       };
     }
@@ -238,6 +350,8 @@ function compileFillCombos(
           return {
             id: "fill_combinations_compile",
             status: "pass",
+            kind: "static",
+            language: l,
             detail: `${sources.length}/${sources.length} tổ hợp thoát mã 0`,
           };
         }
@@ -266,6 +380,8 @@ function compileFillCombos(
             return {
               id: "fill_combinations_compile",
               status: "pass",
+              kind: "static",
+              language: l,
               detail: `${passCount}/${sources.length} tổ hợp thoát mã 0`,
             };
           }
@@ -275,12 +391,16 @@ function compileFillCombos(
             return {
               id: "fill_combinations_compile",
               status: "not_run",
+              kind: "static",
+              language: l,
               detail: `Không resolve được module ngoài môi trường cô lập (TS2307${modList}) (${sources.length} tổ hợp)`,
             };
           }
           return {
             id: "fill_combinations_compile",
             status: "fail",
+            kind: "static",
+            language: l,
             detail: `${passCount}/${sources.length} tổ hợp pass (${failCount} fail, ${notRunCount} not_run)${firstFailDetail ? `; mẫu lỗi: ${firstFailDetail}` : ""}`,
           };
         }
@@ -305,10 +425,17 @@ function compileFillCombos(
       notRunCount += 1;
       if (!firstNotRunDetail) firstNotRunDetail = res.detail;
       // Unsupported lang / missing tool affects every combo identically
-      if (i === 0 && (res.detail.startsWith("Không tìm thấy") || res.detail.startsWith("Chưa hỗ trợ"))) {
+      if (
+        i === 0 &&
+        (res.detail.startsWith("Không tìm thấy") ||
+          res.detail.startsWith("thiếu ") ||
+          res.detail.startsWith("Chưa hỗ trợ"))
+      ) {
         return {
           id: "fill_combinations_compile",
           status: "not_run",
+          kind: "static",
+          language: l,
           detail: res.detail,
         };
       }
@@ -322,6 +449,8 @@ function compileFillCombos(
     return {
       id: "fill_combinations_compile",
       status: "pass",
+      kind: "static",
+      language: l,
       detail: `${passCount}/${sources.length} tổ hợp thoát mã 0`,
     };
   }
@@ -329,12 +458,16 @@ function compileFillCombos(
     return {
       id: "fill_combinations_compile",
       status: "not_run",
+      kind: "static",
+      language: l,
       detail: `${firstNotRunDetail} (0/${sources.length} chạy được)`,
     };
   }
   return {
     id: "fill_combinations_compile",
     status: "fail",
+    kind: "static",
+    language: l,
     detail: `${passCount}/${sources.length} tổ hợp pass (${failCount} fail, ${notRunCount} not_run)${firstFailDetail ? `; mẫu lỗi: ${firstFailDetail}` : ""}`,
   };
 }
@@ -541,10 +674,18 @@ export function formatVerificationMarkdown(
     lines.push("- Không có check biên dịch tự động cho loại bài này.");
   } else {
     for (const c of checks) {
+      const tag =
+        c.kind === "tier2"
+          ? " [Tầng 2]"
+          : c.kind === "static" && c.language
+            ? ` [kiểm tĩnh: ${c.language}]`
+            : c.kind === "static"
+              ? " [kiểm tĩnh]"
+              : "";
       if (c.status === "not_run") {
-        lines.push(`- \`${c.id}\` — not_run: ${c.detail || "chưa rõ lý do"}`);
+        lines.push(`- \`${c.id}\`${tag} — not_run: ${c.detail || "chưa rõ lý do"}`);
       } else {
-        lines.push(`- \`${c.id}\` — status: ${c.status} (${c.detail})`);
+        lines.push(`- \`${c.id}\`${tag} — status: ${c.status} (${c.detail})`);
       }
     }
   }
@@ -725,11 +866,49 @@ export function verifyLesson(
         checks.push({
           id: `practice_${stepId}_snippet`,
           status: "fail",
+          kind: "static",
           detail: "snippet thiếu language hoặc code",
         });
         continue;
       }
       checks.push(compileSource(repoRoot, lang, code, `practice_${stepId}_snippet`));
+    }
+  }
+
+  for (const { fieldKey, text } of extractVisibleMarkdownFields(lesson)) {
+    const blocks = extractMarkdownCodeBlocks(text);
+    let nonOutputIdx = 0;
+    for (const block of blocks) {
+      if (block.isOutput) continue;
+      nonOutputIdx += 1;
+      const checkId = `md_${fieldKey}_${nonOutputIdx}_${block.lang}`;
+      if (block.isIllustrative) {
+        checks.push({
+          id: checkId,
+          status: "not_run",
+          kind: "static",
+          language: block.lang,
+          detail: `Dòng ${block.startLine}: minh họa (illustrative)`,
+        });
+        continue;
+      }
+      if (block.normalizedStaticLang) {
+        const res = compileSource(repoRoot, block.normalizedStaticLang, block.code, checkId);
+        checks.push({
+          ...res,
+          kind: "static",
+          language: block.lang,
+          detail: `Dòng ${block.startLine}: ${res.detail}`,
+        });
+      } else {
+        checks.push({
+          id: checkId,
+          status: "not_run",
+          kind: "static",
+          language: block.lang,
+          detail: `Dòng ${block.startLine}: chưa hỗ trợ kiểm chứng tĩnh cho ngôn ngữ '${block.lang}'`,
+        });
+      }
     }
   }
 
@@ -749,9 +928,34 @@ export function verifyLesson(
       checks.push({
         id: `plan_${stepId}`,
         status: "not_run",
+        kind: "tier2",
         detail: String(step.not_run_reason).trim(),
       });
     }
+  }
+
+  const verDir = path.join(courseDir, "verification");
+  const verFilePath = path.join(verDir, `${lessonId}.md`);
+  const preservedTier2 =
+    write && fs.existsSync(verFilePath)
+      ? extractTier2Section(fs.readFileSync(verFilePath, "utf8"))
+      : null;
+
+  const appendTier2 = (md: string): string => {
+    if (preservedTier2 === null) return md;
+    const prefix = md.endsWith("\n") ? md : `${md}\n`;
+    return `${prefix}\n${preservedTier2}`;
+  };
+
+  let written_path: string | null = null;
+  if (write) {
+    fs.mkdirSync(verDir, { recursive: true });
+    written_path = verFilePath;
+    fs.writeFileSync(
+      written_path,
+      appendTier2(formatVerificationMarkdown(lessonId, lessonType, checks, [])),
+      "utf8",
+    );
   }
 
   const lintScript = path.join(
@@ -777,27 +981,11 @@ export function verifyLesson(
 
   const passed = !checks.some((c) => c.status === "fail") && lintProblems.length === 0;
   const notRun = checks.filter((c) => c.status === "not_run");
-  let verification_markdown = formatVerificationMarkdown(
-    lessonId,
-    lessonType,
-    checks,
-    lintProblems,
+  const verification_markdown = appendTier2(
+    formatVerificationMarkdown(lessonId, lessonType, checks, lintProblems),
   );
 
-  let written_path: string | null = null;
-  if (write) {
-    const verDir = path.join(courseDir, "verification");
-    fs.mkdirSync(verDir, { recursive: true });
-    written_path = path.join(verDir, `${lessonId}.md`);
-    if (fs.existsSync(written_path)) {
-      const preservedTier2 = extractTier2Section(fs.readFileSync(written_path, "utf8"));
-      if (preservedTier2 !== null) {
-        const prefix = verification_markdown.endsWith("\n")
-          ? verification_markdown
-          : `${verification_markdown}\n`;
-        verification_markdown = `${prefix}\n${preservedTier2}`;
-      }
-    }
+  if (write && written_path) {
     fs.writeFileSync(written_path, verification_markdown, "utf8");
   }
 

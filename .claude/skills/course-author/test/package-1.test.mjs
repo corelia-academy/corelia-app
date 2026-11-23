@@ -349,7 +349,7 @@ test("review-lint: cấm code_exercise dùng not_run và cấm pass khi verifica
   assert.equal(resMixedFail.status, 1);
   assert.match(resMixedFail.stdout, /unverified: check "verification"/);
 
-  // 2. code_exercise để verification unverified dù có not_run -> lỗi
+  // 2. code_exercise (D3): review pass + verification unverified chỉ có not_run hợp lệ -> exit 0; thêm status: fail -> exit 1
   fs.writeFileSync(
     path.join(tmpDir, "curriculum.json"),
     JSON.stringify({ modules: [{ module_id: "M1", lessons: [{ lesson_id: "code_not_run", type: "code_exercise" }] }] })
@@ -361,11 +361,18 @@ test("review-lint: cấm code_exercise dùng not_run và cấm pass khi verifica
   );
   fs.writeFileSync(
     path.join(verDir, "code_not_run.md"),
-    "# Verification\n\nnot_run: thiếu DB ngoài\n"
+    "# Verification\n\n- `tier1_reference_compile` [kiểm tĩnh: solidity] — not_run: Chưa hỗ trợ kiểm chứng tĩnh cho ngôn ngữ 'solidity'.\n"
   );
   const resCodeNotRun = run(`node ${path.join(scriptsDir, "review-lint.mjs")} ${tmpDir} code_not_run`);
-  assert.equal(resCodeNotRun.status, 1);
-  assert.match(resCodeNotRun.stdout, /code_not_run: unverified: check "verification"/);
+  assert.equal(resCodeNotRun.status, 0, resCodeNotRun.stdout);
+
+  fs.writeFileSync(
+    path.join(verDir, "code_not_run.md"),
+    "# Verification\n\n- `tier1_reference_compile` [kiểm tĩnh: solidity] — not_run: Chưa hỗ trợ kiểm chứng tĩnh cho ngôn ngữ 'solidity'.\n- `lint` — status: fail (lỗi)\n"
+  );
+  const resCodeMixedFail = run(`node ${path.join(scriptsDir, "review-lint.mjs")} ${tmpDir} code_not_run`);
+  assert.equal(resCodeMixedFail.status, 1);
+  assert.match(resCodeMixedFail.stdout, /code_not_run: unverified: check "verification"/);
 
   fs.rmSync(tmpDir, { recursive: true, force: true });
 });

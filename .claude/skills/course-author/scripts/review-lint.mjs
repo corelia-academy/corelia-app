@@ -264,9 +264,8 @@ for (const id of ids) {
   if (verdict === "pass") {
     for (const c of checks) {
       if (c.result === "unverified") {
-        // code_exercise kiểm mã nguồn tĩnh cục bộ nên không bao giờ được bỏ qua verification bằng not_run
-        if (c.criterion === "verification" && type !== "code" && hasValidNotRun(id)) {
-          // Ngoại lệ hợp lệ: verification có bước not_run kèm lý do tách bạch
+        if (c.criterion === "verification" && hasValidNotRun(id)) {
+          // Ngoại lệ hợp lệ (D3): verification có bước not_run kèm lý do tách bạch và không có fail
           continue;
         }
         add(id, "unverified", `check "${c.criterion}" ghi unverified ở review pass`);

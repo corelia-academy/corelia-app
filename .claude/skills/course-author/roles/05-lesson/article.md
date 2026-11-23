@@ -15,7 +15,7 @@ Thân bài BẮT BUỘC triển khai theo đúng thứ tự:
 2. **Mô hình tư duy**: giải thích cơ chế, quy luật, cấu trúc bản chất bên dưới giải thích hiện tượng đó (kèm sơ đồ nếu là bài `explanation`).
 3. **Mô hình dự đoán được gì**: vận dụng mô hình để suy luận, dự đoán các tình huống khác.
 4. **Lỗi hiểu thường gặp và vì sao sai**: các lỗi hiểu sai (từ `misconceptions`), giải thích vì sao sai theo mô hình.
-5. **Đoạn code ngắn minh họa (nếu có)**: đoạn code ngắn gọn, chỉ đủ để thấy mô hình hoạt động. TUYỆT ĐỐI KHÔNG viết thành hướng dẫn từng bước dựng tính năng.
+5. **Đoạn code ngắn minh họa (nếu có)**: đoạn code ngắn gọn, chỉ đủ để thấy mô hình hoạt động. TUYỆT ĐỐI KHÔNG viết thành hướng dẫn từng bước dựng tính năng. Nếu chỉ là đoạn trích ngắn chưa đủ ngữ cảnh để tự biên dịch riêng, gắn meta `illustrative` trong info string (ví dụ ```` ```ts illustrative ````); khối đã kèm kết quả chạy thật thì không gắn `illustrative`.
 
 ## Output
 

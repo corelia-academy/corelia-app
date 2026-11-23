@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { computeLessonNeedsRun } from "../../.claude/skills/course-author/scripts/code-blocks.mjs";
 import { findExecutable, runCmd } from "./exec.ts";
 import type {
   CostRow,
@@ -309,15 +310,8 @@ export function inspectCourse(
 
       const needsRun = (() => {
         if (!hasLesson) return false;
-        const raw = fs.readFileSync(lessonFile, "utf8");
-        if (raw.includes("```")) return true;
         const lj = readJsonOptional(lessonFile);
-        if (!lj) return false;
-        const hasCode = lj.code !== undefined && lj.code !== null;
-        const hasPractice = lj.practice !== undefined && lj.practice !== null;
-        const hasPlan =
-          Array.isArray(lj.verification_plan) && lj.verification_plan.length > 0;
-        return hasCode || hasPractice || hasPlan;
+        return computeLessonNeedsRun(lj);
       })();
 
       let status = "chưa_viết";

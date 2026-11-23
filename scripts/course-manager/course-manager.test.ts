@@ -32,6 +32,7 @@ import { inspectCourse } from "./state.ts";
 import type { RunOptions } from "./types.ts";
 import {
   classifyBatchTscOutput,
+  classifyRustcOutput,
   classifyTscOutput,
   evaluateEditTests,
   findPendingTier2Steps,
@@ -39,6 +40,7 @@ import {
   hasTier2Section,
   verifyLesson,
 } from "./verify.ts";
+import { OUTPUT_LANGUAGES } from "../../.claude/skills/course-author/scripts/code-blocks.mjs";
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 
@@ -612,7 +614,7 @@ console.log(JSON.stringify({ lesson: found ?? { lesson_id: id, type: "article" }
   );
   // Copy real review-lint.mjs & lesson-lint.mjs so integration checks match production behavior
   const realScripts = path.join(REPO_ROOT, ".claude", "skills", "course-author", "scripts");
-  for (const script of ["review-lint.mjs", "lesson-lint.mjs", "cost-lib.mjs"]) {
+  for (const script of ["code-blocks.mjs", "review-lint.mjs", "lesson-lint.mjs", "cost-lib.mjs"]) {
     fs.copyFileSync(path.join(realScripts, script), path.join(skillDir, "scripts", script));
   }
   return skillDir;
@@ -1344,6 +1346,360 @@ test("T3-C & T3-H: retries machine patch max 2 times per cycle and matches run-l
     assert.equal(cost.totals.tokens, 0);
     const statusRep = inspectCourse(tmp, courseDir, false);
     assert.equal(statusRep.open_calls.length, 0);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("T4-A: verifyLesson compiles markdown blocks across visible fields, honors illustrative & meta, ignores output blocks, classifies rust deps", () => {
+  assert.deepEqual(
+    [...OUTPUT_LANGUAGES].sort(),
+    ["", "console", "log", "output", "plaintext", "text"],
+  );
+
+  // Unit check for classifyRustcOutput (E0432/E0433/E0463/E0583 -> not_run; mixed -> fail)
+  const rustExt = classifyRustcOutput(
+    "error[E0432]: unresolved import `solana_sdk`\nerror[E0583]: file not found for module `helper`\nerror: aborting due to 2 previous errors",
+  );
+  assert.equal(rustExt.kind, "not_run_rust");
+  if (rustExt.kind === "not_run_rust") {
+    assert.deepEqual(rustExt.modules, ["solana_sdk", "helper"]);
+  }
+  const rustMixed = classifyRustcOutput(
+    "error[E0432]: unresolved import `solana_sdk`\nerror[E0308]: mismatched types\nerror: aborting due to 2 previous errors",
+  );
+  assert.equal(rustMixed.kind, "fail");
+
+  const { tmp, courseDir } = setupCourseFixture([
+    {
+      id: "L1-1",
+      type: "article",
+      data: {
+        lesson_id: "L1-1",
+        title: "L1-1",
+        article: {
+          description_markdown: [
+            "Khối output text và rỗng:",
+            "```text",
+            "ERROR: line 1",
+            "```",
+            "",
+            "```",
+            "raw console",
+            "```",
+            "",
+            "Khối ts hợp lệ kèm meta:",
+            '```ts title="example.ts"',
+            "export const ok: number = 123;",
+            "```",
+            "",
+            "Khối sql chưa hỗ trợ:",
+            "```sql",
+            "SELECT 1;",
+            "```",
+            "",
+            "Khối solidity chưa hỗ trợ:",
+            "```solidity",
+            "pragma solidity ^0.8.0;",
+            "```",
+            "",
+            "Khối lỗi gắn illustrative:",
+            "```ts illustrative",
+            "const broken: number = unknownIdent;",
+            "```",
+          ].join("\n"),
+        },
+        verification_plan: [
+          { id: "v3", kind: "shell", tier: 2, action: "call api", expected: "ok", not_run_reason: "Thiếu API key" },
+        ],
+      },
+    },
+    {
+      id: "L1-2",
+      type: "article",
+      data: {
+        lesson_id: "L1-2",
+        title: "L1-2",
+        article: {
+          description_markdown: [
+            "Khối ts lỗi KHÔNG gắn illustrative:",
+            "```ts",
+            "const bad: number = 'oops';",
+            "```",
+          ].join("\n"),
+        },
+      },
+    },
+    {
+      id: "L1-3",
+      type: "article",
+      data: {
+        lesson_id: "L1-3",
+        title: "L1-3",
+        article: {
+          description_markdown: [
+            "Khối rust thiếu crate:",
+            "```rust",
+            "use missing_crate_xyz::Thing;",
+            "pub fn f() {}",
+            "```",
+          ].join("\n"),
+        },
+      },
+    },
+    {
+      id: "L1-4",
+      type: "article",
+      data: {
+        lesson_id: "L1-4",
+        title: "L1-4",
+        article: {
+          description_markdown: [
+            "Khối rust lỗi kiểu:",
+            "```rust",
+            'pub fn f() -> i32 { "not an int" }',
+            "```",
+          ].join("\n"),
+        },
+      },
+    },
+  ]);
+
+  try {
+    const repoNm = path.join(REPO_ROOT, "node_modules");
+    if (fs.existsSync(repoNm)) {
+      fs.symlinkSync(repoNm, path.join(tmp, "node_modules"), "junction");
+    }
+
+    const r1 = verifyLesson(tmp, "demo", "L1-1", false);
+    assert.equal(r1.passed, true);
+    assert.equal(r1.checks.some((c) => c.language === "text" || c.language === ""), false);
+    assert.equal(r1.checks.find((c) => c.id === "md_article_1_ts")?.status, "pass");
+    assert.match(r1.checks.find((c) => c.id === "md_article_1_ts")?.detail ?? "", /^Dòng 11:/);
+    assert.equal(r1.checks.find((c) => c.id === "md_article_2_sql")?.status, "not_run");
+    assert.equal(r1.checks.find((c) => c.id === "md_article_3_solidity")?.status, "not_run");
+    const illCheck = r1.checks.find((c) => c.id === "md_article_4_ts");
+    assert.equal(illCheck?.status, "not_run");
+    assert.match(illCheck?.detail ?? "", /illustrative/);
+    const planCheck = r1.checks.find((c) => c.id === "plan_v3");
+    assert.equal(planCheck?.status, "not_run");
+    assert.equal(planCheck?.kind, "tier2");
+    assert.match(r1.verification_markdown, /- `md_article_2_sql` \[kiểm tĩnh: sql\] — not_run:/);
+    assert.match(r1.verification_markdown, /- `plan_v3` \[Tầng 2\] — not_run: Thiếu API key/);
+
+    const r2 = verifyLesson(tmp, "demo", "L1-2", false);
+    assert.equal(r2.passed, false);
+    assert.equal(r2.checks.find((c) => c.id === "md_article_1_ts")?.status, "fail");
+
+    // Rust checks with real rustc (or not_run "thiếu rustc" if absent)
+    const r3 = verifyLesson(tmp, "demo", "L1-3", false);
+    const rs3 = r3.checks.find((c) => c.id === "md_article_1_rust");
+    assert.equal(rs3?.status, "not_run");
+    assert.equal(r3.passed, true);
+    const r4 = verifyLesson(tmp, "demo", "L1-4", false);
+    const rs4 = r4.checks.find((c) => c.id === "md_article_1_rust");
+    if (rs3?.detail.includes("thiếu rustc")) {
+      assert.equal(rs4?.status, "not_run");
+    } else {
+      assert.equal(rs4?.status, "fail");
+      assert.equal(r4.passed, false);
+      assert.match(rs3?.detail ?? "", /missing_crate_xyz/);
+    }
+    void courseDir;
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("T4-D1: quiz with only text code block has needsRun=false across state.ts, course-status.mjs, and lesson-lint.mjs", () => {
+  const { tmp, courseDir } = setupCourseFixture([
+    {
+      id: "L1-1",
+      type: "quiz",
+      data: {
+        lesson_id: "L1-1",
+        title: "L1-1",
+        quiz: {
+          questions: [
+            {
+              id: "q1",
+              prompt: "Quan sát log:\n```text\n[INFO] ready\n```\nChọn câu đúng?",
+              options: [
+                { id: "a", text: "Đáp án đúng số 1" },
+                { id: "b", text: "Đáp án sai số 2" },
+              ],
+              correct_index: 0,
+              explanation: "Giải thích rõ ràng đủ bốn mươi ký tự để vượt qua lesson-lint dễ dàng.",
+            },
+          ],
+        },
+      },
+    },
+  ]);
+
+  try {
+    // 1. cm status (state.ts)
+    const cmStatus = inspectCourse(tmp, courseDir, false);
+    assert.equal(cmStatus.lessons[0]?.status, "chờ_review");
+
+    // 2. course-status.mjs
+    const statusScript = path.join(
+      REPO_ROOT,
+      ".claude",
+      "skills",
+      "course-author",
+      "scripts",
+      "course-status.mjs",
+    );
+    const csOut = spawnSync("node", [statusScript, courseDir, "--json"], { encoding: "utf8" });
+    assert.equal(csOut.status, 0, csOut.stderr);
+    const csJson = JSON.parse(csOut.stdout);
+    assert.equal(csJson.lessons[0]?.status, "chờ_review");
+
+    // 3. lesson-lint.mjs
+    const lintScript = path.join(
+      REPO_ROOT,
+      ".claude",
+      "skills",
+      "course-author",
+      "scripts",
+      "lesson-lint.mjs",
+    );
+    const llOut = spawnSync("node", [lintScript, courseDir, "L1-1"], { encoding: "utf8" });
+    assert.equal(llOut.status, 0, `${llOut.stdout}\n${llOut.stderr}`);
+    assert.match(llOut.stdout, /ok: 1 lesson/);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("V-01: classifyRustcOutput and verifyLesson classify Anchor/macro unresolved names as not_run and item-let/type/mixed errors as fail", () => {
+  // Deterministic classifier checks
+  const anchorOut = classifyRustcOutput(
+    [
+      "error: cannot find attribute `account` in this scope",
+      "error: cannot find derive macro `InitSpace` in this scope",
+      "error[E0425]: cannot find type `Pubkey` in this scope",
+      "error: aborting due to 3 previous errors",
+    ].join("\n"),
+  );
+  assert.equal(anchorOut.kind, "not_run_rust");
+  if (anchorOut.kind === "not_run_rust") {
+    assert.ok(anchorOut.modules.includes("account"));
+    assert.ok(anchorOut.modules.includes("Pubkey"));
+  }
+
+  const macroOnlyOut = classifyRustcOutput(
+    [
+      "error: cannot find macro `msg` in this scope",
+      "error: aborting due to 1 previous error",
+    ].join("\n"),
+  );
+  assert.equal(macroOnlyOut.kind, "not_run_rust");
+  if (macroOnlyOut.kind === "not_run_rust") {
+    assert.deepEqual(macroOnlyOut.modules, ["msg"]);
+  }
+
+  const mixedOut = classifyRustcOutput(
+    [
+      "error[E0425]: cannot find type `Pubkey` in this scope",
+      "error[E0308]: mismatched types",
+      "error: aborting due to 2 previous errors",
+    ].join("\n"),
+  );
+  assert.equal(mixedOut.kind, "fail");
+
+  // End-to-end verifyLesson with real rustc (or explicit thiếu rustc fallback)
+  const { tmp } = setupCourseFixture([
+    {
+      id: "L1-1",
+      type: "article",
+      data: {
+        lesson_id: "L1-1",
+        title: "L1-1",
+        article: {
+          description_markdown: [
+            "Anchor struct:",
+            "```rust",
+            "#[account]",
+            "pub struct Vault { pub authority: Pubkey }",
+            "```",
+          ].join("\n"),
+        },
+      },
+    },
+    {
+      id: "L1-2",
+      type: "article",
+      data: {
+        lesson_id: "L1-2",
+        title: "L1-2",
+        article: {
+          description_markdown: ["Item let:", "```rust", "let x = 1;", "```"].join("\n"),
+        },
+      },
+    },
+    {
+      id: "L1-3",
+      type: "article",
+      data: {
+        lesson_id: "L1-3",
+        title: "L1-3",
+        article: {
+          description_markdown: [
+            "Std type error:",
+            "```rust",
+            'pub fn bad_std() { let _x: u8 = "a"; }',
+            "```",
+          ].join("\n"),
+        },
+      },
+    },
+    {
+      id: "L1-4",
+      type: "article",
+      data: {
+        lesson_id: "L1-4",
+        title: "L1-4",
+        article: {
+          description_markdown: [
+            "Mixed E0425 + E0308:",
+            "```rust",
+            'pub fn mixed(_k: Pubkey) -> u8 { "a" }',
+            "```",
+          ].join("\n"),
+        },
+      },
+    },
+  ]);
+
+  try {
+    const rAnchor = verifyLesson(tmp, "demo", "L1-1", false);
+    const cAnchor = rAnchor.checks.find((c) => c.id === "md_article_1_rust");
+    assert.equal(cAnchor?.status, "not_run");
+    assert.equal(rAnchor.passed, true);
+
+    const rItemLet = verifyLesson(tmp, "demo", "L1-2", false);
+    const cItemLet = rItemLet.checks.find((c) => c.id === "md_article_1_rust");
+    const rStdType = verifyLesson(tmp, "demo", "L1-3", false);
+    const cStdType = rStdType.checks.find((c) => c.id === "md_article_1_rust");
+    const rMixed = verifyLesson(tmp, "demo", "L1-4", false);
+    const cMixed = rMixed.checks.find((c) => c.id === "md_article_1_rust");
+
+    if (cAnchor?.detail.includes("thiếu rustc")) {
+      assert.equal(cItemLet?.status, "not_run");
+      assert.equal(cStdType?.status, "not_run");
+      assert.equal(cMixed?.status, "not_run");
+    } else {
+      assert.match(cAnchor?.detail ?? "", /account/);
+      assert.match(cAnchor?.detail ?? "", /Pubkey/);
+      assert.equal(cItemLet?.status, "fail");
+      assert.equal(rItemLet.passed, false);
+      assert.equal(cStdType?.status, "fail");
+      assert.equal(rStdType.passed, false);
+      assert.equal(cMixed?.status, "fail");
+      assert.equal(rMixed.passed, false);
+    }
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

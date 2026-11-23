@@ -4,6 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { computeLessonNeedsRun } from "./code-blocks.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -135,9 +136,7 @@ export function getCourseStatus(courseDir, options = {}) {
         nextStep = "Viết bài học (bước 5)";
       } else {
         const rec = readJson(lessonFile);
-        const md = rec?.article?.description_markdown ?? "";
-        const hasVerificationPlan = Array.isArray(rec?.verification_plan) && rec.verification_plan.length > 0;
-        const needsRun = /```/.test(md) || rec?.code || rec?.practice || hasVerificationPlan;
+        const needsRun = computeLessonNeedsRun(rec);
 
         if (needsRun && !hasVerification) {
           status = "chờ_kiểm_chứng";

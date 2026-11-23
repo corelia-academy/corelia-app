@@ -174,8 +174,9 @@ Mỗi lesson có ví dụ chạy được, `code_exercise` hoặc `practice` ph�
 - Phần **Tầng 1** và **Lesson Lint** do `pnpm cm verify --write` sinh tự động và giữ nguyên mục `## Tầng 2` nếu đã có.
 - Child kiểm chứng chỉ chạy các bước `verification_plan` có `tier: 2` (kể cả bài cũ thiếu `tier`) với `not_run_reason == null` và ghi kết quả vào mục `## Tầng 2` trong `verification/<id>.md`. Bước `tier: 2` đã có `not_run_reason != null` được `cm verify` ghi thẳng thành `not_run: <lý do>`, không cần spawn child.
 
-- **Tầng 1 — Biên dịch / kiểm tra tĩnh cô lập (BẮT BUỘC `pass`, cấm `not_run`):** Mọi snippet code và toàn bộ tổ hợp `accepted_answers` của `code_exercise` phải được biên dịch/kiểm tra cú pháp-kiểu bằng toolchain của khóa trong thư mục tạm riêng của lesson, ghi lệnh và output thật. Nếu là `code_exercise`, kiểm tra gộp các tổ hợp trong một lượt shell.
-- **Tầng 2 — Dịch vụ ngoài / tài khoản thật / giao diện (được `not_run` kèm lý do):**
+- **Tầng 1 — Biên dịch / kiểm tra tĩnh cô lập:** mọi khối code trong markdown người học thấy (trừ nhóm output và khối gắn `illustrative`), toàn bộ tổ hợp `accepted_answers` của `code_exercise` và `practice.checklist_items[].snippet` được `cm verify` biên dịch/kiểm tra cú pháp-kiểu trong thư mục tạm. `not_run` ở Tầng 1 chỉ do `cm verify` ghi (ngôn ngữ chưa hỗ trợ, thiếu toolchain, thiếu module/crate ngoài, hoặc khối `illustrative`).
+- **Tầng 2 — Dịch vụ ngoài / tài khoản thật / giao diện / cài package tạm (được `not_run` kèm lý do hợp lệ):**
+  - Child Tầng 2 được cài package từ registry chính thức vào thư mục tạm cô lập theo đúng phiên bản ghi trong bài rồi xóa sạch sau khi chạy (`"Cần cài package"` không phải lý do `not_run` hợp lệ).
   - Bước cần giao diện (trình duyệt, IDE, ví): dùng computer use, ghi lại thao tác và kết quả quan sát được.
   - Không dùng ví, private key, tài khoản hay tiền thật. Chỉ các bước cần tài nguyên ngoài/dịch vụ chưa có trên máy hoặc DB thực hành riêng mới ghi `not_run` kèm lý do cụ thể; không lấy lý do thiếu DB/dịch vụ ngoài để bỏ qua kiểm chứng biên dịch ở Tầng 1.
 

@@ -42,7 +42,9 @@ export function generateRunReport(courseDir, options = {}) {
   // 1. Danh sách module và bài
   const modulesList = [];
   const stuckLessons = [];
-  const notRunSteps = [];
+  const unverifiedCodeSteps = [];
+  const tier2NotRunSteps = [];
+  const unclassifiedNotRunSteps = [];
 
   for (const mod of (curriculum.modules || [])) {
     const modItem = {
@@ -72,19 +74,86 @@ export function generateRunReport(courseDir, options = {}) {
         });
       }
 
-      // Kiểm tra verification xem có bước not_run không
+      // Kiểm tra verification và phân nhóm not_run theo nhãn [kiểm tĩnh: ...] / [Tầng 2] / mục ## Tầng 2
+      const recordedTier2Reasons = new Set();
       const verPath = path.join(dir, "verification", `${lesId}.md`);
       if (fs.existsSync(verPath)) {
         try {
           const verText = fs.readFileSync(verPath, "utf8");
-          const notRunMatches = verText.matchAll(/not_run\s*[:—\-]\s*([^\n\r]+)/gi);
-          for (const m of notRunMatches) {
-            notRunSteps.push({
-              lesson_id: lesId,
-              reason: m[1].trim()
-            });
+          let inTier2Heading = false;
+          for (const line of verText.split(/\r?\n/)) {
+            const trimmed = line.trim();
+            if (/^##\s+/.test(trimmed)) {
+              inTier2Heading = /^##\s+Tầng 2\b/i.test(trimmed);
+              continue;
+            }
+            if (!/\bnot_run\b/i.test(trimmed)) continue;
+
+            const staticMatch = trimmed.match(
+              /^-\s*`([^`]+)`\s*\[kiểm tĩnh(?::\s*([^\]]+))?\]\s*[—\-]+\s*not_run\s*:\s*(.+)$/i,
+            );
+            if (staticMatch) {
+              const checkId = staticMatch[1].trim();
+              const lang = (staticMatch[2] || "").trim() || "unknown";
+              const reason = staticMatch[3].trim();
+              unverifiedCodeSteps.push({
+                lesson_id: lesId,
+                check_id: checkId,
+                language: lang,
+                reason,
+              });
+              continue;
+            }
+
+            const tier2TaggedMatch = trimmed.match(
+              /^-\s*`([^`]+)`\s*\[Tầng 2\]\s*[—\-]+\s*not_run\s*:\s*(.+)$/i,
+            );
+            if (tier2TaggedMatch) {
+              const checkId = tier2TaggedMatch[1].trim();
+              const reason = tier2TaggedMatch[2].trim();
+              tier2NotRunSteps.push({ lesson_id: lesId, check_id: checkId, reason });
+              recordedTier2Reasons.add(reason);
+              continue;
+            }
+
+            const nrMatch = trimmed.match(/not_run\s*[:—\-]\s*([^\n\r]+)/i);
+            if (!nrMatch) continue;
+            const reason = nrMatch[1].trim();
+            if (inTier2Heading) {
+              const idMatch = trimmed.match(/`([^`]+)`/);
+              tier2NotRunSteps.push({
+                lesson_id: lesId,
+                check_id: idMatch ? idMatch[1] : null,
+                reason,
+              });
+              recordedTier2Reasons.add(reason);
+            } else {
+              unclassifiedNotRunSteps.push({ lesson_id: lesId, reason });
+            }
           }
         } catch {}
+      }
+
+      // Bổ sung bước verification_plan tier 2 có not_run_reason nếu chưa được liệt kê trong nhãn [Tầng 2] / mục ## Tầng 2
+      const lessonJson = readJson(path.join("lessons", `${lesId}.json`));
+      if (Array.isArray(lessonJson?.verification_plan)) {
+        lessonJson.verification_plan.forEach((step, idx) => {
+          if (!step || typeof step !== "object") return;
+          const tier = step.tier === 1 || step.tier === 2 ? step.tier : 2;
+          if (
+            tier === 2 &&
+            step.not_run_reason !== null &&
+            step.not_run_reason !== undefined &&
+            String(step.not_run_reason).trim() !== ""
+          ) {
+            const reason = String(step.not_run_reason).trim();
+            if (!recordedTier2Reasons.has(reason)) {
+              const stepId = typeof step.id === "string" && step.id.trim() ? step.id.trim() : `v${idx + 1}`;
+              tier2NotRunSteps.push({ lesson_id: lesId, check_id: stepId, reason });
+              recordedTier2Reasons.add(reason);
+            }
+          }
+        });
       }
     }
     modulesList.push(modItem);
@@ -139,17 +208,37 @@ export function generateRunReport(courseDir, options = {}) {
   }
   lines.push("");
 
-  lines.push("## 4. Các bước thực hành not_run");
-  if (notRunSteps.length === 0) {
-    lines.push("- Toàn bộ các bước thực hành đã được kiểm chứng hoặc không yêu cầu bước ngoại lệ.");
+  lines.push("## 4. Code chưa kiểm chứng tĩnh");
+  if (unverifiedCodeSteps.length === 0) {
+    lines.push("- Không có khối code hay bài lập trình nào bị bỏ kiểm chứng tĩnh.");
   } else {
-    for (const nr of notRunSteps) {
-      lines.push(`- **${nr.lesson_id}**: ${nr.reason}`);
+    for (const s of unverifiedCodeSteps) {
+      lines.push(`- **${s.lesson_id}** (\`${s.check_id}\`, ngôn ngữ: \`${s.language}\`): ${s.reason}`);
     }
   }
   lines.push("");
 
-  lines.push("## 5. Câu hỏi mở còn lại (open_questions)");
+  lines.push("## 5. Bước Tầng 2 not_run");
+  if (tier2NotRunSteps.length === 0) {
+    lines.push("- Không có bước thực hành Tầng 2 nào ở trạng thái not_run.");
+  } else {
+    for (const s of tier2NotRunSteps) {
+      lines.push(`- **${s.lesson_id}**${s.check_id ? ` (\`${s.check_id}\`)` : ""}: ${s.reason}`);
+    }
+  }
+  lines.push("");
+
+  lines.push("## 6. not_run chưa phân loại");
+  if (unclassifiedNotRunSteps.length === 0) {
+    lines.push("- Không có dòng not_run chưa phân loại.");
+  } else {
+    for (const s of unclassifiedNotRunSteps) {
+      lines.push(`- **${s.lesson_id}**: ${s.reason}`);
+    }
+  }
+  lines.push("");
+
+  lines.push("## 7. Câu hỏi mở còn lại (open_questions)");
   if (openQuestions.length === 0) {
     lines.push("- Không còn open questions.");
   } else {
@@ -159,7 +248,7 @@ export function generateRunReport(courseDir, options = {}) {
   }
   lines.push("");
 
-  lines.push("## 6. Kết quả Nhập Dữ liệu Local DB");
+  lines.push("## 8. Kết quả Nhập Dữ liệu Local DB");
   if (importResult) {
     lines.push(`- **Course ID:** \`${importResult.course_id}\``);
     lines.push(`- **Trạng thái xuất bản (published):** \`${importResult.published}\``);
@@ -214,7 +303,7 @@ export function generateRunReport(courseDir, options = {}) {
     }
   }
 
-  lines.push("## 7. Mục tiêu học tập mất bài kiểm chứng (Unverified Outcomes)");
+  lines.push("## 9. Mục tiêu học tập mất bài kiểm chứng (Unverified Outcomes)");
   if (unverifiedOutcomes.length === 0) {
     lines.push("- Không có mục tiêu học tập nào bị mất bài kiểm chứng.");
   } else {
@@ -227,7 +316,7 @@ export function generateRunReport(courseDir, options = {}) {
   }
   lines.push("");
 
-  lines.push("## 8. Chi phí đo được (child)");
+  lines.push("## 10. Chi phí đo được (child)");
   lines.push(...renderCostSection(summarizeRunLog(dir)));
   lines.push("");
 

@@ -735,3 +735,122 @@ test("import-local & run-report: W2 - Outcome có check_lesson_ids toàn bài k�
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("T4-E1 & D3: run-report tách riêng Code chưa kiểm chứng tĩnh, Bước Tầng 2 not_run, not_run chưa phân loại; code_exercise not_run pass đạt", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "t4-report-split-"));
+  try {
+    fs.mkdirSync(path.join(tmpDir, "lessons"), { recursive: true });
+    fs.mkdirSync(path.join(tmpDir, "reviews"), { recursive: true });
+    fs.mkdirSync(path.join(tmpDir, "verification"), { recursive: true });
+
+    fs.writeFileSync(
+      path.join(tmpDir, "curriculum.json"),
+      JSON.stringify({
+        modules: [
+          {
+            module_id: "M1",
+            title: "Module 1",
+            lessons: [
+              { lesson_id: "L1-1", title: "Solidity contract", type: "code_exercise" },
+              { lesson_id: "L1-2", title: "Bài cũ", type: "article" },
+            ],
+          },
+        ],
+      }),
+    );
+    fs.writeFileSync(
+      path.join(tmpDir, "lessons", "L1-1.json"),
+      JSON.stringify({
+        lesson_id: "L1-1",
+        title: "Solidity contract",
+        code: { mode: "fill", language: "solidity", starter_source: "contract {{blank:b1}} {}", reference_solution: "contract A {}", blanks: [{ id: "b1", accepted_answers: ["A"] }], tests: [] },
+      }),
+    );
+    fs.writeFileSync(
+      path.join(tmpDir, "lessons", "L1-2.json"),
+      JSON.stringify({ lesson_id: "L1-2", title: "Bài cũ", article: { description_markdown: "Bạn đọc." } }),
+    );
+    fs.writeFileSync(
+      path.join(tmpDir, "reviews", "L1-1.json"),
+      JSON.stringify({
+        verdict: "pass",
+        checks: [
+          "factual_accuracy",
+          "tool_versions",
+          "outcome_and_level",
+          "lesson_flow",
+          "answers",
+          "verification",
+          "language",
+          "tone_and_flow",
+        ].map((criterion) => ({ criterion, result: criterion === "verification" ? "unverified" : "ok" })),
+        issues: [],
+      }),
+    );
+    fs.writeFileSync(
+      path.join(tmpDir, "reviews", "L1-2.json"),
+      JSON.stringify({
+        verdict: "pass",
+        checks: [
+          "factual_accuracy",
+          "tool_versions",
+          "outcome_and_level",
+          "lesson_flow",
+          "learnability",
+          "verification",
+          "diagrams",
+          "language",
+          "tone_and_flow",
+        ].map((criterion) => ({ criterion, result: criterion === "verification" ? "unverified" : "ok" })),
+        issues: [],
+      }),
+    );
+
+    // L1-1 có đồng thời not_run Tầng 1 ([kiểm tĩnh: solidity]) và not_run Tầng 2 ([Tầng 2] + ## Tầng 2)
+    fs.writeFileSync(
+      path.join(tmpDir, "verification", "L1-1.md"),
+      [
+        "# Verification Report: L1-1",
+        "",
+        "## Tier-1 Checks",
+        "- `tier1_reference_compile` [kiểm tĩnh: solidity] — not_run: Chưa hỗ trợ kiểm chứng tĩnh cho ngôn ngữ 'solidity'.",
+        "- `plan_v2` [Tầng 2] — not_run: Cần ví testnet thật",
+        "",
+        "## Tầng 2",
+        "- `v3` — not_run: Mạng testnet không khả dụng",
+      ].join("\n"),
+    );
+    // L1-2 file verification cũ không nhãn
+    fs.writeFileSync(
+      path.join(tmpDir, "verification", "L1-2.md"),
+      "# Verification L1-2\n- not_run: Lý do cũ không nhãn\n",
+    );
+
+    const statusOut = execFileSync(
+      "node",
+      [path.join(path.dirname(IMPORT_SCRIPT), "course-status.mjs"), tmpDir, "--json"],
+      { encoding: "utf8" },
+    );
+    const statusData = JSON.parse(statusOut);
+    assert.equal(statusData.lessons.find((l) => l.lesson_id === "L1-1").status, "đạt");
+
+    const { content } = generateRunReport(tmpDir);
+    const sec4Start = content.indexOf("## 4. Code chưa kiểm chứng tĩnh");
+    const sec5Start = content.indexOf("## 5. Bước Tầng 2 not_run");
+    const sec6Start = content.indexOf("## 6. not_run chưa phân loại");
+    const sec7Start = content.indexOf("## 7.");
+    assert.ok(sec4Start >= 0 && sec5Start > sec4Start && sec6Start > sec5Start && sec7Start > sec6Start);
+
+    const sec4 = content.slice(sec4Start, sec5Start);
+    const sec5 = content.slice(sec5Start, sec6Start);
+    const sec6 = content.slice(sec6Start, sec7Start);
+
+    assert.ok(sec4.includes("L1-1") && sec4.includes("tier1_reference_compile") && sec4.includes("solidity"));
+    assert.ok(!sec4.includes("Cần ví testnet"));
+    assert.ok(sec5.includes("Cần ví testnet thật"));
+    assert.ok(sec5.includes("Mạng testnet không khả dụng"));
+    assert.ok(sec6.includes("L1-2") && sec6.includes("Lý do cũ không nhãn"));
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

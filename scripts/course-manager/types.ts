@@ -159,6 +159,8 @@ export interface VerifyCheck {
   id: string;
   status: "pass" | "fail" | "not_run";
   detail: string;
+  kind?: "static" | "tier2";
+  language?: string;
 }
 
 export interface VerifyReport {

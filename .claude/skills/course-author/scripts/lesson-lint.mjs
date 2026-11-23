@@ -2,6 +2,7 @@
 // Không có lesson_id thì kiểm mọi lesson trong lessons/. Thoát mã 1 và in từng dòng "id: luật: chi tiết" khi có lỗi.
 import fs from "node:fs";
 import path from "node:path";
+import { computeLessonNeedsRun } from "./code-blocks.mjs";
 
 const WORDS_PER_MINUTE = 200;
 const LENGTH_TOLERANCE = 1.3;
@@ -306,7 +307,7 @@ for (const id of ids) {
     }
   }
 
-  const needsRun = /```/.test(md) || rec.code || rec.practice;
+  const needsRun = computeLessonNeedsRun(rec);
   if (needsRun && !fs.existsSync(path.join(dir, "verification", `${id}.md`))) add(id, "verification", "thiếu verification/<id>.md");
 }
 
