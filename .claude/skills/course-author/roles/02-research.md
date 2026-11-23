@@ -25,7 +25,7 @@ Từ `brief.json`, tạo research có bằng chứng. Dùng web search để tì
 
 ## Video
 
-Với mỗi topic, tìm video trên kênh được phép bằng `scripts/studio/youtube-search.ts --query "<2-4 từ khóa>" [--track <slug>]` (xem `platform.md`; truyền `--track` theo `handoff.path` hoặc track của khóa để thu hẹp đúng nhóm kênh và ưu tiên video 120–1800 giây lên đầu). Chỉ dùng video do script trả về. Mở trang của video đã chọn để nó trở thành nguồn đã đọc. Không có kết quả thì thử bộ từ khóa khác.
+Với mỗi topic, tìm video trên kênh được phép bằng `scripts/studio/youtube-search.ts --query "<2-4 từ khóa>" [--track <slug>]` (xem `platform.md`; truyền `--track` theo `handoff.map` hoặc track của khóa để thu hẹp đúng nhóm kênh và ưu tiên video 120–1800 giây lên đầu). Chỉ dùng video do script trả về. Mở trang của video đã chọn để nó trở thành nguồn đã đọc. Không có kết quả thì thử bộ từ khóa khác.
 
 Xếp hạng ứng viên trong từng topic theo thứ tự:
 

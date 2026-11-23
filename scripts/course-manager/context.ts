@@ -316,7 +316,7 @@ export function buildCourseStepBundle(
       throw new Error("Cần có brief.json và research.json trước khi chạy Bước 3 (Curriculum)");
     }
     parts.push(
-      'Bạn là child Bước 3 (Curriculum). Trả về DUY NHẤT một JSON object có các key: `{"curriculum": {...}, "final_assignment": {...}, "frame_md": "...", "provided_prerequisites": [...]}` (`frame_md` và `provided_prerequisites` có thể null nếu không dùng; không ghi file trực tiếp).\n\n',
+      'Bạn là child Bước 3 (Curriculum). Trả về DUY NHẤT một JSON object có các key: `{"curriculum": {...}, "final_assignment": {...}, "frame_md": "..."}` (`frame_md` có thể null nếu không dùng; không ghi file trực tiếp).\n\n',
       role,
       "\n\n# Chuẩn nguyên tắc & nền tảng\n",
       principles,

@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
-import { lintMapData, lintPlans, updateMapNodeOnProduced, lintEvaluationData } from "../scripts/plan-lint.mjs";
+import { lintMapData, lintPlans, lintEvaluationData } from "../scripts/plan-lint.mjs";
 
 const realDoc = fs.readFileSync(path.resolve("docs/learn/learn-proposal.md"), "utf8");
 
@@ -167,17 +167,7 @@ function getLegacyEcosystemMap() {
       {
         id: "anchor-programs",
         title: "Anchor",
-        layer: "core",
-        branch: null,
-        requires: [],
-        ref: null,
-        mental_model: "Anchor",
-        concepts: ["Macros", "IDL"],
-        app_use: ["Build program"],
-        pitfalls: ["Thiếu check signer"],
-        scope: ["Anchor"],
-        course_slug: null,
-        coverage: "empty"
+        layer: "core"
       }
     ]
   };
@@ -197,21 +187,18 @@ test("plan-lint: T5a - chấp nhận map schema mới hợp lệ cho ecosystem, 
 });
 
 test("plan-lint: T5a - bắt lỗi topic id trùng giữa hai phase, phase thiếu topic essential, thiếu sources/pitfalls/app_use", () => {
-  // 1. Topic id trùng giữa hai phase
   let ecoMap = getBaseValidEcosystemMap();
   ecoMap.phases[1].topics[0].id = "accounts-model";
   let res = lintMapData(ecoMap, { proposalDocContent: realDoc });
   assert.strictEqual(res.ok, false);
   assert.ok(res.problems.some((p) => p.includes('topic id "accounts-model" bị trùng lặp')));
 
-  // 2. Phase không có topic essential
   ecoMap = getBaseValidEcosystemMap();
   ecoMap.phases[1].topics[0].mark = "optional";
   res = lintMapData(ecoMap, { proposalDocContent: realDoc });
   assert.strictEqual(res.ok, false);
   assert.ok(res.problems.some((p) => p.includes('ít nhất 1 topic với mark: "essential"')));
 
-  // 3. Topic thiếu sources hoặc pitfalls hoặc app_use
   ecoMap = getBaseValidEcosystemMap();
   ecoMap.phases[0].topics[0].sources = [];
   res = lintMapData(ecoMap, { proposalDocContent: realDoc });
@@ -234,37 +221,33 @@ test("plan-lint: T5a - bắt lỗi topic id trùng giữa hai phase, phase thi�
 test("plan-lint: T5a - overlaps sai định dạng -> error; trỏ map/topic không tồn tại -> warning", () => {
   const allMaps = new Map([["redis", getBaseValidSkillMap()]]);
 
-  // 1. Sai định dạng -> error
   let roleMap = getBaseValidRoleMap();
   roleMap.phases[0].topics[0].overlaps = ["redis-without-hash"];
   let res = lintMapData(roleMap, { proposalDocContent: realDoc, allMaps });
   assert.strictEqual(res.ok, false);
   assert.ok(res.problems.some((p) => p.includes('sai định dạng (phải là "<map>#<topic>")')));
 
-  // 2. Trỏ topic không tồn tại khi map đích có file/dữ liệu -> warning, ok: true
   roleMap = getBaseValidRoleMap();
   roleMap.phases[0].topics[0].overlaps = ["redis#missing-topic"];
   res = lintMapData(roleMap, { proposalDocContent: realDoc, allMaps });
   assert.strictEqual(res.ok, true, "overlaps trỏ topic không tồn tại chỉ là warning: " + res.problems.join("; "));
-  assert.ok(
-    res.warnings.some((w) => w.includes('topic "missing-topic" không tồn tại trong map "redis"')),
-    "Phải sinh warning: " + res.warnings.join("; ")
-  );
+  assert.ok(res.warnings.some((w) => w.includes('topic "missing-topic" không tồn tại trong map "redis"')));
 
-  // 3. Trỏ map không tồn tại -> warning, ok: true
   roleMap = getBaseValidRoleMap();
   roleMap.phases[0].topics[0].overlaps = ["nonexistent-map#some-topic"];
   res = lintMapData(roleMap, { proposalDocContent: realDoc, allMaps });
-  assert.strictEqual(res.ok, true, "overlaps trỏ map chưa tồn tại chỉ là warning: " + res.problems.join("; "));
-  assert.ok(
-    res.warnings.some((w) => w.includes('map "nonexistent-map" chưa tồn tại')),
-    "Phải sinh warning: " + res.warnings.join("; ")
-  );
+  assert.strictEqual(res.ok, true);
+  assert.ok(res.warnings.some((w) => w.includes('map "nonexistent-map" chưa tồn tại')));
 });
 
-test("plan-lint: T5a - map legacy trả đúng 1 error và lintPlans quét đủ cả map mới lẫn legacy", () => {
+test("plan-lint: T5a & T5b P4 - map legacy trả 1 error, map có cả nodes và phases trả lỗi rõ, lintPlans quét đủ các map", () => {
+  const bothMap = getBaseValidEcosystemMap();
+  bothMap.nodes = [{ id: "legacy-node" }];
+  const bothRes = lintMapData(bothMap, { proposalDocContent: realDoc });
+  assert.strictEqual(bothRes.ok, false);
+  assert.ok(bothRes.problems.some((p) => p.includes("map có cả nodes và phases")));
+
   const legacyMap = getLegacyEcosystemMap();
-  // Dù thiếu trường khác hay sai gì bên trong nodes, map legacy chỉ trả duy nhất 1 lỗi legacy
   delete legacyMap.goal;
   const legacyRes = lintMapData(legacyMap, { proposalDocContent: realDoc });
   assert.strictEqual(legacyRes.ok, false);
@@ -278,7 +261,6 @@ test("plan-lint: T5a - map legacy trả đúng 1 error và lintPlans quét đủ
     fs.writeFileSync(path.join(pathsDir, "redis.json"), JSON.stringify(getBaseValidSkillMap(), null, 2));
     fs.writeFileSync(path.join(pathsDir, "solana.json"), JSON.stringify(getLegacyEcosystemMap(), null, 2));
     const roleMap = getBaseValidRoleMap();
-    // Cho roleMap không đạt title để xác minh lintPlans vẫn kiểm hết các map khác sau khi gặp legacy map
     roleMap.title = "";
     fs.writeFileSync(path.join(pathsDir, "backend-engineer.json"), JSON.stringify(roleMap, null, 2));
 
@@ -307,44 +289,8 @@ test("plan-lint: V-06 - lintMapData bắt lỗi required_tools là alias/package
   assert.ok(res.problems.some((p) => p.includes("không hợp lệ")));
 });
 
-test("plan-lint: AC-08 - updateMapNodeOnProduced cập nhật đúng course_slug và coverage covered (legacy helper cho T5b)", () => {
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "produced-test-"));
-  try {
-    const pathsDir = path.join(tmpDir, ".course-plan", "paths");
-    fs.mkdirSync(pathsDir, { recursive: true });
-
-    const ecoMap = getLegacyEcosystemMap();
-    fs.writeFileSync(path.join(pathsDir, "solana.json"), JSON.stringify(ecoMap, null, 2));
-
-    const updated = updateMapNodeOnProduced({
-      repoRoot: tmpDir,
-      mapSlug: "solana",
-      nodeId: "anchor-programs",
-      courseSlug: "solana-anchor-course"
-    });
-
-    assert.strictEqual(updated.nodes.find((n) => n.id === "anchor-programs").course_slug, "solana-anchor-course");
-    assert.strictEqual(updated.nodes.find((n) => n.id === "anchor-programs").coverage, "covered");
-
-    const reloaded = JSON.parse(fs.readFileSync(path.join(pathsDir, "solana.json"), "utf8"));
-    const node = reloaded.nodes.find((n) => n.id === "anchor-programs");
-    assert.strictEqual(node.course_slug, "solana-anchor-course");
-    assert.strictEqual(node.coverage, "covered");
-
-    assert.throws(
-      () => updateMapNodeOnProduced({ repoRoot: tmpDir, mapSlug: "solana", nodeId: "invalid-node", courseSlug: "c" }),
-      /không tồn tại trong map/
-    );
-    assert.throws(
-      () => updateMapNodeOnProduced({ repoRoot: tmpDir, mapSlug: "invalid-map", nodeId: "n", courseSlug: "c" }),
-      /không tồn tại/
-    );
-  } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
-  }
-});
-
-test("plan-lint: AC-02 - lintEvaluationData bắt buộc nêu bài published cho verdict overlap_warning / update_existing / covered", () => {
+test("plan-lint: AC-02 & T5b - lintEvaluationData kiểm tra catalog published và out_of_scope theo mark topic", () => {
+  const ecoMap = getBaseValidEcosystemMap();
   const mockCatalog = {
     courses: [
       {
@@ -358,7 +304,7 @@ test("plan-lint: AC-02 - lintEvaluationData bắt buộc nêu bài published cho
   };
 
   const baseEval = {
-    slug: "solana-pda-course",
+    slug: "solana",
     catalog: {
       verdict: "overlap_warning",
       basis: "Trùng lặp khái niệm nhưng không nhắc bài cụ thể nào",
@@ -369,26 +315,35 @@ test("plan-lint: AC-02 - lintEvaluationData bắt buộc nêu bài published cho
       basis: "Khả thi theo platform.md",
     },
     handoff: {
-      title: "Solana PDA",
+      title: "Solana",
       audience: "Devs",
       level: "beginner",
-      scope_note: "Phạm vi",
+      promise: "Xây dựng được program Anchor xử lý PDA và kiểm tra owner an toàn",
+      final_product: "Repo GitHub chứa program Anchor quỹ chung kèm test và notes",
+      out_of_scope: [{ topic_id: "lookup-tables", reason: "Để ngoài phạm vi cốt lõi" }],
     },
   };
 
-  let res = lintEvaluationData(baseEval, { catalogData: mockCatalog });
+  // 1. overlap_warning thiếu tên bài published -> lỗi
+  let res = lintEvaluationData(baseEval, { catalogData: mockCatalog, mapData: ecoMap });
   assert.strictEqual(res.ok, false);
-  assert.ok(
-    res.problems.some((p) => p.includes('bắt buộc nêu ít nhất một tên bài đã publish trong catalog làm căn cứ')),
-    "Phải bắt lỗi không nêu bài published: " + res.problems.join("; ")
-  );
+  assert.ok(res.problems.some((p) => p.includes('bắt buộc nêu ít nhất một tên bài đã publish')));
 
-  baseEval.catalog.basis = "Trùng lặp với bài PDA Counter đã publish trong solana-bootcamp";
-  res = lintEvaluationData(baseEval, { catalogData: mockCatalog });
-  assert.strictEqual(res.ok, true, "Nêu bài published trong basis phải pass: " + res.problems.join("; "));
-
+  // 2. Verdict new + out_of_scope chỉ chứa topic optional -> pass
   baseEval.catalog.verdict = "new";
-  baseEval.catalog.basis = "Khóa hoàn toàn mới, chưa có bài nào dạy";
-  res = lintEvaluationData(baseEval, { catalogData: mockCatalog });
-  assert.strictEqual(res.ok, true, "Verdict new phải pass");
+  baseEval.catalog.basis = "Khóa hoàn toàn mới";
+  res = lintEvaluationData(baseEval, { catalogData: mockCatalog, mapData: ecoMap });
+  assert.strictEqual(res.ok, true, "Evaluation chuẩn T5b phải pass: " + res.problems.join("; "));
+
+  // 3. out_of_scope chứa topic essential -> lỗi
+  baseEval.handoff.out_of_scope = [{ topic_id: "accounts-model", reason: "Bỏ qua nền tảng" }];
+  res = lintEvaluationData(baseEval, { catalogData: mockCatalog, mapData: ecoMap });
+  assert.strictEqual(res.ok, false);
+  assert.ok(res.problems.some((p) => p.includes('topic essential "accounts-model" không được nằm trong out_of_scope')));
+
+  // 4. out_of_scope chứa topic_id không tồn tại -> lỗi
+  baseEval.handoff.out_of_scope = [{ topic_id: "ghost-topic", reason: "Không có" }];
+  res = lintEvaluationData(baseEval, { catalogData: mockCatalog, mapData: ecoMap });
+  assert.strictEqual(res.ok, false);
+  assert.ok(res.problems.some((p) => p.includes('topic_id "ghost-topic" trong out_of_scope không tồn tại trong map')));
 });

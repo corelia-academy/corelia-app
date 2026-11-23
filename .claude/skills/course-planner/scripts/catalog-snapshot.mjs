@@ -308,6 +308,9 @@ export function takeCatalogSnapshot(repoRoot = ".", options = {}) {
       } else {
         const itemInfo = brief || handoff || {};
         const stats = calculateContentState(modules);
+        const derivedGoals = Array.isArray(itemInfo.goals)
+          ? itemInfo.goals
+          : (Array.isArray(handoff?.reasoning_outcomes) ? handoff.reasoning_outcomes : []);
         coursesMap.set(canonicalSlug, {
           slug: canonicalSlug,
           title: itemInfo.title || itemInfo.title_en || canonicalSlug,
@@ -315,7 +318,7 @@ export function takeCatalogSnapshot(repoRoot = ".", options = {}) {
           state,
           source: `.course-runs/${folderName}`,
           is_updating: false,
-          goals: Array.isArray(itemInfo.goals) ? itemInfo.goals : [],
+          goals: derivedGoals,
           modules,
           outcomes: curriculum?.outcomes || [],
           lessons_total: stats.lessons_total,

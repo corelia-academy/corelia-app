@@ -1,5 +1,10 @@
 import fs from "node:fs";
 import path from "node:path";
+import { generateHandoff } from "../../.claude/skills/course-planner/scripts/next.mjs";
+import {
+  lintEvaluationData,
+  lintMapData,
+} from "../../.claude/skills/course-planner/scripts/plan-lint.mjs";
 import { findExecutable, runCmd } from "./exec.ts";
 import { runCourse, runCourseStep } from "./orchestrator.ts";
 import { inspectCourse } from "./state.ts";
@@ -106,7 +111,7 @@ export function loadPlanReport(repoRoot: string): PlanReport {
     rows?: Array<Record<string, unknown>>;
   };
 
-  const rows: RankedProposal[] = (parsed.rows ?? []).map((item, idx) => {
+  const rows: RankedProposal[] = (parsed.rows ?? []).map((item) => {
     const slug = String(item.slug ?? "");
     const courseDir = path.join(repoRoot, ".course-runs", slug);
     let courseRunStatus: string | null = null;
@@ -119,33 +124,30 @@ export function loadPlanReport(repoRoot: string): PlanReport {
       }
     }
 
-    const pn = item.path_nodes as { nodes?: unknown[] } | undefined;
-    const modules = Array.isArray(pn?.nodes)
-      ? pn.nodes.filter((n): n is string => typeof n === "string")
-      : [];
-    const dirObj = item.direction as { axis?: string; entry?: string } | undefined;
-    const direction = [dirObj?.axis, dirObj?.entry].filter(Boolean).join(": ");
+    const nextPhaseRaw = item.next_phase as { id?: unknown; title?: unknown } | null | undefined;
+    const nextPhase =
+      nextPhaseRaw && typeof nextPhaseRaw === "object" && typeof nextPhaseRaw.id === "string"
+        ? { id: nextPhaseRaw.id, title: String(nextPhaseRaw.title ?? nextPhaseRaw.id) }
+        : null;
 
     return {
-      rank: typeof item.rank === "number" ? item.rank : idx + 1,
+      rank: typeof item.rank === "number" ? item.rank : null,
       slug,
       title: String(item.title ?? ""),
-      map_slug: String(item.mapSlug ?? ""),
-      direction,
-      level: String(item.level ?? ""),
+      map_slug: String(item.map ?? ""),
+      kind: String(item.kind ?? ""),
       status: String(item.status ?? ""),
-      layer_branch: String(item.layerBranch ?? ""),
-      modules,
-      promise: String(item.promise ?? ""),
-      final_product: String(item.final_product ?? ""),
+      phases_done: typeof item.phases_done === "number" ? item.phases_done : 0,
+      phases_total: typeof item.phases_total === "number" ? item.phases_total : 0,
+      next_phase: nextPhase,
+      priority: typeof item.priority === "number" ? item.priority : null,
       eligible: Boolean(item.eligible),
-      met_count: typeof item.metCount === "number" ? item.metCount : 0,
-      missing_tools: Array.isArray(item.missingTools)
-        ? item.missingTools.map(String)
+      missing_tools: Array.isArray(item.missing_tools)
+        ? item.missing_tools.map(String)
         : [],
       warnings: Array.isArray(item.warnings) ? item.warnings.map(String) : [],
-      missing_evidence: Array.isArray(item.missing_evidence)
-        ? item.missing_evidence.map(String)
+      ineligible_reasons: Array.isArray(item.ineligible_reasons)
+        ? item.ineligible_reasons.map(String)
         : [],
       course_run_status: courseRunStatus,
     };
@@ -187,57 +189,13 @@ export function saveQueue(repoRoot: string, queue: CourseQueueFile): void {
   fs.writeFileSync(qPath, `${JSON.stringify(queue, null, 2)}\n`, "utf8");
 }
 
-export function proposalToHandoff(prop: Record<string, unknown>): Record<string, unknown> {
-  const modules = Array.isArray(prop.modules)
-    ? (prop.modules as Array<Record<string, unknown>>)
-    : [];
-  const sp = prop.starting_point as { knowledge?: unknown; requires?: unknown[] } | undefined;
-  const requires = Array.isArray(sp?.requires) ? sp.requires : [];
-  const audience = typeof sp?.knowledge === "string" ? sp.knowledge : "";
-  const criteria = prop.criteria as
-    | { differentiated?: { basis?: unknown } }
-    | undefined;
-  const diff =
-    typeof criteria?.differentiated?.basis === "string" ? criteria.differentiated.basis : "";
-  const pn = prop.path_nodes as { path?: unknown } | undefined;
-  const promise = typeof prop.promise === "string" ? prop.promise : "";
-
-  return {
-    slug: String(prop.slug ?? ""),
-    title: String(prop.title ?? ""),
-    topic: promise,
-    audience,
-    level: String(prop.level ?? ""),
-    promise,
-    final_product: String(prop.final_product ?? ""),
-    differentiation: diff,
-    corelia_hook: String(prop.corelia_hook ?? ""),
-    scope_note: audience,
-    path: typeof pn?.path === "string" ? pn.path : "",
-    modules,
-    mental_models: modules
-      .map((m) => m.mechanism)
-      .filter((v): v is string => typeof v === "string"),
-    misconceptions: modules.flatMap((m) =>
-      Array.isArray(m.pitfalls)
-        ? m.pitfalls.filter((v): v is string => typeof v === "string")
-        : [],
-    ),
-    reasoning_outcomes: modules
-      .map((m) => m.outcome)
-      .filter((v): v is string => typeof v === "string"),
-    prerequisite_courses: requires,
-    is_foundation: requires.length === 0,
-    coordinator_model: "claude-sonnet-5-5",
-  };
-}
-
 export function initCourseRunFromBacklog(repoRoot: string, slug: string): string {
   const courseDir = path.join(repoRoot, ".course-runs", slug);
   const handoffPath = path.join(courseDir, "handoff.json");
   if (fs.existsSync(handoffPath)) return handoffPath;
 
-  const backlogPath = path.join(repoRoot, ".course-plan", "backlog.json");
+  const planDir = path.join(repoRoot, ".course-plan");
+  const backlogPath = path.join(planDir, "backlog.json");
   const backlog = JSON.parse(fs.readFileSync(backlogPath, "utf8")) as {
     proposals?: Array<Record<string, unknown>>;
     shortlist?: Array<Record<string, unknown>>;
@@ -248,8 +206,48 @@ export function initCourseRunFromBacklog(repoRoot: string, slug: string): string
     throw new Error(`Không tìm thấy proposal '${slug}' trong backlog.json`);
   }
 
+  const mapSlug = typeof prop.map === "string" ? prop.map.trim() : "";
+  if (!mapSlug) {
+    throw new Error(`Proposal '${slug}' thiếu trường map (hoặc đang ở định dạng cũ).`);
+  }
+
+  const pathsDir = path.join(planDir, "paths");
+  const mapPath = path.join(pathsDir, `${mapSlug}.json`);
+  if (!fs.existsSync(mapPath)) {
+    throw new Error(`Không tìm thấy file map '${mapSlug}' tại ${mapPath}`);
+  }
+  const mapData = JSON.parse(fs.readFileSync(mapPath, "utf8")) as Record<string, unknown>;
+  const docPath = path.join(repoRoot, "docs", "learn", "learn-proposal.md");
+  const proposalDocContent = fs.existsSync(docPath) ? fs.readFileSync(docPath, "utf8") : null;
+  const mapLint = lintMapData(mapData, { proposalDocContent, pathsDir });
+  if (!mapLint.ok) {
+    throw new Error(`Map '${mapSlug}' không hợp lệ: ${mapLint.problems.join("; ")}`);
+  }
+  if (mapData.status !== "approved") {
+    throw new Error(`Map '${mapSlug}' chưa được approved (status=${String(mapData.status ?? "")})`);
+  }
+
+  const evalPath = path.join(planDir, "evaluations", `${slug}.json`);
+  if (!fs.existsSync(evalPath)) {
+    throw new Error(`Thiếu file evaluation '${evalPath}' — không thể sinh handoff.json`);
+  }
+  const evaluation = JSON.parse(fs.readFileSync(evalPath, "utf8")) as Record<string, unknown>;
+  const catalogPath = path.join(planDir, "catalog.json");
+  const catalogData = fs.existsSync(catalogPath)
+    ? (JSON.parse(fs.readFileSync(catalogPath, "utf8")) as Record<string, unknown>)
+    : null;
+  const evLint = lintEvaluationData(evaluation, {
+    catalogData,
+    mapData,
+    pathsDir,
+  });
+  if (!evLint.ok) {
+    throw new Error(`Evaluation '${slug}' không hợp lệ: ${evLint.problems.join("; ")}`);
+  }
+
+  const handoff = generateHandoff({ proposal: prop, map: mapData, evaluation });
   fs.mkdirSync(courseDir, { recursive: true });
-  fs.writeFileSync(handoffPath, `${JSON.stringify(proposalToHandoff(prop), null, 2)}\n`, "utf8");
+  fs.writeFileSync(handoffPath, `${JSON.stringify(handoff, null, 2)}\n`, "utf8");
   return handoffPath;
 }
 

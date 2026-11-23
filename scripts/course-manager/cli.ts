@@ -355,9 +355,13 @@ async function main(): Promise<void> {
     );
     for (const w of rep.env_warnings) console.log(`  [WARN] ${w}`);
     for (const r of rep.rows) {
+      const rankLabel = r.rank != null ? `#${r.rank}` : "#-";
+      const phaseLabel = r.next_phase
+        ? `${r.next_phase.id} (${r.phases_done}/${r.phases_total})`
+        : `${r.phases_done}/${r.phases_total}`;
       const runState = r.course_run_status ?? "chưa khởi tạo";
       console.log(
-        `#${r.rank} [${r.map_slug}] ${r.slug} | ${runState} | ${r.title}`,
+        `${rankLabel} [${r.map_slug || "?"}] ${r.slug} | phase=${phaseLabel} | ${runState} | ${r.title}`,
       );
     }
     return;
@@ -381,8 +385,12 @@ async function main(): Promise<void> {
         return;
       }
       queue.items.forEach((item, idx) => {
+        const row = rep?.rows.find((r) => r.slug === item.slug);
+        const mapInfo = row?.map_slug ? `map=${row.map_slug}` : "";
+        const phaseInfo = row?.next_phase ? `next=${row.next_phase.id}` : "";
+        const extra = [mapInfo, phaseInfo].filter(Boolean).join(", ");
         console.log(
-          `${idx + 1}. [${item.enabled ? "ON" : "OFF"}] ${item.slug} (${item.source}) — ${item.title}`,
+          `${idx + 1}. [${item.enabled ? "ON" : "OFF"}] ${item.slug} (${item.source}${extra ? `; ${extra}` : ""}) — ${item.title}`,
         );
       });
       return;

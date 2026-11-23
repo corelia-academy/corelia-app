@@ -12,7 +12,7 @@ Mỗi Skill Map đại diện cho **trọn một khóa học tự đủ** (chấ
 ### Quy định Ánh xạ Focus sang Kind và Entry (V-13)
 Khi dựng map cho một slug trong `focus.paths` của `.course-plan/backlog.json`:
 - Tra cứu phần tử tương ứng trong `focus.paths`. Khi phần tử có khai báo dạng `{ path, kind, entry }`, BẮT BUỘC dùng chính xác `kind` và `entry` đó cho file map `.course-plan/paths/<slug>.json`.
-- Tuyệt đối không tự suy đoán hoặc chọn entry khác (ví dụ: `devops` dùng `kind: "role"`, `entry: "DevOps"`; `ai-engineer` dùng `kind: "role"`, `entry: "AI Engineer"`; `web3-security` dùng `kind: "role"`, `entry: "Web3 Security Auditor"`; `vibe-coding` dùng `kind: "skill"`, `entry: "Vibe Coding"`).
+- Tuyệt đối không tự suy đoán hoặc chọn entry khác (ví dụ: `devops` dùng `kind: "role"`, `entry: "DevOps"`; `ai-engineer` dùng `kind: "role"`, `entry: "AI Engineer"`; `web3-security` dùng `kind: "role"`, `entry: "Web3 Security Auditor"`).
 - `entry` phải có mặt nguyên văn trong mục tương ứng `kind` của `docs/learn/learn-proposal.md`. Map đã dựng nếu có `kind`/`entry` lệch với `focus.paths` sẽ bị `plan-lint` chặn.
 
 ---

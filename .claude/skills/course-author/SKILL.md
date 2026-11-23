@@ -13,10 +13,10 @@ Trước khi bắt đầu, đọc `references/principles.md`, `references/writin
 
 - Tên khóa và chủ đề
 - Đối tượng, trình độ
-- Phạm vi do người quản lý nêu (`scope_note`), nếu có
-- Path/track trong catalog, nếu có
+- Phạm vi và ngoại phạm vi, nếu có
+- Map/track trong catalog, nếu có
 
-Nếu có file `.course-runs/<slug>/handoff.json`: lấy `slug` (chính là tên thư mục), tên khóa (`title`), chủ đề (`topic`), đối tượng (`audience`), trình độ (`level`), `scope_note`, `path`, `is_foundation`, `prerequisite_courses`, cùng các trường `promise`, `final_product`, `differentiation`, `corelia_hook` từ file này; không hỏi lại các trường đã có. `brief.slug` bắt buộc trùng với `handoff.slug`.
+Nếu có file `.course-runs/<slug>/handoff.json`: lấy `slug` (chính là tên thư mục), tên khóa (`title`), đối tượng (`audience`), trình độ (`level`), `map`, `map_kind`, `phases` (phạm vi bài theo map), `out_of_scope`, cùng `promise`, `final_product`, `differentiation`, `corelia_hook`, `mental_models`, `misconceptions`, `reasoning_outcomes` từ file này; không hỏi lại các trường đã có. `brief.slug` bắt buộc trùng với `handoff.slug`.
 
 Khi không có `handoff.json`: thiếu tên khóa hoặc đối tượng thì hỏi user, không tự đoán.
 
@@ -71,11 +71,9 @@ Child không gọi child khác, không sửa file ngoài phạm vi đầu ra đ�
 
 Việc user gọi skill này là cho phép coordinator chạy `pnpm cm` và spawn child Tầng 2 khi cần trong phạm vi một khóa; không hỏi lại. Quyền này không mở rộng sang việc khác ngoài khóa đang làm.
 
-## Khóa nền tảng và khóa kế thừa
+## Tách nguyên lý và chuẩn thuật ngữ
 
-Khóa basic đầu path (`brief.is_foundation`) và khóa dựng trên nó (`brief.prerequisite_courses`) theo `references/foundation.md`: tách nguyên lý khỏi công cụ, thuật ngữ chuẩn nhất quán, hợp đồng `provided_prerequisites.json` ở bước 3, khóa kế thừa đọc hợp đồng thay vì dạy lại. Khi có `handoff.json`, `is_foundation` và `prerequisite_courses` lấy từ handoff; khi không có handoff, hỏi user khi chưa rõ khóa có phải nền tảng không, vì nó đổi yêu cầu của cả path.
-
-Trước bước 1, với mỗi thư mục trong `prerequisite_courses`: phải có `provided_prerequisites.json` và `course-status.mjs` của khóa đó báo review cấp khóa `đạt`. Thiếu một trong hai (khóa tiên quyết chưa làm, hoặc đang được app khác sản xuất) thì DỪNG, không bắt đầu khóa này, báo slug khóa tiên quyết còn thiếu; không hỏi user và không tự làm khóa tiên quyết.
+Mọi khóa học tuân theo `references/foundation.md`: tách nguyên lý bền khỏi công cụ đổi nhanh, giữ thuật ngữ chuẩn nhất quán toàn khóa, và gắn outcome cốt lõi với hành động quan sát được. Mỗi khóa bao trọn một skill map tự đủ, không phụ thuộc cứng khóa khác.
 
 ## Khung chuẩn cho khóa có code
 

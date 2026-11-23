@@ -286,17 +286,6 @@ export async function runCourseStep(
       fs.writeFileSync(fp, parsed.frame_md, "utf8");
       writtenFiles.push(fp);
     }
-    if (
-      parsed.provided_prerequisites !== undefined &&
-      parsed.provided_prerequisites !== null
-    ) {
-      writtenFiles.push(
-        writeJson(
-          path.join(courseDir, "provided_prerequisites.json"),
-          parsed.provided_prerequisites,
-        ),
-      );
-    }
     runScriptAndCollect(repoRoot, "labels.mjs", [courseDir]);
     lintProblems = runScriptAndCollect(repoRoot, "curriculum-lint.mjs", [courseDir]);
     if (lintProblems.length > 0) logResult = "cần_sửa";

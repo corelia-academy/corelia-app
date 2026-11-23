@@ -1,82 +1,30 @@
 // .claude/skills/course-planner/scripts/plan-lint.mjs
-// Kiểm schema skill map (ecosystem/role/skill), phases/topics, sources, và backlog proposals.
+// Kiểm schema skill map (ecosystem/role/skill), phases/topics, sources, backlog proposals và evaluation.
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
-  SHORTLIST_CRITERIA_KEYS,
   VALID_PROPOSAL_STATUSES,
-  PROMISE_FORBIDDEN_PREFIX,
-  VALID_AXES,
   MAP_KINDS,
-  MAP_LAYERS,
   MAP_STATUSES,
   MAP_TOPIC_MARKS,
   KNOWN_BAD_TOOLS,
   TOOL_NAME_REGEX,
-  VALID_FINAL_ASSIGNMENT_FIELDS,
-  KNOWN_BAD_ASSIGNMENT_FIELDS,
-  COURSE_MIN_NODES,
-  COURSE_MAX_NODES,
-  P1_OBSERVABLE_ACTIONS,
   getFocusPaths,
   getFocusEntries,
+  isLegacyProposal,
+  isOccupyingMapProposal,
 } from "./constants.mjs";
 
 export {
-  SHORTLIST_CRITERIA_KEYS,
   VALID_PROPOSAL_STATUSES,
   MAP_KINDS,
-  MAP_LAYERS,
   MAP_STATUSES,
   MAP_TOPIC_MARKS,
   KNOWN_BAD_TOOLS,
   TOOL_NAME_REGEX,
-  VALID_FINAL_ASSIGNMENT_FIELDS,
-  KNOWN_BAD_ASSIGNMENT_FIELDS,
-  COURSE_MIN_NODES,
-  COURSE_MAX_NODES,
-  P1_OBSERVABLE_ACTIONS,
   getFocusPaths,
 };
-
-// V-05: Tiên quyết requires chỉ được coi là thỏa khi:
-// 1. Ô tiên quyết có coverage === "covered", HOẶC
-// 2. Backlog có đề xuất cho ô đó với status ∈ {"chosen", "produced"}.
-// Không có nhánh suy diễn từ catalog partial.
-export function isNodeSatisfied(reqNode, proposals = [], mapSlug = null) {
-  if (!reqNode) return false;
-  if (reqNode.coverage === "covered") return true;
-  if (Array.isArray(proposals)) {
-    return proposals.some((p) => {
-      const isChosenOrProduced = p?.status === "chosen" || p?.status === "produced";
-      if (!isChosenOrProduced) return false;
-
-      if (p?.path_nodes && typeof p.path_nodes === "object") {
-        const matchMap = mapSlug ? p.path_nodes.path === mapSlug : true;
-        return matchMap && Array.isArray(p.path_nodes.nodes) && p.path_nodes.nodes.includes(reqNode.id);
-      }
-
-      if (p?.path_node && typeof p.path_node === "object") {
-        const matchMap = mapSlug ? p.path_node.path === mapSlug : true;
-        return matchMap && p.path_node.node === reqNode.id;
-      }
-
-      return false;
-    });
-  }
-  return false;
-}
-
-// Dùng cho gate sản xuất: ô tiên quyết chỉ đủ khi đã covered hoặc có đề xuất đã produced.
-// Khác isNodeSatisfied (dùng khi xếp hạng): đề xuất mới "chosen" chưa có file bàn giao
-// (provided_prerequisites.json) cho khóa kế thừa đọc, nên chưa được tính là đủ.
-export function isNodeProduced(reqNode, proposals = [], mapSlug = null) {
-  if (!reqNode) return false;
-  if (reqNode.coverage === "covered") return true;
-  const onlyProduced = Array.isArray(proposals) ? proposals.filter((p) => p?.status === "produced") : [];
-  return isNodeSatisfied(reqNode, onlyProduced, mapSlug);
-}
 
 export function parseCommaSeparatedList(text) {
   if (!text || typeof text !== "string") return [];
@@ -179,186 +127,6 @@ export function extractProposalEntries(docContent) {
   return result;
 }
 
-export function validateProposalFields(prop, idx, { catalogBySlug, entriesByAxis, add }) {
-  const slug = prop?.slug || `proposal_${idx + 1}`;
-
-  if (!prop?.slug || typeof prop.slug !== "string") {
-    add(slug, "slug", "thiếu slug hoặc slug không phải chuỗi");
-  }
-
-  if (!prop?.title || typeof prop.title !== "string" || !prop.title.trim()) {
-    add(slug, "title", "thiếu title hoặc title rỗng");
-  }
-
-  const direction = prop?.direction;
-  if (!direction || typeof direction !== "object") {
-    add(slug, "direction", "thiếu direction hoặc direction không phải object");
-  } else {
-    const axis = direction.axis;
-    const entry = direction.entry;
-
-    if (!VALID_AXES.has(axis)) {
-      add(slug, "direction-axis", `axis "${axis}" không hợp lệ (phải là role|skill|ecosystem)`);
-    }
-
-    if (!entry || typeof entry !== "string" || !entry.trim()) {
-      add(slug, "direction-entry", "entry không được để trống");
-    } else {
-      const cleanEntry = entry.trim();
-
-      // So khớp trọn mục (exact match) trong danh sách tách được từ learn-proposal.md
-      if (entriesByAxis) {
-        const axisEntries = entriesByAxis[axis];
-        if (!axisEntries || !axisEntries.has(cleanEntry)) {
-          const inOtherAxis = Object.keys(entriesByAxis).find(
-            (other) => other !== axis && entriesByAxis[other].has(cleanEntry)
-          );
-          if (inOtherAxis) {
-            add(
-              slug,
-              "direction-entry",
-              `entry "${cleanEntry}" xuất hiện trong tài liệu nhưng sai axis "${axis}" (thuộc axis "${inOtherAxis}")`
-            );
-          } else {
-            add(
-              slug,
-              "direction-entry",
-              `entry "${cleanEntry}" không phải là một mục hợp lệ trong tài liệu learn-proposal.md`
-            );
-          }
-        }
-      }
-    }
-  }
-
-  // Kiểm tra promise
-  const promise = prop?.promise;
-  if (!promise || typeof promise !== "string" || !promise.trim()) {
-    add(slug, "promise", "thiếu promise hoặc promise rỗng");
-  } else if (PROMISE_FORBIDDEN_PREFIX.test(promise.trim())) {
-    add(slug, "promise", `promise "${promise}" mở đầu bằng từ cấm (không được mở bằng hiểu, nắm, biết, tìm hiểu, làm quen)`);
-  }
-
-  // Mọi alternative (nếu có) phải có url
-  const alts = prop?.alternatives;
-  if (alts != null && !Array.isArray(alts)) {
-    add(slug, "alternatives", "alternatives phải là mảng");
-  } else if (Array.isArray(alts)) {
-    alts.forEach((alt, aIdx) => {
-      if (!alt?.url || typeof alt.url !== "string" || !alt.url.trim()) {
-        add(slug, "alternatives", `nguồn thay thế thứ ${aIdx + 1} thiếu url`);
-      }
-    });
-  }
-
-  // Kiểm tra why_now
-  const whyNow = prop?.why_now;
-  if (!whyNow || typeof whyNow !== "object") {
-    add(slug, "why_now", "thiếu why_now");
-  } else {
-    if (!Array.isArray(whyNow.urls) || whyNow.urls.length < 1) {
-      add(slug, "why_now-urls", "cần ít nhất 1 URL bằng chứng trong why_now.urls");
-    }
-    if (whyNow.kind !== "direct" && whyNow.kind !== "inferred") {
-      add(slug, "why_now-kind", `kind "${whyNow.kind}" không hợp lệ (phải là direct|inferred)`);
-    }
-    if (whyNow.kind === "direct") {
-      if (!whyNow.quote || typeof whyNow.quote !== "string" || whyNow.quote.trim().length < 20 || whyNow.quote.trim().length > 300) {
-        add(slug, "why_now-quote", 'why_now có kind: "direct" bắt buộc có quote từ 20 đến 300 ký tự');
-      }
-    }
-  }
-
-  // Kiểm tra criteria
-  const criteria = prop?.criteria;
-  if (!criteria || typeof criteria !== "object") {
-    add(slug, "criteria", "thiếu criteria");
-  } else {
-    for (const cKey of SHORTLIST_CRITERIA_KEYS) {
-      if (!(cKey in criteria)) {
-        add(slug, "criteria-keys", `thiếu tiêu chí "${cKey}" trong criteria`);
-        continue;
-      }
-      const cVal = criteria[cKey];
-      if (cVal && cVal.met === true) {
-        if (!cVal.basis || typeof cVal.basis !== "string" || !cVal.basis.trim()) {
-          add(slug, "criteria-basis", `tiêu chí "${cKey}" có met: true nhưng basis rỗng`);
-        }
-        if (!Array.isArray(cVal.refs) || cVal.refs.length === 0) {
-          add(slug, "criteria-refs", `tiêu chí "${cKey}" có met: true nhưng thiếu refs`);
-        }
-      }
-    }
-
-    // timely.met: true đòi hỏi why_now.kind === "direct" và có quote
-    if (criteria.timely?.met === true) {
-      if (whyNow?.kind !== "direct") {
-        add(slug, "timely-direct", 'tiêu chí "timely" có met: true đòi hỏi why_now.kind phải là "direct"');
-      } else if (!whyNow?.quote || typeof whyNow.quote !== "string" || whyNow.quote.trim().length < 20 || whyNow.quote.trim().length > 300) {
-        add(slug, "timely-quote", 'tiêu chí "timely" có met: true đòi hỏi why_now có quote từ 20 đến 300 ký tự');
-      }
-    }
-
-    // AC-05: Kiểm tra criteria.showable_product.refs
-    if (criteria.showable_product?.met === true && Array.isArray(criteria.showable_product.refs)) {
-      for (const r of criteria.showable_product.refs) {
-        if (KNOWN_BAD_ASSIGNMENT_FIELDS.has(r)) {
-          add(
-            slug,
-            "showable_product-refs",
-            `trường nộp bài "${r}" trong showable_product.refs không hợp lệ, hãy đổi thành "transaction_url" hoặc "deployment_url"`
-          );
-        }
-      }
-    }
-  }
-
-  // AC-05: Kiểm tra final_product không chứa trường nộp bài sai chuẩn
-  if (typeof prop?.final_product === "string") {
-    if (/\btestnet_tx_hash\b/.test(prop.final_product)) {
-      add(slug, "final_product", 'final_product chứa tên trường nộp bài sai chuẩn "testnet_tx_hash" (hãy đổi thành "transaction_url")');
-    }
-    if (/\bdeployed_url\b/.test(prop.final_product)) {
-      add(slug, "final_product", 'final_product chứa tên trường nộp bài sai chuẩn "deployed_url" (hãy đổi thành "deployment_url")');
-    }
-  }
-
-  // Kiểm tra kind vs slug vs catalog
-  const kind = prop?.kind;
-  if (kind === "new") {
-    if (catalogBySlug.has(slug)) {
-      add(slug, "kind-new", `kind là "new" nhưng slug "${slug}" đã tồn tại trong catalog`);
-    }
-  } else if (kind === "complete_existing") {
-    const catEntry = catalogBySlug.get(slug);
-    if (!catEntry) {
-      add(slug, "kind-complete_existing", `kind là "complete_existing" nhưng slug "${slug}" không tồn tại trong catalog`);
-    } else {
-      const cState = catEntry.content_state;
-      if (cState !== "empty" && cState !== "partial") {
-        add(slug, "kind-complete_existing", `kind là "complete_existing" đòi hỏi catalog content_state phải là "empty" hoặc "partial" (thực tế là "${cState || "không xác định"}")`);
-      }
-    }
-  } else {
-    add(slug, "kind", `kind "${kind}" không hợp lệ (phải là new|complete_existing)`);
-  }
-
-  // V-06: Kiểm tra tools phải là tên lệnh CLI thực thi được
-  if (prop?.tools != null) {
-    if (!Array.isArray(prop.tools)) {
-      add(slug, "tools", "tools phải là mảng chuỗi");
-    } else {
-      for (const t of prop.tools) {
-        if (typeof t !== "string" || !TOOL_NAME_REGEX.test(t)) {
-          add(slug, "tools", `tên tool "${t}" không hợp lệ (phải khớp ${TOOL_NAME_REGEX})`);
-        } else if (KNOWN_BAD_TOOLS[t]) {
-          add(slug, "tools", `tên tool "${t}" là tên gói/alias, hãy đổi thành "${KNOWN_BAD_TOOLS[t]}"`);
-        }
-      }
-    }
-  }
-}
-
 const PHASE_SLUG_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const TOPIC_ID_RE = /^[^#\s]+$/;
 const OVERLAP_REF_RE = /^([^#\s]+)#([^#\s]+)$/;
@@ -392,7 +160,7 @@ function validateNonEmptyStringArray(value, label, minLen, add) {
   }
 }
 
-// T5a: Lint skill map (schema phase/topic)
+// T5a (+ P4 T5b): Lint skill map (schema phase/topic)
 export function lintMapData(mapData, { proposalDocContent = null, pathsDir = null, allMaps = null } = {}) {
   const problems = [];
   const warnings = [];
@@ -401,6 +169,12 @@ export function lintMapData(mapData, { proposalDocContent = null, pathsDir = nul
 
   if (!mapData || typeof mapData !== "object") {
     problems.push("map: Dữ liệu map bị null hoặc không phải object");
+    return { ok: false, problems, warnings };
+  }
+
+  // P4 T5a: map có cả nodes và phases -> lỗi rõ ràng
+  if (Array.isArray(mapData.nodes) && Array.isArray(mapData.phases)) {
+    add("schema", "map có cả nodes và phases");
     return { ok: false, problems, warnings };
   }
 
@@ -654,10 +428,9 @@ export function lintBacklogData(backlogData, { catalogData = null, proposalDocCo
   }
 
   const focusEntries = getFocusEntries(backlogData.focus);
-  const focusPaths = getFocusPaths(backlogData.focus);
 
   if (!proposalDocContent || typeof proposalDocContent !== "string") {
-    problems.push("backlog: Thiếu nội dung tài liệu docs/learn/learn-proposal.md để kiểm tra direction.entry");
+    problems.push("backlog: Thiếu nội dung tài liệu docs/learn/learn-proposal.md để kiểm tra focus.paths");
   }
 
   const entriesByAxis = proposalDocContent ? extractProposalEntries(proposalDocContent) : null;
@@ -708,32 +481,50 @@ export function lintBacklogData(backlogData, { catalogData = null, proposalDocCo
 
   const seenSlugs = new Set();
   const chosenSlugs = [];
-  const openProposals = [];
-  const usedOpenChosenNodes = new Map();
+  const nonRejectedByMap = new Map();
 
   for (let idx = 0; idx < proposals.length; idx++) {
     const prop = proposals[idx];
     const slug = prop?.slug || `proposal_${idx + 1}`;
+    const status = prop?.status;
+    const legacy = isLegacyProposal(prop);
 
-    // Kiểm tra slug trùng lặp
-    if (seenSlugs.has(slug)) {
-      add(slug, "slug", `slug "${slug}" bị trùng lặp trong backlog`);
-    } else {
-      seenSlugs.add(slug);
+    // Lịch sử proposal định dạng cũ: rejected/produced bỏ qua không lỗi
+    if ((status === "rejected" || status === "produced") && legacy) {
+      continue;
     }
 
-    // Kiểm tra status
-    const status = prop?.status;
+    // Proposal cũ còn open/chosen -> lỗi yêu cầu loại hoặc tạo lại theo map
+    if (legacy) {
+      if (status === "chosen") chosenSlugs.push(slug);
+      add(slug, "legacy-proposal", "đề xuất định dạng cũ, cần loại hoặc tạo lại theo map");
+      continue;
+    }
+
+    if (!prop?.slug || typeof prop.slug !== "string" || !prop.slug.trim()) {
+      add(slug, "slug", "thiếu slug hoặc slug không phải chuỗi");
+    } else if (seenSlugs.has(prop.slug)) {
+      add(slug, "slug", `slug "${prop.slug}" bị trùng lặp trong backlog`);
+    } else {
+      seenSlugs.add(prop.slug);
+    }
+
+    if (!prop?.title || typeof prop.title !== "string" || !prop.title.trim()) {
+      add(slug, "title", "thiếu title hoặc title rỗng");
+    }
+
     if (!VALID_PROPOSAL_STATUSES.has(status)) {
       add(slug, "status", `status "${status}" không hợp lệ (phải là open|chosen|rejected|produced)`);
     }
 
-    // Kiểm tra added_on
+    if (prop?.priority != null && (typeof prop.priority !== "number" || !Number.isFinite(prop.priority))) {
+      add(slug, "priority", "priority phải là số hữu hạn");
+    }
+
     if (!prop?.added_on || typeof prop.added_on !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(prop.added_on)) {
       add(slug, "added_on", "thiếu added_on hoặc added_on không đúng định dạng YYYY-MM-DD");
     }
 
-    // Kiểm tra status-specific fields
     if (status === "chosen") {
       chosenSlugs.push(slug);
       if (!prop?.decided_on || typeof prop.decided_on !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(prop.decided_on)) {
@@ -751,7 +542,6 @@ export function lintBacklogData(backlogData, { catalogData = null, proposalDocCo
         add(slug, "decided_on", 'status là "produced" bắt buộc có decided_on định dạng YYYY-MM-DD');
       }
     } else if (status === "open") {
-      openProposals.push(prop);
       if (prop?.decided_on != null) {
         add(slug, "decided_on", 'status là "open" thì decided_on phải là null');
       }
@@ -760,176 +550,81 @@ export function lintBacklogData(backlogData, { catalogData = null, proposalDocCo
       }
     }
 
-    // AC-04: Kiểm tra path_nodes và modules cho đề xuất open và chosen
-    if (status === "open" || status === "chosen") {
-      if (prop?.path_nodes) {
-        if (typeof prop.path_nodes !== "object" || !prop.path_nodes.path || !Array.isArray(prop.path_nodes.nodes)) {
-          add(slug, "path_nodes", 'path_nodes phải là object có dạng { path: "<map slug>", nodes: string[] }');
-        } else {
-          const mapSlug = prop.path_nodes.path;
-          const nodes = prop.path_nodes.nodes;
-
-          if (nodes.length < COURSE_MIN_NODES || nodes.length > COURSE_MAX_NODES) {
-            add(slug, "path_nodes-nodes", `path_nodes.nodes phải có từ ${COURSE_MIN_NODES} đến ${COURSE_MAX_NODES} ô (hiện có ${nodes.length})`);
-          }
-
-          const nodeSet = new Set();
-          for (const nId of nodes) {
-            if (nodeSet.has(nId)) {
-              add(slug, "path_nodes-nodes", `ô "${nId}" bị lặp lại trong path_nodes.nodes`);
-            }
-            nodeSet.add(nId);
-          }
-
-          let mapData = mapsBySlug?.get(mapSlug);
-          if (!mapData && pathsDir) {
-            const mapPath = path.join(pathsDir, `${mapSlug}.json`);
-            if (fs.existsSync(mapPath)) {
-              try {
-                mapData = JSON.parse(fs.readFileSync(mapPath, "utf8"));
-              } catch {}
-            }
-          }
-
-          if (mapData) {
-            const allRequiredTools = new Set();
-
-            for (const nodeId of nodes) {
-              const matchedNode = (mapData.nodes || []).find((n) => n.id === nodeId);
-              if (!matchedNode) {
-                add(slug, "path_nodes-node", `ô "${nodeId}" không tồn tại trong map "${mapSlug}"`);
-              } else {
-                if (Array.isArray(matchedNode.required_tools)) {
-                  matchedNode.required_tools.forEach((t) => allRequiredTools.add(t));
-                }
-
-                if (matchedNode.coverage === "covered") {
-                  add(
-                    slug,
-                    "node-coverage",
-                    `ô "${nodeId}" trong map "${mapSlug}" đã có coverage: "covered", không thể đề xuất thêm khóa mới`
-                  );
-                }
-
-                if (matchedNode.ref != null) {
-                  add(
-                    slug,
-                    "node-ref",
-                    `ô "${nodeId}" trong map "${mapSlug}" có ref "${matchedNode.ref}", không thể tạo khóa trực tiếp`
-                  );
-                }
-
-                if (Array.isArray(matchedNode.requires) && matchedNode.requires.length > 0) {
-                  const unmetRequires = [];
-                  for (const reqId of matchedNode.requires) {
-                    if (nodes.includes(reqId)) {
-                      // Nằm trong chính khóa đó
-                      continue;
-                    }
-                    const reqNode = (mapData.nodes || []).find((n) => n.id === reqId);
-                    if (!isNodeSatisfied(reqNode, proposals, mapSlug)) {
-                      unmetRequires.push(reqId);
-                    }
-                  }
-                  if (unmetRequires.length > 0) {
-                    add(
-                      slug,
-                      "node-readiness",
-                      `ô "${nodeId}" chưa sẵn sàng vì các ô tiên quyết chưa hoàn thành và không nằm trong khóa (${unmetRequires.join(", ")})`
-                    );
-                  }
-                }
-              }
-
-              // Không ô nào trong path_nodes thuộc đề xuất open/chosen khác
-              const key = `${mapSlug}#${nodeId}`;
-              if (usedOpenChosenNodes.has(key)) {
-                add(
-                  slug,
-                  "node-conflict",
-                  `ô "${nodeId}" trong map "${mapSlug}" đã thuộc đề xuất khác đang open hoặc chosen ("${usedOpenChosenNodes.get(key)}")`
-                );
-              } else {
-                usedOpenChosenNodes.set(key, slug);
-              }
-            }
-
-            // AC-04: tools thiếu required_tools chuyển thành cảnh báo
-            if (allRequiredTools.size > 0) {
-              const propTools = new Set(Array.isArray(prop.tools) ? prop.tools : []);
-              const missing = Array.from(allRequiredTools).filter((t) => !propTools.has(t));
-              if (missing.length > 0) {
-                addWarn(slug, "required_tools", `tools thiếu required_tools của các ô (${missing.join(", ")})`);
-              }
-            }
-          } else if (mapsBySlug || pathsDir) {
-            if (!focusPaths || !focusPaths.includes(mapSlug)) {
-              add(slug, "path_nodes-map", `map "${mapSlug}" không tồn tại`);
-            }
-          }
-
-          // Kiểm tra modules
-          if (!Array.isArray(prop.modules)) {
-            add(slug, "modules", "thiếu modules hoặc modules không phải mảng");
-          } else {
-            if (prop.modules.length !== nodes.length) {
-              add(slug, "modules-count", `số lượng modules (${prop.modules.length}) không khớp với path_nodes.nodes (${nodes.length})`);
-            }
-            for (let mIdx = 0; mIdx < prop.modules.length; mIdx++) {
-              const mod = prop.modules[mIdx];
-              const expectedNodeId = nodes[mIdx];
-              if (!mod || typeof mod !== "object") {
-                add(slug, "modules", `modules[${mIdx}] không phải object`);
-                continue;
-              }
-              if (mod.node !== expectedNodeId) {
-                add(slug, "modules-order", `modules[${mIdx}].node "${mod.node}" không khớp thứ tự với path_nodes.nodes[${mIdx}] "${expectedNodeId}"`);
-              }
-              if (!mod.mechanism || typeof mod.mechanism !== "string" || !mod.mechanism.trim()) {
-                add(slug, "modules-mechanism", `modules[${mIdx}] thiếu mechanism hoặc mechanism rỗng`);
-              }
-              const hasAppUse = Array.isArray(mod.app_use)
-                ? mod.app_use.length > 0 && mod.app_use.every((u) => typeof u === "string" && u.trim())
-                : (typeof mod.app_use === "string" && mod.app_use.trim());
-              if (!hasAppUse) {
-                add(slug, "modules-app_use", `modules[${mIdx}] thiếu app_use hoặc app_use rỗng`);
-              }
-              const hasPitfalls = Array.isArray(mod.pitfalls)
-                ? mod.pitfalls.length > 0 && mod.pitfalls.every((p) => typeof p === "string" && p.trim())
-                : (typeof mod.pitfalls === "string" && mod.pitfalls.trim());
-              if (!hasPitfalls) {
-                add(slug, "modules-pitfalls", `modules[${mIdx}] thiếu pitfalls (phải có ít nhất 1 bẫy/lỗi)`);
-              }
-              if (!mod.outcome || typeof mod.outcome !== "string" || !mod.outcome.trim()) {
-                add(slug, "modules-outcome", `modules[${mIdx}] thiếu outcome hoặc outcome rỗng`);
-              } else {
-                const outcomeLower = mod.outcome.toLowerCase();
-                const matchesObservable = P1_OBSERVABLE_ACTIONS.some((act) => outcomeLower.includes(act));
-                if (!matchesObservable) {
-                  add(
-                    slug,
-                    "modules-outcome",
-                    `modules[${mIdx}].outcome "${mod.outcome}" phải là hành động quan sát được theo P1 (dự đoán, giải thích, chẩn đoán, chọn, thiết kế, viết, sửa)`
-                  );
-                }
-              }
-            }
-          }
-        }
-      } else if (prop?.path_node || (focusPaths && focusPaths.length > 0)) {
-        add(slug, "path_nodes", `đề xuất ở status "${status}" bắt buộc có path_nodes gom 3–7 ô của map focus (không dùng path_node đơn lẻ hoặc bỏ trống)`);
+    const mapSlug = typeof prop?.map === "string" ? prop.map.trim() : "";
+    let mapData = mapSlug ? mapsBySlug?.get(mapSlug) ?? null : null;
+    if (!mapData && mapSlug && pathsDir) {
+      const mapPath = path.join(pathsDir, `${mapSlug}.json`);
+      if (fs.existsSync(mapPath)) {
+        try {
+          mapData = JSON.parse(fs.readFileSync(mapPath, "utf8"));
+        } catch {}
       }
     }
 
-    // Validate các trường nội dung đề xuất (bắt buộc đầy đủ cho open và chosen)
-    if (status === "open" || status === "chosen") {
-      validateProposalFields(prop, idx, { catalogBySlug, entriesByAxis, add });
-    } else {
-      if (!prop?.title || typeof prop.title !== "string" || !prop.title.trim()) {
-        add(slug, "title", "thiếu title hoặc title rỗng");
+    if (!mapSlug) {
+      add(slug, "map", "thiếu trường map");
+    } else if ((mapsBySlug || pathsDir) && !mapData) {
+      add(slug, "map", `không tìm thấy file map "${mapSlug}" trong .course-plan/paths/`);
+    }
+
+    // Tối đa 1 proposal đang chiếm map (không-legacy, không-rejected) cho mỗi map
+    if (isOccupyingMapProposal(prop)) {
+      if (nonRejectedByMap.has(mapSlug)) {
+        add(
+          slug,
+          "map-duplicate",
+          `map "${mapSlug}" đã có đề xuất không-rejected khác ("${nonRejectedByMap.get(mapSlug)}")`
+        );
+      } else {
+        nonRejectedByMap.set(mapSlug, slug);
       }
-      if (!prop?.direction || typeof prop.direction !== "object") {
-        add(slug, "direction", "thiếu direction hoặc direction không phải object");
+    }
+
+    // Slug open/chosen trùng catalog -> error
+    if ((status === "open" || status === "chosen") && prop?.slug && catalogBySlug.has(prop.slug)) {
+      add(slug, "slug-catalog", `slug "${prop.slug}" đã tồn tại trong catalog`);
+    }
+
+    // Kiểm tra produced_phases: string[] không trùng, đúng tiền tố thứ tự phase của map
+    if (!Array.isArray(prop?.produced_phases)) {
+      add(slug, "produced_phases", "produced_phases phải là mảng chuỗi id phase");
+    } else {
+      const seenPhases = new Set();
+      let dupOrInvalid = false;
+      for (const phId of prop.produced_phases) {
+        if (typeof phId !== "string" || !phId.trim()) {
+          add(slug, "produced_phases", "phần tử trong produced_phases phải là chuỗi id không rỗng");
+          dupOrInvalid = true;
+        } else if (seenPhases.has(phId)) {
+          add(slug, "produced_phases", `phase "${phId}" bị lặp lại trong produced_phases`);
+          dupOrInvalid = true;
+        } else {
+          seenPhases.add(phId);
+        }
+      }
+
+      if (!dupOrInvalid && prop.produced_phases.length > 0 && mapData) {
+        if (!Array.isArray(mapData.phases)) {
+          add(slug, "produced_phases", `map "${mapSlug}" chưa có mảng phases để đối chiếu produced_phases`);
+        } else {
+          const mapPhaseIds = mapData.phases.map((p) => p?.id).filter(Boolean);
+          const mapPhaseSet = new Set(mapPhaseIds);
+          for (let i = 0; i < prop.produced_phases.length; i++) {
+            const pId = prop.produced_phases[i];
+            if (!mapPhaseSet.has(pId)) {
+              add(slug, "produced_phases", `phase "${pId}" không tồn tại trong map "${mapSlug}"`);
+              break;
+            }
+            if (mapPhaseIds[i] !== pId) {
+              add(
+                slug,
+                "produced_phases",
+                `produced_phases sai thứ tự phase của map "${mapSlug}" tại vị trí ${i} (kỳ vọng "${mapPhaseIds[i]}", nhận "${pId}")`
+              );
+              break;
+            }
+          }
+        }
       }
     }
   }
@@ -946,8 +641,8 @@ export function lintBacklogData(backlogData, { catalogData = null, proposalDocCo
   };
 }
 
-// AC-02: Lint file evaluation của ứng viên khóa học
-export function lintEvaluationData(evData, { catalogData = null } = {}) {
+// AC-02 & T5b: Lint file evaluation của ứng viên khóa học
+export function lintEvaluationData(evData, { catalogData = null, mapData = null, pathsDir = null, backlogData = null } = {}) {
   const problems = [];
   const slug = evData?.slug || "evaluation";
   const add = (rule, detail) => problems.push(`${slug}: ${rule}: ${detail}`);
@@ -971,7 +666,6 @@ export function lintEvaluationData(evData, { catalogData = null } = {}) {
     if (!verdict || !validVerdicts.has(verdict)) {
       add("catalog-verdict", `verdict "${verdict}" không hợp lệ (phải là new|covered|update_existing|overlap_warning)`);
     } else if (verdict === "covered" || verdict === "update_existing" || verdict === "overlap_warning") {
-      // AC-02: Bắt buộc nêu ít nhất một tên bài đã publish làm căn cứ
       let publishedLessonTitles = [];
       if (catalogData && Array.isArray(catalogData.courses)) {
         for (const c of catalogData.courses) {
@@ -1005,13 +699,11 @@ export function lintEvaluationData(evData, { catalogData = null } = {}) {
             );
           }
         }
-      } else {
-        if (refs.length === 0 && !basis.trim()) {
-          add(
-            "catalog-verdict",
-            `verdict "${verdict}" bắt buộc nêu ít nhất một tên bài đã publish làm căn cứ trong refs hoặc basis`
-          );
-        }
+      } else if (refs.length === 0 && !basis.trim()) {
+        add(
+          "catalog-verdict",
+          `verdict "${verdict}" bắt buộc nêu ít nhất một tên bài đã publish làm căn cứ trong refs hoặc basis`
+        );
       }
     }
   }
@@ -1027,22 +719,75 @@ export function lintEvaluationData(evData, { catalogData = null } = {}) {
     }
   }
 
-  // 3. Kiểm tra handoff
+  // 3. Kiểm tra handoff (T5b: title, audience, level, promise, final_product, out_of_scope)
   const handoff = evData.handoff;
   if (!handoff || typeof handoff !== "object") {
     add("handoff", "thiếu handoff");
   } else {
-    if (!handoff.title || typeof handoff.title !== "string" || !handoff.title.trim()) {
-      add("handoff-title", "thiếu handoff.title");
+    for (const reqField of ["title", "audience", "level", "promise", "final_product"]) {
+      if (!handoff[reqField] || typeof handoff[reqField] !== "string" || !handoff[reqField].trim()) {
+        add(`handoff-${reqField}`, `thiếu handoff.${reqField}`);
+      }
     }
-    if (!handoff.audience || typeof handoff.audience !== "string" || !handoff.audience.trim()) {
-      add("handoff-audience", "thiếu handoff.audience");
+    if (handoff.differentiation != null && typeof handoff.differentiation !== "string") {
+      add("handoff-differentiation", "handoff.differentiation phải là chuỗi");
     }
-    if (!handoff.level || typeof handoff.level !== "string" || !handoff.level.trim()) {
-      add("handoff-level", "thiếu handoff.level");
+    if (handoff.corelia_hook != null && typeof handoff.corelia_hook !== "string") {
+      add("handoff-corelia_hook", "handoff.corelia_hook phải là chuỗi");
     }
-    if (!handoff.scope_note || typeof handoff.scope_note !== "string" || !handoff.scope_note.trim()) {
-      add("handoff-scope_note", "thiếu handoff.scope_note");
+
+    if (handoff.out_of_scope != null) {
+      if (!Array.isArray(handoff.out_of_scope)) {
+        add("handoff-out_of_scope", "handoff.out_of_scope phải là mảng [{ topic_id, reason }]");
+      } else {
+        let resolvedMap = mapData;
+        if (!resolvedMap && pathsDir) {
+          let mSlug = typeof evData.map === "string" && evData.map.trim() ? evData.map.trim() : null;
+          if (!mSlug && backlogData?.proposals) {
+            const matchedProp = backlogData.proposals.find((p) => p?.slug === evData.slug);
+            mSlug = matchedProp?.map ?? null;
+          }
+          if (mSlug) {
+            const mPath = path.join(pathsDir, `${mSlug}.json`);
+            if (fs.existsSync(mPath)) {
+              try {
+                resolvedMap = JSON.parse(fs.readFileSync(mPath, "utf8"));
+              } catch {}
+            }
+          }
+        }
+
+        const topicById = new Map();
+        if (resolvedMap && Array.isArray(resolvedMap.phases)) {
+          for (const ph of resolvedMap.phases) {
+            for (const top of ph?.topics || []) {
+              if (top?.id) topicById.set(top.id, top);
+            }
+          }
+        }
+
+        handoff.out_of_scope.forEach((item, oIdx) => {
+          if (!item || typeof item !== "object") {
+            add("handoff-out_of_scope", `out_of_scope[${oIdx}] phải là object { topic_id, reason }`);
+            return;
+          }
+          if (!item.topic_id || typeof item.topic_id !== "string" || !item.topic_id.trim()) {
+            add("handoff-out_of_scope", `out_of_scope[${oIdx}] thiếu topic_id`);
+            return;
+          }
+          if (!item.reason || typeof item.reason !== "string" || !item.reason.trim()) {
+            add("handoff-out_of_scope", `out_of_scope[${oIdx}] (${item.topic_id}) thiếu reason`);
+          }
+          if (topicById.size > 0) {
+            const matchedTopic = topicById.get(item.topic_id.trim());
+            if (!matchedTopic) {
+              add("handoff-out_of_scope", `topic_id "${item.topic_id}" trong out_of_scope không tồn tại trong map`);
+            } else if (matchedTopic.mark === "essential") {
+              add("handoff-out_of_scope", `topic essential "${item.topic_id}" không được nằm trong out_of_scope`);
+            }
+          }
+        });
+      }
     }
   }
 
@@ -1066,36 +811,6 @@ export function lintEvaluationData(evData, { catalogData = null } = {}) {
   }
 
   return { ok: problems.length === 0, problems };
-}
-
-// AC-08 & AC-06: Cập nhật ô trong map khi đề xuất được sản xuất thành công
-export function updateMapNodeOnProduced({ repoRoot = ".", mapSlug, nodeId = null, nodeIds = null, courseSlug, coveredLessons = null }) {
-  const mapFile = path.join(path.resolve(repoRoot), ".course-plan", "paths", `${mapSlug}.json`);
-  if (!fs.existsSync(mapFile)) {
-    throw new Error(`Map "${mapSlug}" không tồn tại tại ${mapFile}`);
-  }
-  const data = JSON.parse(fs.readFileSync(mapFile, "utf8"));
-  const targetIds = Array.isArray(nodeIds) && nodeIds.length > 0 ? nodeIds : (nodeId ? [nodeId] : []);
-  if (targetIds.length === 0) {
-    throw new Error("Cần chỉ định nodeId hoặc nodeIds");
-  }
-
-  for (const id of targetIds) {
-    const node = (data.nodes || []).find((n) => n.id === id);
-    if (!node) {
-      throw new Error(`Ô "${id}" không tồn tại trong map "${mapSlug}"`);
-    }
-    node.course_slug = courseSlug;
-    node.coverage = "covered";
-    node.covered_lessons = Array.isArray(coveredLessons) && coveredLessons.length > 0
-      ? coveredLessons
-      : (Array.isArray(node.covered_lessons) && node.covered_lessons.length > 0
-          ? node.covered_lessons
-          : [{ title: courseSlug, teaches: node.mental_model || courseSlug }]);
-  }
-
-  fs.writeFileSync(mapFile, JSON.stringify(data, null, 2), "utf8");
-  return data;
 }
 
 export function lintPlans(repoRoot = ".") {
@@ -1227,7 +942,20 @@ if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToP
         result = lintMapData(data, { proposalDocContent, pathsDir: path.dirname(resolved) });
         label = "skill map";
       } else if (isEvaluation) {
-        result = lintEvaluationData(data, { catalogData });
+        const planRootDir = path.basename(path.dirname(resolved)) === "evaluations"
+          ? path.dirname(path.dirname(resolved))
+          : path.dirname(resolved);
+        const evalPathsDir = fs.existsSync(path.join(planRootDir, "paths"))
+          ? path.join(planRootDir, "paths")
+          : null;
+        let evalBacklogData = null;
+        const evalBacklogFile = path.join(planRootDir, "backlog.json");
+        if (fs.existsSync(evalBacklogFile)) {
+          try {
+            evalBacklogData = JSON.parse(fs.readFileSync(evalBacklogFile, "utf8"));
+          } catch {}
+        }
+        result = lintEvaluationData(data, { catalogData, pathsDir: evalPathsDir, backlogData: evalBacklogData });
         label = "evaluation";
       } else {
         console.error(`[plan-lint] LỖI: không nhận dạng được loại file ${path.basename(resolved)} (backlog, map hoặc evaluation).`);

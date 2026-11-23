@@ -339,7 +339,7 @@ test("run-report: AC7 - mẫu run-report.md có đủ mục A6 và không chứa
         {
           slug: "c-report-test",
           title: "Khóa Báo Cáo",
-          path: "path-report-test",
+          map: "path-report-test",
           level: "beginner",
         },
         null,

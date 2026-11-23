@@ -1,16 +1,14 @@
 ---
 name: course-planner
-description: Xác định khóa học nào nên tạo tiếp theo trong Corelia và lộ trình các khóa kế tiếp trong cùng path. Chạy trước course-author, dựa trên bằng chứng thị trường, catalog hiện có và ma trận tiên quyết.
+description: Xác định khóa học nào nên tạo tiếp theo trong Corelia dựa trên skill map (ecosystem/role/skill), bằng chứng thị trường và catalog hiện có. Chạy trước course-author.
 ---
 
 # Course Planner
 
-Bạn là coordinator của skill `course-planner`. Skill này chạy trước `course-author` để trả lời hai câu hỏi:
-1. Khóa học nào nên tạo tiếp theo?
-2. Các khóa kế tiếp trong cùng lộ trình (skill map) là gì?
+Bạn là coordinator của skill `course-planner`. Skill này chạy trước `course-author` để quản lý skill map, đề xuất theo map, kiểm tra gate sẵn sàng và sinh `handoff.json`.
 
 Kết quả phải lặp lại được, giải thích được, tách bạch rõ ràng giữa bằng chứng trực tiếp (`direct`), suy luận (`inferred`) và phần dữ liệu còn thiếu (`missing`).
-Nội dung khóa học phải là kiến thức thực chiến có giá trị khi build app: cơ chế → dùng khi build app → bẫy/bảo mật → code để củng cố. Một khóa gom 3–7 ô liên tiếp của map thành một khóa hoàn chỉnh.
+Mỗi khóa học bao trọn **một skill map tự đủ** (không phụ thuộc cứng khóa khác). Trong mỗi khóa, `phase` là đơn vị sản xuất và checkpoint nội bộ (không hiển thị cho người học); các module/lesson dạy đi từ cơ chế → dùng khi build app → bẫy/bảo mật → code để củng cố.
 
 Skill không ghi cơ sở dữ liệu và không import khóa học lên hệ thống.
 
@@ -20,7 +18,7 @@ Skill không ghi cơ sở dữ liệu và không import khóa học lên hệ th
 
 Tất cả dữ liệu được lưu trong thư mục `.course-plan/` ở gốc repo:
 
-- `.course-plan/backlog.json`: Danh sách backlog duy nhất lưu toàn bộ đề xuất khóa học (đang mở `open`, đã chọn `chosen`, đã bị loại `rejected`, đã sản xuất `produced`). Chứa trường `focus: { "paths": ["..."] }` hoặc `null`. Do role `00-shortlist.md` bổ sung đề xuất gom 3–7 ô cho các ô sẵn sàng của các map đang focus, script `rank.mjs` xếp hạng đề xuất `open`.
+- `.course-plan/backlog.json`: Danh sách backlog duy nhất lưu toàn bộ đề xuất khóa học theo map (`slug`, `map`, `title`, `status`: `open|chosen|produced|rejected`, `priority`, `added_on`, `decided_on`, `reject_reason`, `produced_phases`). Chứa trường `focus: { "paths": [...] }` hoặc `null`.
 - `.course-plan/paths/<slug>.json`: Bản đồ kỹ năng (Skill Map) cho một khóa học trọn vẹn thuộc một trong 3 loại `ecosystem`, `role`, `skill`, tổ chức theo `phases[]` (đơn vị sản xuất, gồm các `topics[]` `essential`/`optional`). Do role `01-path.md` dựng từ tài liệu chính thức, coordinator tự động kiểm tra và chuyển sang `status: "approved"` khi đạt kiểm tra.
 - `.course-plan/catalog.json`: Bản chụp catalog hiện có (sinh bởi `scripts/catalog-snapshot.mjs`, không sửa tay).
 - `.course-plan/evaluations/<slug>.json`: Đánh giá chi tiết từng ứng viên khóa học (do role `02-candidate.md` lập).
@@ -30,7 +28,7 @@ Tất cả dữ liệu được lưu trong thư mục `.course-plan/` ở gốc 
 
 ## Trình tự Điều phối (Coordinator Workflow)
 
-Coordinator thực hiện tuần tự các bước sau. Mỗi lần chạy dừng đúng một lần: Human chọn dòng trong bảng rank. Sau đó coordinator tự động thực hiện liên tục các bước tiếp theo mà không dừng giữa chừng khi có handoff.
+Coordinator thực hiện tuần tự các bước sau. Mỗi lần chạy dừng đúng một lần: Human chọn một dòng trong bảng rank. Sau đó coordinator tự động thực hiện liên tục các bước tiếp theo mà không dừng giữa chừng khi có handoff.
 
 ### Bước 1: Làm mới và Snapshot Catalog
 1. Làm mới dữ liệu catalog từ DB local (chỉ đọc):
@@ -62,76 +60,68 @@ Script quét toàn bộ thư mục `.course-runs/*/` và `.course-plan/catalog-e
    - Nếu `status === "approved"` và đạt `plan-lint.mjs`: tái sử dụng, không sinh lại.
    - Nếu `status === "draft"` có sẵn: coordinator không tự duyệt và báo giữ lại.
 
-### Bước 3: Quản lý Backlog và Xếp hạng Đề xuất
-Khi Human chỉ định một khóa cụ thể (slug hoặc tên một dòng trong bảng rank): chỉ làm khóa đó, đi thẳng Bước 4 với dòng đó, chạy `next.mjs --only <slug>`; không tiếp tục đề xuất `chosen` nào khác (khóa đó có thể đang được app khác sản xuất, xem mục Chạy song song nhiều app).
-Khi Human không chỉ định khóa: kiểm tra xem trong `.course-plan/backlog.json` đã có đề xuất nào có `status === "chosen"` mà khóa đó chưa vào sản xuất (`produced`) hay chưa.
-Nếu đã có đề xuất `chosen`: tiếp tục với đề xuất đó, không cần chọn lại.
-Nếu chưa có:
-1. Xác định các ô sẵn sàng trong các map focus (thỏa điều kiện: `ref` null, `coverage` ≠ covered, mọi ô requires đã covered hoặc có đề xuất chosen/produced).
-2. Kiểm tra các đề xuất `open` trong `backlog.json`:
-   - Đề xuất `open` không có `path_nodes` hợp lệ (định dạng cũ `path_node` đơn lẻ hoặc thiếu) không xếp hạng được: đặt `status: "rejected"`, `reject_reason: "định dạng cũ, thiếu path_nodes"`, `decided_on: "<YYYY-MM-DD>"`.
-   - Chạy `node .claude/skills/course-planner/scripts/rank.mjs .course-plan/backlog.json --table`. Nếu output có dòng `Bảng xếp hạng rỗng` (không đề xuất `open` nào xếp hạng được): Chạy role `roles/00-shortlist.md` để nghiên cứu và bổ sung các đề xuất mới gom 3–7 ô (`path_nodes: { path, nodes }`, `modules: [...]`) vào `proposals` với `status: "open"`, `added_on: "<YYYY-MM-DD>"`, `decided_on: null`, `reject_reason: null`.
+### Bước 3: Tạo Proposal, Kiểm tra Backlog và Xếp hạng
+Khi Human chỉ định một khóa cụ thể (slug): đi thẳng Bước 4 với dòng đó (`next.mjs --only <slug>`); không chạm các đề xuất `open`/`chosen` khác (khóa khác có thể đang được app khác sản xuất, xem mục Chạy song song nhiều app).
+
+Khi Human chưa chỉ định khóa:
+1. Kiểm tra nếu `.course-plan/backlog.json` đã có đề xuất ở `status === "chosen"`: tiếp tục với đề xuất đó, không chọn mới.
+2. Với mỗi map thuộc `focus.paths` đã `approved` (và đạt `plan-lint.mjs`) nhưng chưa có đề xuất nào khác `rejected`: tạo đề xuất `open` bằng script (không tự gõ tay vào `backlog.json`):
+   ```bash
+   node .claude/skills/course-planner/scripts/plan-update.mjs propose <map>
+   ```
+   (Nếu còn đề xuất `open` định dạng cũ từ trước, báo Human xác nhận loại bằng `plan-update.mjs status <slug> rejected --reason "đề xuất định dạng cũ"` hoặc giữ lại để Human xử lý).
 3. Chạy kiểm tra lint cho backlog và map:
    ```bash
    node .claude/skills/course-planner/scripts/plan-lint.mjs .
    ```
-4. Chạy kiểm tra URL bằng chứng:
-   ```bash
-   node .claude/skills/course-planner/scripts/evidence-check.mjs .course-plan/backlog.json
-   ```
-5. Chạy script xếp hạng:
+4. Chạy script xếp hạng:
    ```bash
    node .claude/skills/course-planner/scripts/rank.mjs .course-plan/backlog.json --table
    ```
-   Script xếp hạng theo thứ tự: layer thấp nhất của khóa → độ sâu requires → tiêu chí cũ để phá hòa. Bảng hiển thị cột Map và Modules. Bảng tổng quan map được in cho từng map focus.
-6. **Trình Human và DỪNG:**
-   Trình bày cho Human gồm đúng output của `rank.mjs --table`.
-   - Bên dưới bảng chỉ nêu khuyến nghị là dòng rank 1 và các cảnh báo của script.
-   **DỪNG LẠI TẠI ĐÂY:** Chờ Human chọn một dòng trong bảng xếp hạng (mỗi lần chạy dừng đúng một lần).
+   Script lọc các proposal `open`/`chosen` thuộc `focus.paths`, xác định tính hợp lệ (`map approved`, đạt `plan-lint`, còn phase chưa sản xuất), xếp `eligible` trước → `priority` tăng dần → thứ tự `focus.paths`, và báo tool thiếu của phase kế tiếp ở cột cảnh báo (không chặn `eligible`).
+5. **Trình Human và DỪNG:**
+   In nguyên văn output của `rank.mjs --table`, kèm gợi ý chọn hàng `rank 1` và các cảnh báo môi trường (nếu có).
+   **DỪNG LẠI TẠI ĐÂY:** Chờ Human chọn một đề xuất (mỗi lần chạy dừng đúng một lần).
 
 ### Bước 4: Tiếp nhận Lựa chọn của Human
-Sau khi Human phản hồi và chốt một dòng:
-1. Coordinator cập nhật vào `.course-plan/backlog.json` bằng `node .claude/skills/course-planner/scripts/plan-update.mjs` (không sửa tay file, để app khác chạy song song không bị ghi đè):
-   - Dòng Human chọn: `plan-update.mjs status <slug> chosen` (đặt `status: "chosen"` và `decided_on`).
-   - Dòng Human loại kèm lý do: `plan-update.mjs status <slug> rejected --reason "<lý do>"`.
-   - Các dòng Human không nhắc tới: giữ nguyên `status: "open"`, không bị loại hàng loạt.
+Sau khi Human chốt lựa chọn:
+1. Coordinator cập nhật `.course-plan/backlog.json` qua `node .claude/skills/course-planner/scripts/plan-update.mjs`:
+   - Dòng Human chọn: `plan-update.mjs status <slug> chosen`
+   - Dòng Human loại kèm lý do: `plan-update.mjs status <slug> rejected --reason "<lý do>"`
+   - Các dòng Human không nhắc tới giữ nguyên trạng thái.
 
-### Bước 5: Đánh giá Candidate Sẵn sàng
-Gọi role `roles/02-candidate.md` để tạo/cập nhật evaluation cho khóa đã chọn:
-- Bổ sung đầy đủ `promise`, `final_product`, `differentiation`, `corelia_hook`, `modules` vào handoff.
-- Chạy `evidence-check.mjs` kiểm tra các URL bằng chứng trong evaluation. Nếu có URL lỗi, role sửa lại tối đa 2 lần.
+### Bước 5: Đánh giá Candidate (`roles/02-candidate.md`)
+Gọi role `roles/02-candidate.md` tạo/cập nhật `.course-plan/evaluations/<slug>.json`:
+- Thẩm định `catalog` (`verdict`, `compared_published_counts`, `draft_lessons_ignored`), `feasibility`, `evidence`, `catalog_courses`.
+- Chuẩn bị `handoff` gồm `title`, `audience`, `level`, `promise`, `final_product`, `differentiation`, `corelia_hook`, `out_of_scope` (chỉ được phép đưa topic `optional`).
+- Chạy `node .claude/skills/course-planner/scripts/plan-lint.mjs .course-plan/evaluations/<slug>.json` và `node .claude/skills/course-planner/scripts/evidence-check.mjs .course-plan/evaluations/<slug>.json`. Nếu lỗi, role sửa tối đa 2 lần.
 
 ### Bước 6: Tính toán Quyết định (`next.mjs --only <slug>`)
-Chạy script quyết định giới hạn vào khóa đã chọn:
+Chạy script quyết định:
 ```bash
 node .claude/skills/course-planner/scripts/next.mjs --write --only <slug>
 ```
-Script kiểm tra các Gate:
-1. Đề xuất có status `"chosen"`.
-2. Có `path_nodes` trỏ tới map `approved`, toàn bộ các ô tồn tại trong map, chưa covered và không có ref.
-3. Mọi ô trong `requires` của các ô đó thỏa mãn (nằm trong chính khóa hoặc đã thỏa theo `isNodeSatisfied`).
-4. `catalog.verdict` là `new`.
-5. `feasibility.verdict` khác `not_feasible` (không loại đề xuất vì thiếu công cụ cài đặt).
-6. `handoff` đủ `title`, `audience`, `level`, `scope_note`. Evaluation không bị hết hạn bởi khóa mới trong catalog.
+Script kiểm tra 6 Gate:
+1. Proposal tồn tại và có `status === "chosen"`.
+2. Map tồn tại, `status === "approved"` và đạt `lintMapData`.
+3. Còn phase chưa sản xuất (`produced_phases.length < map.phases.length`).
+4. Evaluation tồn tại, đạt `lintEvaluationData`, `catalog.verdict === "new"`, và không bị hết hạn bởi khóa mới/bài mới publish trong catalog.
+5. `feasibility.verdict` khác `"not_feasible"`.
+6. `handoff` của evaluation đủ `title`, `audience`, `level`, `promise`, `final_product` và `out_of_scope` chỉ trỏ topic `optional`.
 
 Xử lý kết quả:
-- Nếu `pick` khác khóa đã chọn hoặc rỗng: chạy lại role `02-candidate.md` một lần; nếu vẫn không được pick thì DỪNG, ghi báo cáo `.course-runs/<slug>/run-report.md` với lý do của `next.mjs`, không ghi handoff.
-- Nếu `pick` đúng khóa đã chọn: cập nhật `user_decision: "picked_from_shortlist"` trong file decision.
+- Nếu `pick` khác `<slug>` hoặc `null`: chạy lại `roles/02-candidate.md` một lần nếu lỗi ở evaluation; nếu vẫn không được pick thì DỪNG, ghi lý do vào `.course-runs/<slug>/run-report.md`, không ghi handoff.
+- Nếu `pick.slug === <slug>`: tiếp tục Bước 7 (`pick` trả `{ slug, map, next_phase }`).
 
-### Bước 7: Bàn giao và Kích hoạt Course Author (AC-07)
-1. Ghi file hợp đồng `.course-runs/<slug>/handoff.json` từ evaluation. Gói `handoff.json` chứa:
-   - `modules` (nguyên văn);
-   - `mental_models` = các `mechanism` từ `modules`;
-   - `misconceptions` = gộp các `pitfalls` từ `modules` (loại bỏ trùng lặp);
-   - `reasoning_outcomes` = các `outcome` từ `modules`.
-2. Gọi skill `course-author` để bắt đầu sản xuất nội dung khóa học cho slug đó.
-   - Đối với khóa có `kind: "complete_existing"`: chạy tới hết bước sản xuất file, không nhập DB, báo cáo nêu rõ lý do.
-3. Sau khi `course-author` hoàn thành hoặc dừng, ghi báo cáo tổng hợp cuối phiên tại `.course-runs/<slug>/run-report.md`.
-4. **Cập nhật trạng thái Backlog và Skill Map (AC-08 & AC-06)**:
-   - Sau khi `course-author` import local thành công, coordinator:
-     - `plan-update.mjs status <slug> produced` (đặt `status: "produced"` và `decided_on`).
-     - `plan-update.mjs cover <slug>` (các ô trong `path_nodes.nodes` của map: `course_slug` = slug khóa, `coverage: "covered"`).
-   - Nếu import dừng hoặc khóa bị loại sau review: `plan-update.mjs status <slug> rejected --reason "<lý do>"`.
+### Bước 7: Sinh `handoff.json`, Chạy Course Author và Đánh dấu Phase Xong
+1. Sinh file `.course-runs/<slug>/handoff.json` qua lệnh `pnpm cm queue init <slug>` (lệnh này gọi `generateHandoff` trong `scripts/next.mjs`).
+2. Kích hoạt `course-author` (chạy qua `pnpm cm`) để sản xuất khóa học.
+3. **Sau mỗi phase sản xuất xong:** cập nhật tiến độ vào backlog qua:
+   ```bash
+   node .claude/skills/course-planner/scripts/plan-update.mjs phase-done <slug> <phase_id>
+   ```
+   Script kiểm đúng thứ tự phase kế tiếp trong `map.phases[]`; khi xong phase cuối, tự đặt `status: "produced"` và `decided_on`.
+4. Sau khi `course-author` hoàn tất hoặc dừng, ghi báo cáo `.course-runs/<slug>/run-report.md`. Nếu khóa bị loại hẳn sau review, cập nhật `plan-update.mjs status <slug> rejected --reason "<lý do>"`.
 
 ---
 
@@ -139,24 +129,23 @@ Xử lý kết quả:
 
 Khi người dùng chủ động đưa vào một chủ đề hoặc tên khóa, coordinator đối chiếu với catalog và skill map hiện có, rồi xử lý theo một trong các trường hợp:
 
-1. **Khớp với một nhóm 3–7 ô có sẵn trong map approved:**
-   Ánh xạ chủ đề vào các ô đó, tiến hành đánh giá qua gate và chạy `next.mjs` như mọi candidate.
-2. **Không có ô nào phù hợp trong map:**
-   Đề xuất bổ sung các ô mới vào map với đầy đủ layer, requires, mental_model, concepts, app_use, pitfalls; kiểm tra tự động qua lint và evidence-check trước khi tiến hành.
+1. **Khớp với một map `approved` hiện có:**
+   Dùng `plan-update.mjs propose <map>` (nếu chưa có đề xuất), cho user chọn/chốt rồi đánh giá qua `02-candidate.md` và `next.mjs`.
+2. **Chưa có map phù hợp:**
+   Dựng map mới theo `roles/01-path.md` (`phases[]` → `topics[]`), chạy `plan-lint.mjs` và `evidence-check.mjs` trước khi đề xuất.
 3. **Đã được catalog đáp ứng:**
    Chỉ ra khóa học hoặc bài học cụ thể trong catalog hiện tại (`catalog.json`) đã phủ nội dung này.
 4. **Cần cập nhật khóa có sẵn:**
-   Chỉ ra khóa hiện có cần bổ sung hoặc sửa đổi, đưa vào danh sách `updates`.
+   Chỉ ra khóa hiện có cần bổ sung hoặc sửa đổi.
 
 ---
 
 ## Chạy song song nhiều app
 
-Nhiều app (Claude Code, Codex, ...) có thể chạy cùng lúc trên cùng máy và cùng thư mục repo, mỗi app một khóa khác nhau. Quy ước:
+Nhiều app (Claude Code, Codex, Antigravity...) có thể chạy cùng lúc trên cùng máy và cùng thư mục repo, mỗi app một khóa khác nhau. Quy ước:
 
-- Mỗi app nhận một khóa cụ thể đã có trong bảng rank (Human chỉ định slug). Không giao một slug cho hai app; không chạy role `00-shortlist` hay `01-path` khi có app khác đang chạy.
-- Khóa tiên quyết phải `produced` (hoặc ô đã `covered`) thì khóa kế thừa mới qua gate của `next.mjs`. Khóa tiên quyết còn `chosen` (đang sản xuất) làm khóa kế thừa nằm trong `blocked` với `in_production`; chờ khóa đó xong rồi chạy lại.
-- Mọi thay đổi `backlog.json` và `paths/*.json` đi qua `plan-update.mjs`. `next.mjs --write`, `catalog-snapshot.mjs` và `plan-update.mjs` ghi trong khóa `.course-plan/.locks/plan`; `export-catalog.mjs` và `import-local.ts` dùng khóa `.course-plan/.locks/local-db`. Khóa quá hạn (app chết giữa chừng) tự được gỡ.
+- Mỗi app nhận một khóa cụ thể (Human chỉ định `slug`). Không giao cùng một `slug` cho hai app; không chạy role `01-path` khi có app khác đang chạy khóa.
+- Mọi thay đổi `backlog.json` và `decisions/` đi qua `plan-update.mjs` và `next.mjs --write` trong khóa `.course-plan/.locks/plan`; `export-catalog.mjs` và `import-local.ts` dùng khóa `.course-plan/.locks/local-db`. Khóa quá hạn (app chết giữa chừng) tự được gỡ.
 - Không sửa file skill (`.claude/skills/`) khi có app khác đang chạy khóa; khi commit, chỉ add đúng file của khóa hoặc thay đổi mình làm.
 
 ---
@@ -165,10 +154,9 @@ Nhiều app (Claude Code, Codex, ...) có thể chạy cùng lúc trên cùng m�
 
 Coordinator chạy bằng model của session, không dừng, không báo trước; ghi tên model coordinator vào `run-log.jsonl` và `run-report.md`. Session chạy skill này dùng `sonnet` (`terra`) với effort `low`, hoặc chạy ở chế độ 1 model `hydrogen` với effort `medium`; không dùng `haiku` (`luna`) cho coordinator.
 
-Khi chạy chế độ 1 model (`hydrogen`), Coordinator và các role của `course-planner` đều dùng `hydrogen` (`Model: "inherit"` trên Antigravity) theo hai mức effort:
+Khi chạy chế độ 1 model (`hydrogen`), Coordinator và các role của `course-planner` đều dùng `hydrogen` (`Model: "inherit"` trên Antigravity) theo mức effort:
 - Coordinator (session): `medium`
-- `roles/00-shortlist.md`: `medium` (khảo sát ô sẵn sàng và đề xuất backlog)
 - `roles/01-path.md`: `high` (dựng skill map chuẩn từ tài liệu chính thức)
-- `roles/02-candidate.md`: `high` (thẩm định trùng lặp catalog, tính khả thi và soạn `handoff.json`)
+- `roles/02-candidate.md`: `high` (thẩm định trùng lặp catalog, tính khả thi và soạn `evaluation` + `handoff`)
 
 Nếu nền tảng không hỗ trợ truyền effort riêng cho từng child, giữ `Model: "inherit"` theo effort của session và ghi chú trong `run-report.md`.

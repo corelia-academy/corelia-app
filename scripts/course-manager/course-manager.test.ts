@@ -19,7 +19,7 @@ import {
   runLesson,
   writeReviewWithHistory,
 } from "./orchestrator.ts";
-import { extractQueueSlugs, proposalToHandoff } from "./planner.ts";
+import { extractQueueSlugs, initCourseRunFromBacklog, loadPlanReport } from "./planner.ts";
 import {
   defaultAgentProfile,
   loadProfile,
@@ -561,22 +561,127 @@ test("context: injects writing.md in write and review bundles, not course steps"
   }
 });
 
-test("planner: maps backlog proposal to handoff and extracts queue slugs", () => {
-  const handoff = proposalToHandoff({
-    slug: "devops-core",
-    title: "DevOps",
-    level: "intermediate",
-    promise: "CI/CD",
-    final_product: "Repo",
-    corelia_hook: "Cert",
-    path_nodes: { path: "devops" },
-    starting_point: { knowledge: "Git", requires: [] },
-    modules: [{ node: "ci", mechanism: "Auto", pitfalls: ["Slow"], outcome: "Fix" }],
-  });
-  assert.equal(handoff.slug, "devops-core");
-  assert.equal(handoff.path, "devops");
-  assert.equal(handoff.is_foundation, true);
-  assert.deepEqual(extractQueueSlugs({ queue: ["a", { slug: "b" }] }), ["a", "b"]);
+test("planner: T5b - initCourseRunFromBacklog đòi evaluation và map hợp lệ, dùng generateHandoff, và loadPlanReport đọc rank mới", () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "cm-planner-t5b-"));
+  try {
+    const planDir = path.join(tmp, ".course-plan");
+    const pathsDir = path.join(planDir, "paths");
+    const evalsDir = path.join(planDir, "evaluations");
+    fs.mkdirSync(pathsDir, { recursive: true });
+    fs.mkdirSync(evalsDir, { recursive: true });
+    const realScriptsDir = path.join(REPO_ROOT, ".claude", "skills", "course-planner", "scripts");
+    const tmpScriptsDir = path.join(tmp, ".claude", "skills", "course-planner", "scripts");
+    fs.mkdirSync(tmpScriptsDir, { recursive: true });
+    for (const f of ["constants.mjs", "lock.mjs", "plan-lint.mjs", "rank.mjs", "next.mjs"]) {
+      fs.copyFileSync(path.join(realScriptsDir, f), path.join(tmpScriptsDir, f));
+    }
+
+    fs.writeFileSync(path.join(planDir, "catalog.json"), JSON.stringify({ courses: [] }));
+    fs.writeFileSync(
+      path.join(pathsDir, "devops.json"),
+      JSON.stringify({
+        slug: "devops",
+        kind: "role",
+        entry: "DevOps",
+        title: "Lộ trình DevOps",
+        goal: "Tự động hóa CI/CD và vận hành hệ thống tin cậy",
+        status: "approved",
+        sources: [{ url: "https://roadmap.sh/devops", quote: "Valid roadmap source quote", observed_on: "2026-11-23" }],
+        phases: [
+          {
+            id: "ci-cd",
+            title: "Pipeline CI/CD",
+            goal: "Thiết kế được pipeline kiểm thử và đóng gói tự động",
+            topics: [
+              {
+                id: "ci-basics",
+                title: "CI Pipeline",
+                mark: "essential",
+                mental_model: "Mỗi commit chạy qua các cổng build và test tự động.",
+                app_use: ["Chặn code hỏng trước khi merge"],
+                pitfalls: ["Bỏ qua test chậm làm lọt lỗi"],
+                sources: ["https://roadmap.sh/devops"],
+              },
+              {
+                id: "k8s-extra",
+                title: "Multi-cluster nâng cao",
+                mark: "optional",
+                mental_model: "Điều phối nhiều cụm phục vụ vùng địa lý.",
+                app_use: ["HA đa vùng"],
+                pitfalls: ["Chi phí điều phối cao"],
+                sources: ["https://kubernetes.io/docs/"],
+              },
+            ],
+          },
+        ],
+      }),
+    );
+
+    fs.writeFileSync(
+      path.join(planDir, "backlog.json"),
+      JSON.stringify({
+        focus: { paths: ["devops"] },
+        proposals: [
+          {
+            slug: "devops-core",
+            map: "devops",
+            title: "DevOps Thực chiến",
+            status: "chosen",
+            added_on: "2026-11-23",
+            decided_on: "2026-11-23",
+            reject_reason: null,
+            produced_phases: [],
+          },
+        ],
+      }),
+    );
+
+    // 1. Thiếu evaluation -> lỗi rõ ràng, KHÔNG tạo handoff.json
+    assert.throws(() => initCourseRunFromBacklog(tmp, "devops-core"), /Thiếu file evaluation/);
+    assert.equal(fs.existsSync(path.join(tmp, ".course-runs", "devops-core", "handoff.json")), false);
+
+    // 2. Có evaluation chuẩn -> sinh handoff.json từ generateHandoff
+    fs.writeFileSync(
+      path.join(evalsDir, "devops-core.json"),
+      JSON.stringify({
+        slug: "devops-core",
+        catalog: { verdict: "new", basis: "Chưa có trong catalog", refs: [] },
+        feasibility: { verdict: "feasible", basis: "Khả thi" },
+        handoff: {
+          title: "DevOps Thực chiến",
+          audience: "Lập trình viên biết Git",
+          level: "intermediate",
+          promise: "Thiết kế và vận hành được pipeline CI/CD an toàn cho service container",
+          final_product: "Repo GitHub có workflow CI/CD và tài liệu vận hành kèm notes",
+          differentiation: "Gắn thực hành lỗi thực tế",
+          corelia_hook: "Dự án tốt nghiệp DevOps",
+          out_of_scope: [{ topic_id: "k8s-extra", reason: "Ngoài phạm vi khóa nền tảng" }],
+        },
+      }),
+    );
+
+    const handoffPath = initCourseRunFromBacklog(tmp, "devops-core");
+    const handoff = JSON.parse(fs.readFileSync(handoffPath, "utf8")) as Record<string, unknown>;
+    assert.equal(handoff.slug, "devops-core");
+    assert.equal(handoff.map, "devops");
+    assert.equal(handoff.map_kind, "role");
+    assert.equal("path" in handoff, false);
+    assert.equal("is_foundation" in handoff, false);
+    assert.equal("scope_note" in handoff, false);
+    assert.equal("prerequisite_courses" in handoff, false);
+    assert.deepEqual(handoff.mental_models, ["Mỗi commit chạy qua các cổng build và test tự động."]);
+    assert.deepEqual(handoff.reasoning_outcomes, ["Thiết kế được pipeline kiểm thử và đóng gói tự động"]);
+
+    // 3. loadPlanReport đọc đúng map_slug và next_phase từ rank.mjs mới
+    const report = loadPlanReport(tmp);
+    assert.equal(report.total, 1);
+    assert.equal(report.eligible_count, 1);
+    assert.equal(report.rows[0]?.map_slug, "devops");
+    assert.deepEqual(report.rows[0]?.next_phase, { id: "ci-cd", title: "Pipeline CI/CD" });
+    assert.deepEqual(extractQueueSlugs({ queue: ["a", { slug: "b" }] }), ["a", "b"]);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
 });
 
 function createMinimalSkillRepo(tmp: string): string {

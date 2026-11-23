@@ -1,19 +1,11 @@
 // .claude/skills/course-planner/scripts/rank.mjs
-// Xếp hạng các đề xuất khóa học từ shortlist/backlog theo tiêu chí khách quan và in bảng Markdown.
+// Xếp hạng đề xuất khóa học trong backlog theo map + phase và in bảng Markdown.
 import fs from "node:fs";
 import path from "node:path";
 import { execSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import {
-  SHORTLIST_CRITERIA_KEYS,
-  MAP_LAYERS,
-  getFocusPaths,
-} from "./constants.mjs";
-import { isNodeSatisfied } from "./plan-lint.mjs";
-
-export {
-  SHORTLIST_CRITERIA_KEYS,
-};
+import { getFocusPaths, isLegacyProposal, isOccupyingMapProposal } from "./constants.mjs";
+import { lintMapData } from "./plan-lint.mjs";
 
 export function escapeTableCell(text) {
   if (text == null) return "";
@@ -41,574 +33,293 @@ export function defaultToolChecker(tool) {
   }
 }
 
-export function rankShortlist(shortlistData, catalogData, { toolChecker = defaultToolChecker, repoRoot = ".", pathsDir = null } = {}) {
-  const catalogCourses = Array.isArray(catalogData)
-    ? catalogData
-    : (catalogData?.courses ?? []);
-  const catalogBySlug = new Map(catalogCourses.map((c) => [c.slug, c]));
+function readOptionalProposalDoc(repoRoot) {
+  const p = path.join(path.resolve(repoRoot), "docs", "learn", "learn-proposal.md");
+  if (!fs.existsSync(p)) return null;
+  try {
+    return fs.readFileSync(p, "utf8");
+  } catch {
+    return null;
+  }
+}
 
-  const allProposals = Array.isArray(shortlistData?.proposals)
-    ? shortlistData.proposals
-    : (Array.isArray(shortlistData?.shortlist) ? shortlistData.shortlist : []);
+function loadAndLintMap(mapSlug, pDir, proposalDocContent) {
+  const mapFile = path.join(pDir, `${mapSlug}.json`);
+  if (!fs.existsSync(mapFile)) {
+    return {
+      missing: true,
+      slug: mapSlug,
+      mapData: null,
+      lintOk: false,
+      lintProblems: [`Chưa có skill map "${mapSlug}"`],
+    };
+  }
+  try {
+    const mapData = JSON.parse(fs.readFileSync(mapFile, "utf8"));
+    const lintRes = lintMapData(mapData, { proposalDocContent, pathsDir: pDir });
+    return {
+      missing: false,
+      slug: mapSlug,
+      mapData,
+      lintOk: lintRes.ok,
+      lintProblems: lintRes.problems,
+    };
+  } catch (err) {
+    return {
+      missing: false,
+      error: err.message,
+      slug: mapSlug,
+      mapData: null,
+      lintOk: false,
+      lintProblems: [`File map "${mapSlug}" bị lỗi JSON: ${err.message}`],
+    };
+  }
+}
+
+export function rankShortlist(
+  backlogData,
+  catalogData = null,
+  { toolChecker = defaultToolChecker, repoRoot = ".", pathsDir = null } = {},
+) {
+  const allProposals = Array.isArray(backlogData?.proposals)
+    ? backlogData.proposals
+    : (Array.isArray(backlogData?.shortlist) ? backlogData.shortlist : []);
 
   const envWarnings = [];
-
-  // AC-05: Hỗ trợ focus dạng { paths: string[] } hoặc { path: string }
-  const focusPaths = getFocusPaths(shortlistData?.focus);
-
+  const focusPaths = getFocusPaths(backlogData?.focus) ?? [];
   const pDir = pathsDir || path.join(path.resolve(repoRoot), ".course-plan", "paths");
+  const proposalDocContent = readOptionalProposalDoc(repoRoot);
+
   const loadedMaps = new Map();
-  const allMapOverviews = [];
-
-  if (focusPaths && focusPaths.length > 0) {
-    for (const fMapSlug of focusPaths) {
-      const mapFile = path.join(pDir, `${fMapSlug}.json`);
-      if (!fs.existsSync(mapFile)) {
-        loadedMaps.set(fMapSlug, {
-          missing: true,
-          slug: fMapSlug,
-          message: `Chưa có skill map "${fMapSlug}". Cần dựng map trước.`,
-        });
-        continue;
-      }
-
-      try {
-        const mData = JSON.parse(fs.readFileSync(mapFile, "utf8"));
-        const mNodes = new Map((mData.nodes || []).map((n) => [n.id, n]));
-        const dMemo = new Map();
-
-        function getDepth(id) {
-          if (dMemo.has(id)) return dMemo.get(id);
-          const node = mNodes.get(id);
-          if (!node || !Array.isArray(node.requires) || node.requires.length === 0) {
-            dMemo.set(id, 0);
-            return 0;
-          }
-          let maxReq = 0;
-          for (const reqId of node.requires) {
-            maxReq = Math.max(maxReq, getDepth(reqId) + 1);
-          }
-          dMemo.set(id, maxReq);
-          return maxReq;
-        }
-
-        const layers = mData.kind && MAP_LAYERS[mData.kind] ? MAP_LAYERS[mData.kind] : [];
-        const overview = (mData.nodes || []).map((n, idx) => {
-          const layer = n?.layer || "—";
-          const branch = n?.branch || null;
-          const layerBranch = branch ? `${layer} (${branch})` : layer;
-          let layerOrder = layers.indexOf(layer);
-          if (layerOrder < 0) layerOrder = 999;
-          const depth = getDepth(n.id);
-          const coverage = n?.coverage || "empty";
-          const course_slug = n?.course_slug || null;
-          const currentCourse = course_slug || "—";
-          const nodeRequires = Array.isArray(n?.requires) ? n.requires : [];
-
-          let status = "sẵn sàng";
-          const unmetRequires = [];
-
-          if (n?.ref != null) {
-            status = "ref";
-          } else if (coverage === "covered") {
-            status = "đã phủ";
-          } else {
-            for (const reqId of nodeRequires) {
-              const reqNode = mNodes.get(reqId);
-              if (!isNodeSatisfied(reqNode, allProposals, fMapSlug)) {
-                unmetRequires.push(reqId);
-              }
-            }
-            if (unmetRequires.length > 0) {
-              status = `chờ ${unmetRequires.join(", ")}`;
-            } else {
-              status = "sẵn sàng";
-            }
-          }
-
-          return {
-            id: n.id,
-            title: n.title || n.id,
-            layer,
-            branch,
-            layerBranch,
-            layerOrder,
-            depth,
-            idx,
-            coverage,
-            course_slug,
-            currentCourse,
-            requires: nodeRequires,
-            unmetRequires,
-            status,
-          };
-        });
-
-        overview.sort((a, b) => {
-          if (a.layerOrder !== b.layerOrder) return a.layerOrder - b.layerOrder;
-          if (a.depth !== b.depth) return a.depth - b.depth;
-          return a.idx - b.idx;
-        });
-
-        const mapEntry = {
-          missing: false,
-          slug: fMapSlug,
-          mapData: mData,
-          mapNodes: mNodes,
-          getNodeDepth: getDepth,
-          mapOverview: overview,
-        };
-        loadedMaps.set(fMapSlug, mapEntry);
-        allMapOverviews.push(mapEntry);
-      } catch (err) {
-        loadedMaps.set(fMapSlug, {
-          missing: false,
-          error: err.message,
-          slug: fMapSlug,
-          message: `File map "${fMapSlug}" bị lỗi: ${err.message}`,
-        });
-      }
+  const ensureMapEntry = (mapSlug) => {
+    if (!mapSlug) return null;
+    if (!loadedMaps.has(mapSlug)) {
+      loadedMaps.set(mapSlug, loadAndLintMap(mapSlug, pDir, proposalDocContent));
     }
+    return loadedMaps.get(mapSlug);
+  };
 
-    // Nếu chỉ có đúng 1 map trong focus mà map đó thiếu -> needs_map: true (để tương thích ngược)
-    if (focusPaths.length === 1) {
-      const singleMap = loadedMaps.get(focusPaths[0]);
-      if (singleMap?.missing) {
-        return {
-          needs_map: true,
-          focus_map: focusPaths[0],
-          focus_maps: focusPaths,
-          message: singleMap.message,
-          total: 0,
-          eligible_count: 0,
-          envWarnings: [`Chưa có skill map "${focusPaths[0]}". Cần chạy role 01-path.md để dựng map trước.`],
-          rows: [],
-        };
-      }
-      if (singleMap?.error) {
-        return {
-          needs_map: true,
-          focus_map: focusPaths[0],
-          focus_maps: focusPaths,
-          message: singleMap.message,
-          total: 0,
-          eligible_count: 0,
-          envWarnings: [singleMap.message],
-          rows: [],
-        };
-      }
-    }
+  for (const fMapSlug of focusPaths) {
+    ensureMapEntry(fMapSlug);
   }
 
-  // Lọc đề xuất open của mọi map trong focus.paths
-  const rawProposals = allProposals.filter((prop) => {
-    if (prop?.status && prop.status !== "open") {
+  // Hàng = proposal open hoặc chosen có map thuộc focus.paths (hoặc mọi open/chosen nếu không có focus)
+  const targetProposals = allProposals.filter((prop) => {
+    if (prop?.status !== "open" && prop?.status !== "chosen") {
       return false;
     }
-    if (focusPaths && focusPaths.length > 0) {
-      const propMap = prop?.path_nodes?.path || prop?.path_node?.path;
-      return propMap && focusPaths.includes(propMap);
+    const propMap = prop?.map || prop?.path_nodes?.path || prop?.path_node?.path;
+    if (focusPaths.length > 0) {
+      return Boolean(propMap && focusPaths.includes(propMap));
     }
     return true;
   });
 
-  const processed = rawProposals.map((prop) => {
-    const tools = Array.isArray(prop?.tools)
-      ? prop.tools.filter((t) => typeof t === "string" && t.trim())
-      : [];
-    const missingTools = [];
-    if (typeof toolChecker === "function" && tools.length > 0) {
-      for (const t of tools) {
-        if (!toolChecker(t.trim())) {
-          missingTools.push(t.trim());
-        }
-      }
-    }
+  const processed = targetProposals.map((prop) => {
+    const isLegacyProp = isLegacyProposal(prop);
+    const mapSlug = prop?.map || prop?.path_nodes?.path || prop?.path_node?.path || null;
+    const mapEntry = mapSlug ? ensureMapEntry(mapSlug) : null;
+    const mapData = mapEntry?.mapData ?? null;
+    const kind = mapData?.kind || null;
+    const phases = Array.isArray(mapData?.phases) ? mapData.phases : [];
+    const donePhases = Array.isArray(prop?.produced_phases) ? prop.produced_phases : [];
 
-    const requires = Array.isArray(prop?.starting_point?.requires)
-      ? prop.starting_point.requires
-      : [];
-
-    const unmetRequires = [];
+    const ineligibleReasons = [];
     const warnings = [];
 
-    for (const reqSlug of requires) {
-      const catCourse = catalogBySlug.get(reqSlug);
-      if (!catCourse) {
-        unmetRequires.push(`${reqSlug} (không có trong catalog)`);
-      } else if (catCourse.content_state === "empty") {
-        unmetRequires.push(`${reqSlug} (khóa rỗng, chưa có bài nào publish)`);
-      } else if (catCourse.content_state === "unknown" || !catCourse.content_state) {
-        warnings.push(`Khóa tiên quyết "${reqSlug}" có content_state unknown (cần export catalog mới)`);
-      }
+    if (isLegacyProp) {
+      ineligibleReasons.push("Đề xuất định dạng cũ (thiếu map), cần loại hoặc tạo lại theo map");
     }
-
-    const allRequiresMet = unmetRequires.length === 0;
-
-    // Tự động tính continues_catalog
-    const criteria = { ...(prop.criteria || {}) };
-    if (requires.length > 0 && allRequiresMet) {
-      criteria.continues_catalog = {
-        met: true,
-        basis: `Tiếp nối khóa học trong catalog: ${requires.join(", ")}`,
-        refs: [...requires],
-      };
+    if (!mapEntry || mapEntry.missing) {
+      ineligibleReasons.push(`Chưa có file map "${mapSlug || "?"}"`);
     } else {
-      criteria.continues_catalog = {
-        met: false,
-        basis: requires.length === 0
-          ? "Khóa dành cho người mới, không yêu cầu khóa tiên quyết"
-          : `Khóa tiên quyết chưa hoàn thành: ${unmetRequires.join("; ")}`,
-        refs: [],
-      };
-    }
-
-    const isFeasible = prop.feasibility !== "not_feasible";
-    // AC-05: eligible KHÔNG phụ thuộc hasAllTools!
-    const eligible = allRequiresMet && isFeasible;
-
-    // Đếm số tiêu chí met: true
-    let metCount = 0;
-    const metCriteriaList = [];
-    const unmetCriteriaList = [];
-
-    for (const cKey of SHORTLIST_CRITERIA_KEYS) {
-      const cObj = criteria[cKey];
-      if (cObj && cObj.met === true) {
-        metCount++;
-        metCriteriaList.push({ key: cKey, ...cObj });
-      } else {
-        unmetCriteriaList.push({ key: cKey, ...(cObj || {}) });
+      if (!mapEntry.lintOk) {
+        ineligibleReasons.push(...mapEntry.lintProblems);
+      }
+      if (mapData?.status && mapData.status !== "approved") {
+        ineligibleReasons.push(`Map "${mapSlug}" đang ở trạng thái "${mapData.status}" (yêu cầu approved)`);
       }
     }
 
-    // Đếm URL bằng chứng direct
-    let directUrlCount = 0;
-    if (prop.why_now?.kind === "direct" && Array.isArray(prop.why_now?.urls)) {
-      directUrlCount = prop.why_now.urls.filter((u) => typeof u === "string" && u.trim()).length;
+    let nextPhase = null;
+    if (phases.length > 0) {
+      const prefixValid = donePhases.every((id, idx) => phases[idx]?.id === id);
+      if (!prefixValid) {
+        ineligibleReasons.push("produced_phases không khớp thứ tự phase của map");
+      } else if (donePhases.length >= phases.length) {
+        ineligibleReasons.push("Đã hoàn thành mọi phase của map");
+      } else {
+        nextPhase = phases[donePhases.length];
+      }
     }
 
-    // AC-05: Thông tin layer và độ sâu requires của đề xuất
-    const propMapSlug = prop?.path_nodes?.path || prop?.path_node?.path;
-    const mapEntry = propMapSlug ? loadedMaps.get(propMapSlug) : null;
-    let minLayerOrder = 999;
-    let requiresDepth = 999;
-    let layer = null;
-    let branch = null;
-    let layerBranch = "—";
-
-    if (mapEntry && !mapEntry.missing && mapEntry.mapData) {
-      const mData = mapEntry.mapData;
-      const layers = mData.kind && MAP_LAYERS[mData.kind] ? MAP_LAYERS[mData.kind] : [];
-
-      if (prop?.path_nodes && Array.isArray(prop.path_nodes.nodes)) {
-        const nodeOrders = [];
-        const nodeDepths = [];
-        const nodeLayers = [];
-
-        for (const nId of prop.path_nodes.nodes) {
-          const node = mapEntry.mapNodes.get(nId);
-          if (node) {
-            const lIdx = layers.indexOf(node.layer);
-            nodeOrders.push(lIdx >= 0 ? lIdx : 999);
-            nodeDepths.push(mapEntry.getNodeDepth(node.id));
-            nodeLayers.push(node.branch ? `${node.layer} (${node.branch})` : node.layer);
+    const missingTools = [];
+    if (nextPhase && Array.isArray(nextPhase.topics)) {
+      const reqTools = new Set();
+      for (const topic of nextPhase.topics) {
+        if (Array.isArray(topic?.required_tools)) {
+          for (const t of topic.required_tools) {
+            if (typeof t === "string" && t.trim()) reqTools.add(t.trim());
           }
         }
-
-        if (nodeOrders.length > 0) {
-          minLayerOrder = Math.min(...nodeOrders);
-          requiresDepth = Math.min(...nodeDepths);
-          layerBranch = Array.from(new Set(nodeLayers)).join(", ");
-        }
-      } else if (prop?.path_node?.node) {
-        const node = mapEntry.mapNodes.get(prop.path_node.node);
-        if (node) {
-          layer = node.layer;
-          branch = node.branch || null;
-          layerBranch = branch ? `${layer} (${branch})` : layer;
-          const lIdx = layers.indexOf(node.layer);
-          minLayerOrder = lIdx >= 0 ? lIdx : 999;
-          requiresDepth = mapEntry.getNodeDepth(node.id);
+      }
+      if (typeof toolChecker === "function") {
+        for (const t of reqTools) {
+          if (!toolChecker(t)) {
+            missingTools.push(t);
+          }
         }
       }
     }
 
+    if (missingTools.length > 0) {
+      warnings.push(`Thiếu công cụ cho phase kế tiếp: ${missingTools.join(", ")}`);
+    }
+
+    const eligible = ineligibleReasons.length === 0;
+    const focusIndex = mapSlug && focusPaths.length > 0 ? focusPaths.indexOf(mapSlug) : -1;
+
     return {
-      ...prop,
-      mapSlug: propMapSlug || null,
-      tools,
-      missingTools,
-      criteria,
-      eligible,
-      unmetRequires,
+      slug: prop.slug || "",
+      title: prop.title || mapData?.title || prop.slug || "",
+      map: mapSlug,
+      kind,
+      status: prop.status,
+      phases_done: donePhases.length,
+      phases_total: phases.length,
+      next_phase: nextPhase ? { id: nextPhase.id, title: nextPhase.title } : null,
+      priority: typeof prop.priority === "number" && Number.isFinite(prop.priority) ? prop.priority : null,
+      missing_tools: missingTools,
       warnings,
-      metCount,
-      directUrlCount,
-      metCriteriaList,
-      unmetCriteriaList,
-      layer,
-      branch,
-      layerBranch,
-      minLayerOrder,
-      requiresDepth,
+      ineligible_reasons: ineligibleReasons,
+      eligible,
+      focus_index: focusIndex >= 0 ? focusIndex : Infinity,
     };
   });
 
-  // AC-05: Sắp xếp theo:
-  // 1. Nhóm eligible đứng trước
-  // 2. Priority tường minh do Human chốt (số nhỏ đứng trước; không có xếp sau)
-  // 3. Layer thấp nhất của khóa (minLayerOrder tăng dần)
-  // 4. Độ sâu requires (requiresDepth tăng dần)
-  // 5. Tiêu chí cũ để phá hòa: metCount giảm dần -> directUrlCount giảm dần -> slug tăng dần
+  // Sắp xếp: eligible trước -> priority tăng dần (thiếu = cuối) -> thứ tự focus.paths -> slug
   processed.sort((a, b) => {
-    if (a.eligible !== b.eligible) {
-      return a.eligible ? -1 : 1;
-    }
-
-    if (a.eligible) {
-      const aPrio = typeof a.priority === "number" && Number.isFinite(a.priority) ? a.priority : Infinity;
-      const bPrio = typeof b.priority === "number" && Number.isFinite(b.priority) ? b.priority : Infinity;
-      if (aPrio !== bPrio) {
-        return aPrio - bPrio;
-      }
-      if (a.minLayerOrder !== b.minLayerOrder) {
-        return a.minLayerOrder - b.minLayerOrder;
-      }
-      if (a.requiresDepth !== b.requiresDepth) {
-        return a.requiresDepth - b.requiresDepth;
-      }
-      if (b.metCount !== a.metCount) {
-        return b.metCount - a.metCount;
-      }
-      if (b.directUrlCount !== a.directUrlCount) {
-        return b.directUrlCount - a.directUrlCount;
-      }
-    }
-
+    if (a.eligible !== b.eligible) return a.eligible ? -1 : 1;
+    const aPrio = a.priority ?? Infinity;
+    const bPrio = b.priority ?? Infinity;
+    if (aPrio !== bPrio) return aPrio - bPrio;
+    if (a.focus_index !== b.focus_index) return a.focus_index - b.focus_index;
     return a.slug.localeCompare(b.slug);
   });
 
-  // Gán rank
-  let currentRank = 1;
-  const rows = processed.map((item) => {
-    let rank = null;
-    if (item.eligible) {
-      rank = currentRank++;
-    }
-    return {
-      rank,
-      ...item,
-    };
-  });
+  let nextRank = 1;
+  const rows = processed.map((item) => ({
+    rank: item.eligible ? nextRank++ : null,
+    ...item,
+  }));
 
-  // Kiểm tra công cụ nền (deno, yt-dlp, docker) một lần
-  if (typeof toolChecker === "function") {
-    const hasYtDlp = toolChecker("yt-dlp");
-    const hasDeno = toolChecker("deno");
-    const hasDocker = toolChecker("docker");
-
-    if (!hasYtDlp) {
-      envWarnings.push("Thiếu công cụ nền yt-dlp: khóa sẽ không có bài video.");
-    }
-    if (!hasDeno || !hasDocker) {
-      const missingEnv = [];
-      if (!hasDeno) missingEnv.push("deno");
-      if (!hasDocker) missingEnv.push("docker");
-      envWarnings.push(`Thiếu công cụ nền ${missingEnv.join(", ")}: luồng sẽ dừng trước bước nhập.`);
+  // Map focus chưa có proposal đang chiếm map (không-legacy và không-rejected)
+  const missingProposalSuggestions = [];
+  for (const fMapSlug of focusPaths) {
+    const hasOccupyingProposal = allProposals.some((p) => isOccupyingMapProposal(p, fMapSlug));
+    if (!hasOccupyingProposal) {
+      missingProposalSuggestions.push(
+        `Gợi ý tạo proposal cho "${fMapSlug}": node .claude/skills/course-planner/scripts/plan-update.mjs propose ${fMapSlug}`,
+      );
     }
   }
 
-  // W-13 / W-15: Cảnh báo catalog lấy từ export cũ hoặc chưa có export DB local
+  // Kiểm tra công cụ nền một lần
+  if (typeof toolChecker === "function") {
+    if (!toolChecker("yt-dlp")) {
+      envWarnings.push("Thiếu công cụ nền yt-dlp: khóa sẽ không có bài video.");
+    }
+    const missingBase = [];
+    if (!toolChecker("deno")) missingBase.push("deno");
+    if (!toolChecker("docker")) missingBase.push("docker");
+    if (missingBase.length > 0) {
+      envWarnings.push(`Thiếu công cụ nền ${missingBase.join(", ")}: luồng sẽ dừng trước bước nhập.`);
+    }
+  }
+
   if (catalogData?.export_metadata?.export_status === "stale") {
-    const exportedAt = catalogData.export_metadata.exported_at || "không rõ";
-    envWarnings.push(`catalog lấy từ export cũ (thời điểm ${exportedAt})`);
+    envWarnings.push(`catalog lấy từ export cũ (thời điểm ${catalogData.export_metadata.exported_at || "không rõ"})`);
   } else if (catalogData?.export_metadata?.export_status === "missing") {
     envWarnings.push("chưa có export catalog từ DB local, catalog chỉ gồm các khóa trong .course-runs/");
   }
 
-  const hasAnyMap = allMapOverviews.length > 0;
-  const firstOverview = allMapOverviews[0]?.mapOverview || null;
-
   return {
-    date: shortlistData?.date || null,
+    date: backlogData?.date || null,
     total: rows.length,
     eligible_count: rows.filter((r) => r.eligible).length,
+    focus_maps: focusPaths,
     envWarnings,
-    hasMap: Boolean(focusPaths && focusPaths.length > 0 && hasAnyMap),
-    focus_map: focusPaths ? (focusPaths.length === 1 ? focusPaths[0] : focusPaths.join(", ")) : null,
-    focus_maps: focusPaths || [],
-    mapOverview: firstOverview,
-    mapOverviews: loadedMaps,
-    allMapOverviews,
+    missingProposalSuggestions,
     rows,
   };
 }
 
 export function formatShortlistTable(rankedResult) {
-  if (rankedResult?.needs_map) {
-    let out = `⚠️ Cần dựng map "${rankedResult.focus_map}" trước khi xếp hạng đề xuất.`;
-    if (Array.isArray(rankedResult.envWarnings) && rankedResult.envWarnings.length > 0) {
-      for (const w of rankedResult.envWarnings) {
-        out += `\n⚠️ Cảnh báo: ${w}`;
-      }
-    }
-    return out;
-  }
-
   const sections = [];
-  const focusMaps = rankedResult?.focus_maps || (rankedResult?.focus_map ? [rankedResult.focus_map] : []);
+  const rows = rankedResult?.rows || [];
+  const eligibleCount = rankedResult?.eligible_count ?? rows.filter((r) => r.eligible).length;
 
-  // AC-05: In bảng tổng quan cho từng map focus
-  if (focusMaps.length > 0) {
-    const loadedMaps = rankedResult?.mapOverviews || new Map();
+  const headers = [
+    "Rank",
+    "Slug",
+    "Map",
+    "Kind",
+    "Phase",
+    "Phase kế tiếp",
+    "Priority",
+    "Tool thiếu",
+    "Cảnh báo",
+  ];
+  const headerLine = `| ${headers.join(" | ")} |`;
+  const sepLine = `| ${headers.map(() => "---").join(" | ")} |`;
 
-    for (const fMapSlug of focusMaps) {
-      const mapEntry = loadedMaps.get ? loadedMaps.get(fMapSlug) : loadedMaps[fMapSlug];
+  const rowLines = rows.map((r) => {
+    const rankStr = r.rank != null ? String(r.rank) : "—";
+    const slugStr = r.status === "chosen" ? `${r.slug} (chosen)` : r.slug;
+    const mapStr = r.map || "—";
+    const kindStr = r.kind || "—";
+    const phaseStr = r.phases_total > 0 ? `${r.phases_done}/${r.phases_total}` : "—";
+    const nextPhaseStr = r.next_phase ? `${r.next_phase.id} — ${r.next_phase.title}` : "—";
+    const prioStr = r.priority != null ? String(r.priority) : "—";
+    const toolStr = r.missing_tools?.length > 0 ? r.missing_tools.join(", ") : "—";
 
-      if (!mapEntry || mapEntry.missing) {
-        sections.push(`### Tổng quan map: ${fMapSlug}\n\n⚠️ Chưa có skill map "${fMapSlug}". Cần dựng map trước.`);
-        continue;
-      }
-
-      if (mapEntry.error) {
-        sections.push(`### Tổng quan map: ${fMapSlug}\n\n⚠️ ${mapEntry.message}`);
-        continue;
-      }
-
-      if (Array.isArray(mapEntry.mapOverview) && mapEntry.mapOverview.length > 0) {
-        const mapHeaders = ["Layer / Nhánh", "Ô (title)", "Coverage", "Khóa hiện có", "Trạng thái"];
-        const mapHeaderLine = `| ${mapHeaders.join(" | ")} |`;
-        const mapSeparatorLine = `| ${mapHeaders.map(() => "---").join(" | ")} |`;
-        const mapRowLines = mapEntry.mapOverview.map((item) => {
-          return `| ${escapeTableCell(item.layerBranch)} | ${escapeTableCell(item.title)} | ${escapeTableCell(item.coverage)} | ${escapeTableCell(item.currentCourse)} | ${escapeTableCell(item.status)} |`;
-        });
-
-        const overviewSection = [
-          focusMaps.length === 1 ? "### Tổng quan map" : `### Tổng quan map: ${fMapSlug}`,
-          "",
-          mapHeaderLine,
-          mapSeparatorLine,
-          ...mapRowLines,
-        ];
-
-        sections.push(overviewSection.join("\n"));
-      }
+    const noteParts = [];
+    if (!r.eligible && Array.isArray(r.ineligible_reasons) && r.ineligible_reasons.length > 0) {
+      noteParts.push(`Không đủ điều kiện: ${r.ineligible_reasons.join("; ")}`);
     }
-  }
-
-  // Bảng xếp hạng đề xuất (AC-05: có cột Map và Modules khi có map)
-  const hasMap = Boolean(rankedResult?.hasMap || (focusMaps.length > 0));
-
-  const rankHeaders = hasMap
-    ? ["Rank", "Map", "Khóa đề xuất", "Modules", "Layer / Nhánh", "Cơ sở đề xuất", "Ghi chú"]
-    : ["Rank", "Khóa đề xuất", "Hướng", "Cơ sở đề xuất", "Ghi chú"];
-
-  const rankHeaderLine = `| ${rankHeaders.join(" | ")} |`;
-  const rankSeparatorLine = `| ${rankHeaders.map(() => "---").join(" | ")} |`;
-
-  const rowsLines = (rankedResult.rows || []).map((row) => {
-    const rankStr = row.rank != null ? String(row.rank) : "—";
-
-    let courseDesc = `**${row.title}**`;
-    if (row.kind === "complete_existing") {
-      courseDesc += " *(Hoàn thiện khóa có sẵn)*";
+    for (const w of r.warnings || []) {
+      noteParts.push(w);
     }
-    if (row.promise) {
-      courseDesc += `<br>${row.promise}`;
-    }
+    const warnStr = noteParts.length > 0 ? noteParts.join("; ") : "—";
 
-    const mapStr = row.path_nodes?.path || row.path_node?.path || row.direction?.entry || "—";
-
-    let modulesStr = "—";
-    if (Array.isArray(row.modules) && row.modules.length > 0) {
-      modulesStr = row.modules.map((m) => m?.node || m).join(", ");
-    } else if (Array.isArray(row.path_nodes?.nodes) && row.path_nodes.nodes.length > 0) {
-      modulesStr = row.path_nodes.nodes.join(", ");
-    } else if (row.path_node?.node) {
-      modulesStr = row.path_node.node;
-    }
-
-    const directionStr = `${row.direction?.axis || "chưa rõ"} — ${row.direction?.entry || "chưa rõ"}`;
-    const layerBranchStr = row.layerBranch || (row.branch ? `${row.layer} (${row.branch})` : (row.layer || "—"));
-
-    const basisParts = (row.metCriteriaList || []).map((m) => {
-      const refStr = m.refs && m.refs[0] ? ` (\`${m.refs[0]}\`)` : "";
-      return `• **${m.key}**: ${m.basis || "Đạt"}${refStr}`;
-    });
-    const basisStr = basisParts.length > 0 ? basisParts.join("<br>") : "Không có tiêu chí đạt";
-
-    const notes = [];
-    if (!row.eligible) {
-      if (Array.isArray(row.unmetRequires) && row.unmetRequires.length > 0) {
-        notes.push(`**Chặn bởi khóa tiên quyết:** ${row.unmetRequires.join("; ")}`);
-      }
-      if (row.feasibility === "not_feasible") {
-        notes.push(`**Không khả thi:** ${row.feasibility_basis || "Không vượt qua kiểm tra feasibility"}`);
-      }
-    }
-
-    if (row.feasibility === "feasible_with_limits") {
-      notes.push(`**Khả thi có giới hạn:** ${row.feasibility_basis || ""}`);
-    }
-
-    for (const unmet of (row.unmetCriteriaList || [])) {
-      notes.push(`Chưa đạt \`${unmet.key}\`${unmet.basis ? `: ${unmet.basis}` : ""}`);
-    }
-
-    for (const w of (row.warnings || [])) {
-      notes.push(`⚠️ ${w}`);
-    }
-
-    if (Array.isArray(row.missingTools) && row.missingTools.length > 0) {
-      notes.push(`Thiếu công cụ: ${row.missingTools.join(", ")}`);
-    }
-
-    if (Array.isArray(row.risks) && row.risks.length > 0) {
-      notes.push(`**Rủi ro:** ${row.risks.join("; ")}`);
-    }
-
-    if (Array.isArray(row.missing_evidence) && row.missing_evidence.length > 0) {
-      notes.push(`**Thiếu bằng chứng:** ${row.missing_evidence.join("; ")}`);
-    }
-
-    const notesStr = notes.length > 0 ? notes.join("<br>") : "—";
-
-    if (hasMap) {
-      return `| ${escapeTableCell(rankStr)} | ${escapeTableCell(mapStr)} | ${escapeTableCell(courseDesc)} | ${escapeTableCell(modulesStr)} | ${escapeTableCell(layerBranchStr)} | ${escapeTableCell(basisStr)} | ${escapeTableCell(notesStr)} |`;
-    }
-
-    return `| ${escapeTableCell(rankStr)} | ${escapeTableCell(courseDesc)} | ${escapeTableCell(directionStr)} | ${escapeTableCell(basisStr)} | ${escapeTableCell(notesStr)} |`;
+    return `| ${[rankStr, slugStr, mapStr, kindStr, phaseStr, nextPhaseStr, prioStr, toolStr, warnStr].map(escapeTableCell).join(" | ")} |`;
   });
 
-  const rankSectionLines = [];
-  if (hasMap) {
-    rankSectionLines.push("### Bảng xếp hạng đề xuất", "");
-  }
-
-  if (rowsLines.length > 0) {
-    rankSectionLines.push(rankHeaderLine, rankSeparatorLine, ...rowsLines);
-  } else {
-    rankSectionLines.push("*(Bảng xếp hạng rỗng — không có đề xuất khả dụng trong backlog)*");
-  }
-
-  sections.push(rankSectionLines.join("\n"));
-
-  if (Array.isArray(rankedResult.envWarnings) && rankedResult.envWarnings.length > 0) {
-    const warningLines = [];
-    for (const w of rankedResult.envWarnings) {
-      warningLines.push(`⚠️ Cảnh báo: ${w}`);
+  const tableLines = ["### Bảng xếp hạng đề xuất", ""];
+  if (rowLines.length > 0) {
+    tableLines.push(headerLine, sepLine, ...rowLines);
+    if (eligibleCount === 0) {
+      tableLines.push("", "Không có hàng eligible để bắt đầu khóa mới (xem cột Cảnh báo để biết lý do từng đề xuất).");
     }
-    sections.push(warningLines.join("\n"));
+  } else {
+    tableLines.push("*(Không có hàng eligible — chưa có đề xuất open/chosen thuộc focus.paths)*");
+  }
+  sections.push(tableLines.join("\n"));
+
+  if (Array.isArray(rankedResult?.missingProposalSuggestions) && rankedResult.missingProposalSuggestions.length > 0) {
+    sections.push(rankedResult.missingProposalSuggestions.join("\n"));
+  }
+
+  if (Array.isArray(rankedResult?.envWarnings) && rankedResult.envWarnings.length > 0) {
+    sections.push(rankedResult.envWarnings.map((w) => `⚠️ Cảnh báo: ${w}`).join("\n"));
   }
 
   return sections.join("\n\n");
 }
 
-// CLI runner
 if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url))) {
   const args = process.argv.slice(2);
-  let shortlistPath = null;
+  let backlogPath = null;
   let catalogPath = null;
   let isTable = false;
 
@@ -617,46 +328,30 @@ if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToP
       isTable = true;
     } else if (args[i] === "--catalog" && args[i + 1]) {
       catalogPath = args[++i];
-    } else if (!args[i].startsWith("--") && !shortlistPath) {
-      shortlistPath = args[i];
+    } else if (!args[i].startsWith("--") && !backlogPath) {
+      backlogPath = args[i];
     }
   }
 
-  if (!shortlistPath) {
+  if (!backlogPath) {
     console.error("Cách dùng: node rank.mjs <backlog.json> [--catalog <catalog.json>] [--table]");
     process.exit(1);
   }
 
-  const sPath = path.resolve(shortlistPath);
-  if (!fs.existsSync(sPath)) {
-    console.error(`Không tìm thấy file: ${sPath}`);
+  const bPath = path.resolve(backlogPath);
+  if (!fs.existsSync(bPath)) {
+    console.error(`Không tìm thấy file: ${bPath}`);
     process.exit(1);
   }
 
-  const cPath = catalogPath
-    ? path.resolve(catalogPath)
-    : path.resolve(".course-plan/catalog.json");
-
-  let shortlistData = {};
-  try {
-    shortlistData = JSON.parse(fs.readFileSync(sPath, "utf8"));
-  } catch (err) {
-    console.error(`Lỗi đọc shortlist: ${err.message}`);
-    process.exit(1);
-  }
-
+  const cPath = catalogPath ? path.resolve(catalogPath) : path.resolve(".course-plan/catalog.json");
+  const backlogData = JSON.parse(fs.readFileSync(bPath, "utf8"));
   let catalogData = null;
   if (fs.existsSync(cPath)) {
-    try {
-      catalogData = JSON.parse(fs.readFileSync(cPath, "utf8"));
-    } catch (err) {
-      console.error(`Lỗi đọc file catalog ${cPath}: ${err.message}`);
-      process.exit(1);
-    }
+    catalogData = JSON.parse(fs.readFileSync(cPath, "utf8"));
   }
 
-  const ranked = rankShortlist(shortlistData, catalogData);
-
+  const ranked = rankShortlist(backlogData, catalogData);
   if (isTable) {
     console.log(formatShortlistTable(ranked));
   } else {

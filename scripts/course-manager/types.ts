@@ -260,22 +260,20 @@ export interface CourseStepOutcome {
 }
 
 export interface RankedProposal {
-  rank: number;
+  rank: number | null;
   slug: string;
   title: string;
   map_slug: string;
-  direction: string;
-  level: string;
+  kind: string;
   status: string;
-  layer_branch: string;
-  modules: string[];
-  promise: string;
-  final_product: string;
+  phases_done: number;
+  phases_total: number;
+  next_phase: { id: string; title: string } | null;
+  priority: number | null;
   eligible: boolean;
-  met_count: number;
   missing_tools: string[];
   warnings: string[];
-  missing_evidence: string[];
+  ineligible_reasons: string[];
   course_run_status: string | null;
 }
 

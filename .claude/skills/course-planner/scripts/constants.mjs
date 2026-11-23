@@ -1,43 +1,9 @@
 // .claude/skills/course-planner/scripts/constants.mjs
-// Các hằng số định mức và tiêu chí dùng chung cho shortlist, lint và xếp hạng
-
+// Các hằng số dùng chung cho map, backlog và kiểm tra nguồn bằng chứng.
 
 export const VALID_PROPOSAL_STATUSES = new Set(["open", "chosen", "rejected", "produced"]);
 
-// Ràng buộc quy mô khóa học gom nhiều ô của map (T5b sẽ dọn cùng backlog/rank/next)
-export const COURSE_MIN_NODES = 3;
-export const COURSE_MAX_NODES = 7;
-
-// Hành động quan sát được theo P1 cho outcome của module
-export const P1_OBSERVABLE_ACTIONS = [
-  "dự đoán",
-  "giải thích",
-  "chẩn đoán",
-  "chọn",
-  "thiết kế",
-  "viết",
-  "sửa",
-];
-
-export const SHORTLIST_CRITERIA_KEYS = [
-  "continues_catalog",
-  "fills_direction",
-  "timely",
-  "differentiated",
-  "showable_product",
-];
-
-export const PROMISE_FORBIDDEN_PREFIX = /^(hiểu|nắm|biết|tìm hiểu|làm quen)\b/i;
-
-export const VALID_AXES = new Set(["role", "skill", "ecosystem"]);
-
 export const MAP_KINDS = new Set(["ecosystem", "role", "skill"]);
-
-export const MAP_LAYERS = {
-  ecosystem: ["foundation", "language", "core", "branch"],
-  role: ["foundation", "competency", "production"],
-  skill: ["fundamentals", "core", "production", "integration"],
-};
 
 export const MAP_STATUSES = new Set(["draft", "approved"]);
 
@@ -50,20 +16,6 @@ export const KNOWN_BAD_TOOLS = {
 };
 
 export const TOOL_NAME_REGEX = /^[a-z0-9][a-z0-9_-]*$/;
-
-export const VALID_FINAL_ASSIGNMENT_FIELDS = new Set([
-  "github_url",
-  "deployment_url",
-  "contract_address",
-  "transaction_url",
-  "demo_url",
-  "notes",
-]);
-
-export const KNOWN_BAD_ASSIGNMENT_FIELDS = new Set([
-  "testnet_tx_hash",
-  "deployed_url",
-]);
 
 export const DEFAULT_USER_AGENT =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36";
@@ -95,4 +47,21 @@ export function getFocusPaths(focusObj) {
   const entries = getFocusEntries(focusObj);
   if (!entries) return null;
   return entries.map((e) => e.path);
+}
+
+export function isLegacyProposal(prop) {
+  return (
+    !prop ||
+    typeof prop !== "object" ||
+    prop.path_nodes != null ||
+    prop.path_node != null ||
+    typeof prop.map !== "string" ||
+    !prop.map.trim()
+  );
+}
+
+export function isOccupyingMapProposal(prop, mapSlug = null) {
+  if (isLegacyProposal(prop)) return false;
+  if (prop.status === "rejected") return false;
+  return mapSlug == null ? true : prop.map.trim() === mapSlug;
 }

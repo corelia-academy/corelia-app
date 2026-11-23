@@ -129,9 +129,9 @@ Chỉ dùng chủ đề và `source_id` có trong research. Thiếu nguồn cho 
 
 `instructions` gồm yêu cầu nộp và toàn bộ `criteria`, viết cho người học đọc.
 
-## Khóa nền tảng
+## Nguyên lý và chuẩn thuật ngữ
 
-`brief.is_foundation = true`: theo `references/foundation.md`. Mọi outcome cốt lõi là nguyên lý hoặc mô hình tư duy có nguồn, thuật ngữ chuẩn nhất quán, có bằng chứng đầu ra là hành động quan sát được; ghi thêm `provided_prerequisites.json` (thuật ngữ trỏ về lesson định nghĩa và `source_ids` thật). `brief.prerequisite_courses` khác rỗng: không thiết kế lại bài dạy thuật ngữ đã có trong hợp đồng của khóa nền tảng.
+Mọi khóa áp dụng `references/foundation.md`: các outcome cốt lõi là nguyên lý hoặc mô hình tư duy có nguồn, tách khỏi tên công cụ cụ thể, dùng thuật ngữ chuẩn nhất quán toàn khóa, và gắn bằng chứng đầu ra là hành động quan sát được.
 
 ## Khung chuẩn (`frame.md`)
 

@@ -33,7 +33,7 @@ export function generateRunReport(courseDir, options = {}) {
 
   const slug = handoff.slug || brief.slug || path.basename(dir);
   const title = handoff.title || brief.title || slug;
-  const pathSlug = handoff.path || "chưa_gắn_path";
+  const pathSlug = handoff.map || "chưa_gắn_map";
   const rank = options.rank != null ? options.rank : 1;
   const gateResult = options.gateResult || "ĐẠT (Qua cả 6 Gate)";
   const coordinatorModel = options.coordinatorModel || handoff.coordinator_model || "Mặc định của session";
