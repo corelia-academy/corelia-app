@@ -183,6 +183,7 @@ const buildLessonArtifacts = async (
 ) => {
   const localImages: { path: string; bytes: Uint8Array }[] = [];
   const localQuestions: string[] = [];
+  const localDiagramHints: { lesson_id: string; diagram_id: string; hints: string[] }[] = [];
 
   // 1. Kiểm tra tài nguyên bổ trợ (resources + suggested_videos)
   const resources = [...(rec.resources ?? [])];
@@ -231,15 +232,26 @@ const buildLessonArtifacts = async (
       nodes: (diagram.nodes ?? []).map((n: any) => ({ shape: "box", ...n })),
       edges: (diagram.edges ?? []).map((e: any) => ({ style: "solid", label: "", crossed: false, ...e })),
     };
-    const issues = [
+    const blockingIssues = [
       ...new Set([
         ...checkDiagram(spec),
         ...checkDiagram(spec, { targetWidth: LESSON_DIAGRAM_WIDTH }),
+      ]),
+    ];
+    if (blockingIssues.length) throw new Error(`${cl.lesson_id}/${diagram.id}: sơ đồ không hợp lệ: ${blockingIssues.join("; ")}`);
+    const hints = [
+      ...new Set([
         ...layoutIssues(spec),
         ...wordingIssues(spec),
       ]),
     ];
-    if (issues.length) throw new Error(`${cl.lesson_id}/${diagram.id}: sơ đồ không hợp lệ: ${issues.join("; ")}`);
+    if (hints.length) {
+      localDiagramHints.push({
+        lesson_id: cl.lesson_id,
+        diagram_id: diagram.id,
+        hints,
+      });
+    }
     const pngBytes = await renderDiagramPng(spec, undefined, undefined, { targetWidth: LESSON_DIAGRAM_WIDTH });
     localImages.push({
       path: appImagePath(courseId, diagramFile(cl.lesson_id, diagram.id)),
@@ -337,7 +349,7 @@ const buildLessonArtifacts = async (
     );
   }
 
-  return { lessonRow, localQuestions, localImages };
+  return { lessonRow, localQuestions, localImages, localDiagramHints };
 };
 
 const uploadImagesAndExecTx = async (
@@ -505,6 +517,7 @@ if (isPhasedMode) {
   const lessonRows: string[] = [];
   const questionRows: string[] = [];
   const images: { path: string; bytes: Uint8Array }[] = [];
+  const diagramHints: { lesson_id: string; diagram_id: string; hints: string[] }[] = [];
 
   for (const item of plan.lessonsToInsert) {
     const rec = rawLessonsMap.get(item.lesson_id)!;
@@ -519,6 +532,7 @@ if (isPhasedMode) {
     lessonRows.push(built.lessonRow);
     questionRows.push(...built.localQuestions);
     images.push(...built.localImages);
+    diagramHints.push(...built.localDiagramHints);
   }
 
   const sections = plan.sectionsToInsert.map((sec: { module_id: string; sort_order: number; module: { title: string; description: string } }) => {
@@ -596,6 +610,7 @@ if (isPhasedMode) {
     lessons: lessonRows.length,
     questions: questionRows.length,
     images: images.length,
+    ...(diagramHints.length > 0 ? { diagram_hints: diagramHints } : {}),
   };
 
   if (isDryRun) {
@@ -635,6 +650,7 @@ if (!isDryRun) {
 const lessonRows: string[] = [];
 const questionRows: string[] = [];
 const images: { path: string; bytes: Uint8Array }[] = [];
+const diagramHints: { lesson_id: string; diagram_id: string; hints: string[] }[] = [];
 let order = 0;
 
 // Đọc trước toàn bộ records bài học để phân tích lan truyền tham chiếu
@@ -696,6 +712,7 @@ for (const module of curriculum.modules ?? []) {
     lessonRows.push(built.lessonRow);
     questionRows.push(...built.localQuestions);
     images.push(...built.localImages);
+    diagramHints.push(...built.localDiagramHints);
   }
 }
 
@@ -767,6 +784,7 @@ const summary = {
   lessons_stuck: stuckCount,
   questions: questionRows.length,
   images: images.length,
+  ...(diagramHints.length > 0 ? { diagram_hints: diagramHints } : {}),
 };
 
 if (isDryRun) {

@@ -29,7 +29,7 @@ Với video, `description_markdown` bên dưới video tuân theo các yêu cầ
 - **Mở bằng thứ cụ thể:** tình huống mở bài là một thứ người học nhìn thấy trọn vẹn (chương trình nhỏ hoàn chỉnh kèm kết quả chạy thật, màn hình, giá trị), không phải một dòng dữ liệu rời hay câu mô tả trừu tượng. Câu hỏi mở bài chỉ hỏi một việc, và việc đó được trả lời cụ thể ở cuối bài.
 - **Vấn đề trước, công cụ sau:** để người học thấy vấn đề xảy ra (lỗi, kết quả sai) rồi mới dạy cú pháp hay khái niệm giải quyết nó. Không dạy một cú pháp rời trước khi người học biết vì sao cần nó.
 - **Mỗi mục `##` một khẳng định và một kết luận:** tiêu đề là khẳng định; mục kết bằng một câu kết luận trả lời đúng điều mục đó mở ra. Không đặt nội dung của chủ đề khác (bảng, ví dụ) vào cuối một mục không thuộc nó.
-- **Mọi khối code đi kèm kết quả chạy thật** (output hoặc thông báo lỗi đã chạy bằng đúng công cụ của khóa). Không dùng lệnh kiểm tra rời (ví dụ `assert_eq!`) làm minh họa cho người học. Sau mỗi khối, nói điều người học cần để ý trong kết quả và vì sao.
+- **Mọi khối code đi kèm kết quả chạy** và output ghi trong bài phải khớp output thật do kiểm chứng (Tầng 1 / Tầng 2) ghi lại; nếu kiểm chứng cho kết quả khác, sửa bài theo output thật. Không dùng lệnh kiểm tra rời (ví dụ `assert_eq!`) làm minh họa cho người học. Sau mỗi khối, nói điều người học cần để ý trong kết quả và vì sao.
 - Định nghĩa không được nghe như hệ thống tự quyết định khi thực tế do code của người học gọi; nêu đúng ai hoặc cái gì gây ra hành vi đó.
 
 ## Kiểm chứng
@@ -53,7 +53,7 @@ Với lesson không phải video: `suggested_videos` là mảng `video_id` từ 
 
 Trước khi báo hoàn tất, tự review bài như một reviewer độc lập, theo đúng bảng tiêu chí và danh sách luôn-`blocking` trong `roles/06-lesson-review/common.md` và file loại bài tương ứng. Không giao bài chưa qua bước này.
 
-1. Chạy `node .claude/skills/course-author/scripts/lesson-lint.mjs <thư-mục-khóa> <lesson_id>` (đường dẫn từ gốc repo); sửa mọi dòng báo rồi chạy lại tới khi `ok`. Với bài có sơ đồ, chạy thêm `diagram-lint.ts`.
+1. Đối chiếu bài với toàn bộ điều kiện của `lesson-lint` (và `diagram-lint` nếu bài có sơ đồ) trong `platform.md` và `writing.md`; các kiểm tra máy này do `cm verify` chạy sau khi nhận bài và trả về vòng sửa nếu còn dòng lỗi.
 2. Đọc lại bài từ vị trí người học đúng trình độ: đích bài có rõ không, ví dụ có chạy ra kết quả đã ghi không, mỗi mục có kết luận không, mọi khái niệm mới đã giải thích chưa, mọi nhãn và tên khớp `frame.md` và bài kề không.
 3. Duyệt từng tiêu chí trong bảng của `roles/06-lesson-review/common.md` (cùng file loại bài tương ứng) và từng mục luôn-`blocking`. Chỗ nào vi phạm thì sửa bài, không ghi chú để reviewer bắt.
 4. Khi sửa theo review (`fixreview`): kiểm tra lại riêng toàn bộ câu và đoạn vừa thêm hoặc viết lại — bảo đảm không đưa vào thuật ngữ, cú pháp, ký hiệu mới chưa giải thích tại lần xuất hiện đầu và mọi phát biểu mới đều có `key_point` trong `ctx` hoặc output thật đã chạy, tránh vá một lỗi lại tạo lỗi mới ở vòng sau.

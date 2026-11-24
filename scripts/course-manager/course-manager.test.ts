@@ -1,11 +1,25 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
+import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { extractJson, mergeJsonPatch } from "./adapter.ts";
+import {
+  assertProviderSupportsStep,
+  buildAgyArgs,
+  buildClaudeArgs,
+  classifyPermissionDenials,
+  executeWithProfile,
+  extractJson,
+  formatTargetModel,
+  getStepCapability,
+  mergeJsonPatch,
+  parseAgyStreamOutput,
+  parseClaudeJsonOutput,
+  resolveEffectiveAgyModel,
+} from "./adapter.ts";
 import {
   buildCourseStepBundle,
   buildPromptBundle,
@@ -49,6 +63,7 @@ import {
   findPendingTier2Steps,
   formatVerificationMarkdown,
   hasTier2Section,
+  parseDiagramLintOutput,
   verifyLesson,
 } from "./verify.ts";
 import { OUTPUT_LANGUAGES } from "../../.claude/skills/course-author/scripts/code-blocks.mjs";
@@ -2371,4 +2386,507 @@ test("T6: sản xuất khóa theo phase — bundle, merge, trùng id, final_assi
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
+});
+
+function readAllowedToolsFlag(args: readonly string[]): string[] {
+  const idx = args.indexOf("--allowedTools");
+  assert.ok(idx >= 0 && args[idx + 1], `Thiếu --allowedTools trong args: ${args.join(" ")}`);
+  return args[idx + 1].split(",").map((s) => s.trim()).filter(Boolean);
+}
+
+test("T8a: buildClaudeArgs enforces per-step allowlist, keeps disallowedTools, and never passes bare Bash", () => {
+  const researchArgs = buildClaudeArgs({ model: "haiku", effort: "medium" }, "research");
+  assert.ok(researchArgs.includes("--permission-mode"));
+  assert.equal(researchArgs[researchArgs.indexOf("--permission-mode") + 1], "dontAsk");
+  assert.equal(
+    researchArgs[researchArgs.indexOf("--disallowedTools") + 1],
+    "Edit,Write,MultiEdit,NotebookEdit",
+  );
+  const researchTools = readAllowedToolsFlag(researchArgs);
+  assert.deepEqual(researchTools, [
+    "Read",
+    "Glob",
+    "Grep",
+    "WebFetch",
+    "WebSearch",
+    "Bash(deno run -A --no-config scripts/studio/youtube-search.ts:*)",
+    "Bash(deno run -A --no-config scripts/studio/youtube-captions.ts:*)",
+  ]);
+  assert.ok(!researchTools.includes("Bash"));
+
+  const lessonArgs = buildClaudeArgs({ model: "haiku", effort: "xhigh" }, "lesson");
+  const lessonTools = readAllowedToolsFlag(lessonArgs);
+  assert.deepEqual(lessonTools, [
+    "Read",
+    "Glob",
+    "Grep",
+    "Bash(deno run -A --no-config scripts/studio/youtube-captions.ts:*)",
+  ]);
+  assert.deepEqual(
+    readAllowedToolsFlag(buildClaudeArgs({ model: "haiku" }, "lesson:quiz")),
+    lessonTools,
+  );
+  assert.ok(!lessonTools.includes("Bash"));
+
+  for (const stepKey of ["lesson-review", "curriculum", "curriculum-review", "course-review"]) {
+    const tools = readAllowedToolsFlag(buildClaudeArgs({ model: "sonnet" }, stepKey));
+    assert.deepEqual(tools, ["Read", "Glob", "Grep"], `Sai tool ở bước ${stepKey}`);
+  }
+
+  const briefTools = readAllowedToolsFlag(buildClaudeArgs({ model: "haiku", effort: "low" }, "brief"));
+  assert.deepEqual(briefTools, ["Read", "Glob", "Grep", "WebFetch", "WebSearch"]);
+  assert.deepEqual(getStepCapability("brief", { hasHandoff: true }).required, []);
+  assert.deepEqual(getStepCapability("brief", { hasHandoff: false }).required, ["WebFetch", "WebSearch"]);
+});
+
+test("T8a: parseClaudeJsonOutput and classifyPermissionDenials handle required, write-only, and missing cases", () => {
+  // 1. Denied required tool (WebFetch & youtube-search Bash) on research -> blocking
+  const deniedResearch = JSON.stringify({
+    result: JSON.stringify({ status: "needs_research" }),
+    usage: { input_tokens: 10, output_tokens: 20 },
+    permission_denials: [
+      { tool_name: "WebFetch", tool_input: { url: "https://example.com" } },
+      {
+        tool_name: "Bash",
+        tool_input: { command: "deno run -A --no-config scripts/studio/youtube-search.ts --query test" },
+      },
+    ],
+  });
+  const parsedDenied = parseClaudeJsonOutput(deniedResearch, "research");
+  assert.equal(parsedDenied.tokens, 30);
+  assert.deepEqual(parsedDenied.permissionDenials.deniedTools, ["WebFetch", "Bash"]);
+  assert.deepEqual(parsedDenied.permissionDenials.blockingDenied, ["WebFetch", "Bash"]);
+
+  // 2. Denied write tool (Write / Edit) -> logged only, not blocking
+  const deniedWrite = JSON.stringify({
+    result: JSON.stringify({ ok: true }),
+    permission_denials: [
+      { tool_name: "Write", tool_input: { file_path: "foo.json" } },
+      { tool_name: "Edit", tool_input: { file_path: "bar.json" } },
+    ],
+  });
+  const parsedWrite = parseClaudeJsonOutput(deniedWrite, "lesson-review");
+  assert.deepEqual(parsedWrite.permissionDenials.deniedTools, ["Write", "Edit"]);
+  assert.deepEqual(parsedWrite.permissionDenials.blockingDenied, []);
+  assert.deepEqual(parsedWrite.permissionDenials.infoDenied, ["Write", "Edit"]);
+
+  // 3. Missing permission_denials field -> empty arrays, no crash
+  const missingField = JSON.stringify({ result: '{"ok":true}' });
+  const parsedMissing = parseClaudeJsonOutput(missingField, "curriculum");
+  assert.deepEqual(parsedMissing.permissionDenials.deniedTools, []);
+  assert.deepEqual(parsedMissing.permissionDenials.blockingDenied, []);
+  assert.deepEqual(classifyPermissionDenials(undefined, "curriculum").deniedTools, []);
+});
+
+test("T8a: blocks litellm and codex before calling for research/brief-without-handoff, allows brief with handoff", async () => {
+  let requests = 0;
+  const server = http.createServer((_req, res) => {
+    requests += 1;
+    res.setHeader("Content-Type", "application/json");
+    res.end(
+      JSON.stringify({
+        choices: [{ message: { content: JSON.stringify({ metadata: { risks: [] }, brief: { status: "ready" } }) } }],
+        usage: { total_tokens: 42 },
+      }),
+    );
+  });
+
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+  const addr = server.address();
+  assert.ok(addr && typeof addr === "object");
+  const litellmUrl = `http://127.0.0.1:${addr.port}`;
+
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "cm-cap-"));
+  try {
+    createMinimalSkillRepo(tmp);
+    const slug = "cap-demo";
+    const courseDir = path.join(tmp, ".course-runs", slug);
+    fs.mkdirSync(courseDir, { recursive: true });
+    fs.writeFileSync(path.join(courseDir, "brief.json"), JSON.stringify({ status: "ready" }));
+
+    const profileLite = defaultAgentProfile();
+    profileLite.litellm_url = litellmUrl;
+    profileLite.steps.research = { provider: "litellm", model: "claude-sonnet" };
+    profileLite.steps.brief = { provider: "litellm", model: "claude-sonnet" };
+
+    // Research via litellm -> blocked before HTTP request
+    await assert.rejects(
+      () => executeWithProfile(profileLite, "research", tmp, "prompt", 5_000),
+      (err: { message?: string }) =>
+        /Provider 'litellm' không đáp ứng capability/.test(err.message ?? ""),
+    );
+    assert.equal(requests, 0);
+
+    // Research via codex -> blocked before invoking CLI
+    const profileCodex = defaultAgentProfile();
+    profileCodex.steps.research = { provider: "codex", model: "gpt-6-luna" };
+    await assert.rejects(
+      () => executeWithProfile(profileCodex, "research", tmp, "prompt", 5_000),
+      (err: { message?: string }) =>
+        /Provider 'codex' không đáp ứng capability/.test(err.message ?? ""),
+    );
+
+    // Fallback litellm on research -> blocked too
+    const profileFallback = defaultAgentProfile();
+    profileFallback.litellm_url = litellmUrl;
+    profileFallback.fallback = {
+      enabled: true,
+      provider: "litellm",
+      model: "claude-sonnet",
+      on_rate_limit: false,
+    };
+    profileFallback.steps.research = { provider: "codex", model: "gpt-6-luna" };
+    await assert.rejects(
+      () => executeWithProfile(profileFallback, "research", tmp, "prompt", 5_000),
+      (err: { message?: string }) =>
+        /Provider 'litellm' không đáp ứng capability/.test(err.message ?? ""),
+    );
+    assert.equal(requests, 0);
+
+    // Brief WITHOUT handoff.json via litellm -> blocked before HTTP request
+    saveProfile(tmp, slug, profileLite, { includeDefaults: true });
+    await assert.rejects(
+      () =>
+        runCourseStep(tmp, slug, "brief", {
+          dry_run: false,
+          max_cycles: 3,
+          timeout_secs: 10,
+          force: false,
+        }),
+      /Provider 'litellm' không đáp ứng capability/,
+    );
+    assert.equal(requests, 0);
+    assert.ok(!fs.existsSync(path.join(courseDir, "metadata.json")));
+
+    // Brief WITH handoff.json via litellm -> allowed and reaches mock server
+    fs.writeFileSync(path.join(courseDir, "handoff.json"), JSON.stringify({ slug }));
+    const briefOk = await runCourseStep(tmp, slug, "brief", {
+      dry_run: false,
+      max_cycles: 3,
+      timeout_secs: 10,
+      force: false,
+    });
+    assert.equal(briefOk.result, "ok");
+    assert.equal(requests, 1);
+    assert.ok(fs.existsSync(path.join(courseDir, "metadata.json")));
+
+    // Simulated permission_denials in orchestrator: logs permission_denials and refuses writing file on error
+    const logTestSlug = "denial-log-demo";
+    const logCourseDir = path.join(tmp, ".course-runs", logTestSlug);
+    fs.mkdirSync(logCourseDir, { recursive: true });
+    fs.writeFileSync(path.join(logCourseDir, "brief.json"), JSON.stringify({ status: "ready" }));
+
+    await assert.rejects(() =>
+      runCourseStep(tmp, logTestSlug, "research", {
+        dry_run: false,
+        max_cycles: 3,
+        timeout_secs: 10,
+        force: false,
+        execute: async (_p, _k, _c, _pr, _t, hooks) => {
+          hooks?.onAttemptStart?.({ provider: "claude", model: "haiku" });
+          const err = {
+            message: "Tool được cấp/bắt buộc bị từ chối ở bước 'research': WebFetch.",
+            is_rate_limit: false,
+            permission_denials: ["WebFetch"],
+          };
+          hooks?.onAttemptError?.({ provider: "claude", model: "haiku" }, err);
+          throw err;
+        },
+      }),
+    );
+    assert.ok(!fs.existsSync(path.join(logCourseDir, "research.json")));
+    const logLines = fs
+      .readFileSync(path.join(logCourseDir, "run-log.jsonl"), "utf8")
+      .trim()
+      .split(/\r?\n/)
+      .map((l) => JSON.parse(l) as { event?: string; result?: string; permission_denials?: string[] });
+    const errEnd = logLines.find((e) => e.event === "end" && e.result === "error");
+    assert.deepEqual(errEnd?.permission_denials, ["WebFetch"]);
+
+    // Non-blocking write denial -> recorded in outcome + run-log.jsonl and phase file written
+    const okStep = await runCourseStep(tmp, logTestSlug, "research", {
+      dry_run: false,
+      max_cycles: 3,
+      timeout_secs: 10,
+      force: false,
+      execute: async () => ({
+        provider: "claude",
+        model: "haiku",
+        raw_output: "{}",
+        parsed_json: { status: "ready", sources: [], topics: [] },
+        tokens: 15,
+        duration_ms: 5,
+        permission_denials: ["Write"],
+      }),
+    });
+    assert.deepEqual(okStep.permission_denials, ["Write"]);
+    const allLines = fs
+      .readFileSync(path.join(logCourseDir, "run-log.jsonl"), "utf8")
+      .trim()
+      .split(/\r?\n/)
+      .map((l) => JSON.parse(l) as { event?: string; result?: string; permission_denials?: string[] });
+    const okEnd = allLines.find((e) => e.event === "end" && e.result === "ok");
+    assert.deepEqual(okEnd?.permission_denials, ["Write"]);
+  } finally {
+    server.closeAllConnections?.();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+  }
+});
+
+test("T8a: cm verify runs diagram-lint, fails gate on blocking errors, and passes on layout hints only", () => {
+  // Unit check of parseDiagramLintOutput without relying on exit code
+  const parsedMixed = parseDiagramLintOutput(
+    [
+      "lessons/L1-1.json · d1: ",
+      '  - nhãn "gửi" đè lên node n2; đổi route hoặc vị trí node',
+      '  - node "B" đứng một mình ở hàng 1 chỉ vì rơi thẳng xuống từ "A"; đặt nó cùng hàng, ngay bên phải "A" (cột 1, hàng 0) để bỏ hẳn một hàng',
+    ].join("\n"),
+    "",
+    false,
+  );
+  assert.deepEqual(parsedMixed.blocking, ['d1: nhãn "gửi" đè lên node n2; đổi route hoặc vị trí node']);
+  assert.equal(parsedMixed.hints.length, 1);
+
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "cm-diagram-verify-"));
+  try {
+    createMinimalSkillRepo(tmp);
+    // Link scripts/ and supabase/ so real deno diagram-lint.ts executes against temp lessons
+    fs.symlinkSync(path.join(REPO_ROOT, "scripts"), path.join(tmp, "scripts"), "junction");
+    fs.symlinkSync(path.join(REPO_ROOT, "supabase"), path.join(tmp, "supabase"), "junction");
+
+    const courseDir = path.join(tmp, ".course-runs", "demo");
+    fs.mkdirSync(path.join(courseDir, "lessons"), { recursive: true });
+    fs.writeFileSync(
+      path.join(courseDir, "curriculum.json"),
+      JSON.stringify({
+        modules: [
+          {
+            module_id: "M1",
+            lessons: [
+              { lesson_id: "L1-1", title: "Sơ đồ lỗi chặn", type: "article" },
+              { lesson_id: "L1-2", title: "Sơ đồ gợi ý bố cục", type: "article" },
+            ],
+          },
+        ],
+      }),
+    );
+
+    // L1-1: blocking diagram error (two nodes in the same cell (0,0))
+    fs.writeFileSync(
+      path.join(courseDir, "lessons", "L1-1.json"),
+      JSON.stringify({
+        lesson_id: "L1-1",
+        title: "Sơ đồ lỗi chặn",
+        article: {
+          description_markdown: "Xem ![sơ đồ](diagram:d_block).",
+          diagrams: [
+            {
+              id: "d_block",
+              alt: "Hai node trùng ô",
+              nodes: [
+                { id: "a", label: "Node A", col: 0, row: 0 },
+                { id: "b", label: "Node B", col: 0, row: 0 },
+              ],
+              edges: [{ from: "a", to: "b", label: "gọi", route: "straight", style: "solid", crossed: false }],
+            },
+          ],
+        },
+      }),
+    );
+
+    // L1-2: valid drawability, triggers ONLY layoutIssues (exit 1 in diagram-lint.ts!)
+    fs.writeFileSync(
+      path.join(courseDir, "lessons", "L1-2.json"),
+      JSON.stringify({
+        lesson_id: "L1-2",
+        title: "Sơ đồ gợi ý bố cục",
+        article: {
+          description_markdown: "Xem ![sơ đồ](diagram:d_hint).",
+          diagrams: [
+            {
+              id: "d_hint",
+              alt: "Node lá rớt xuống hàng 1",
+              nodes: [
+                { id: "a", label: "Client", col: 0, row: 0 },
+                { id: "b", label: "Server", col: 0, row: 1 },
+              ],
+              edges: [{ from: "a", to: "b", label: "gọi", route: "straight", style: "solid", crossed: false }],
+            },
+          ],
+        },
+      }),
+    );
+
+    const repBlock = verifyLesson(tmp, "demo", "L1-1", true);
+    assert.equal(repBlock.passed, false);
+    assert.ok(repBlock.diagram_problems.length > 0);
+    assert.match(repBlock.diagram_problems[0], /hai node cùng ô/);
+    assert.match(repBlock.verification_markdown, /## Diagram Lint/);
+    assert.match(repBlock.verification_markdown, /status: fail — d_block: hai node cùng ô/);
+
+    const repHint = verifyLesson(tmp, "demo", "L1-2", true);
+    assert.equal(repHint.passed, true);
+    assert.deepEqual(repHint.diagram_problems, []);
+    assert.match(repHint.verification_markdown, /## Diagram Lint/);
+    assert.match(repHint.verification_markdown, /gợi ý bố cục — d_hint:/);
+    assert.doesNotMatch(repHint.verification_markdown, /## Diagram Lint[\s\S]*status:\s*fail/);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+  }
+});
+
+test("T8b: buildAgyArgs enforces step-scoped --settings, drops --dangerously-skip-permissions, and handles effort/model formatting", () => {
+  const curriculumArgs = buildAgyArgs({ model: "gemini-4-hydrogen", effort: "high" }, "curriculum");
+  assert.ok(!curriculumArgs.includes("--dangerously-skip-permissions"));
+  assert.ok(!curriculumArgs.includes("-p"));
+  assert.equal(curriculumArgs[curriculumArgs.indexOf("--model") + 1], "gemini-4-hydrogen");
+  assert.equal(curriculumArgs[curriculumArgs.indexOf("--effort") + 1], "high");
+  assert.equal(curriculumArgs[curriculumArgs.indexOf("--input-format") + 1], "stream-json");
+  assert.equal(curriculumArgs[curriculumArgs.indexOf("--output-format") + 1], "stream-json");
+  assert.match(curriculumArgs[curriculumArgs.indexOf("--settings") + 1], /agy-settings-readonly\.json$/);
+
+  for (const roStep of ["curriculum-review", "lesson-review", "course-review"]) {
+    const args = buildAgyArgs({ model: "gemini-4-hydrogen", effort: "medium" }, roStep);
+    assert.match(args[args.indexOf("--settings") + 1], /agy-settings-readonly\.json$/);
+  }
+  const briefHandoffArgs = buildAgyArgs({ model: "gemini-4-hydrogen", effort: "medium" }, "brief", { hasHandoff: true });
+  assert.match(briefHandoffArgs[briefHandoffArgs.indexOf("--settings") + 1], /agy-settings-readonly\.json$/);
+
+  const lessonArgs = buildAgyArgs({ model: "gemini-4-hydrogen", effort: "high" }, "lesson:quiz");
+  assert.match(lessonArgs[lessonArgs.indexOf("--settings") + 1], /agy-settings-lesson\.json$/);
+
+  assert.equal(fs.existsSync(path.join(REPO_ROOT, "scripts/course-manager/agy-settings-research.json")), false);
+
+  const suffixedArgs = buildAgyArgs({ model: "gemini-4-hydrogen-medium", effort: "medium" }, "curriculum");
+  assert.ok(!suffixedArgs.includes("--effort"));
+
+  assert.equal(resolveEffectiveAgyModel({ model: "gemini-4-hydrogen", effort: "high" }), "gemini-4-hydrogen-high");
+  assert.equal(resolveEffectiveAgyModel({ model: "gemini-4-hydrogen-medium", effort: "medium" }), "gemini-4-hydrogen-medium");
+  assert.equal(formatTargetModel({ provider: "agy", model: "gemini-4-hydrogen", effort: "medium" }), "gemini-4-hydrogen-medium");
+  assert.equal(formatTargetModel({ provider: "claude", model: "sonnet", effort: "high" }), "sonnet");
+});
+
+test("V-03: agy-settings-lesson.json command(regex:...) allows valid youtube-captions flags and blocks shell injection chars", () => {
+  const settingsPath = path.join(REPO_ROOT, "scripts/course-manager/agy-settings-lesson.json");
+  const settings = JSON.parse(fs.readFileSync(settingsPath, "utf8")) as {
+    permissions?: { allow?: string[] };
+  };
+  const cmdRule = (settings.permissions?.allow ?? []).find((r) => r.startsWith("command(regex:"));
+  assert.ok(cmdRule, "Phải có rule command(regex:...) trong agy-settings-lesson.json");
+  const pattern = cmdRule.slice("command(regex:".length, -1);
+  const re = new RegExp(pattern);
+
+  assert.equal(
+    re.test('deno run -A --no-config scripts/studio/youtube-captions.ts --url "https://www.youtube.com/watch?v=Z8F6FvMrN4o" --outline'),
+    true,
+  );
+  assert.equal(
+    re.test('deno run -A --no-config scripts/studio/youtube-captions.ts --url "https://www.youtube.com/watch?v=Z8F6FvMrN4o" --range 120-480'),
+    true,
+  );
+
+  for (const unsafe of [
+    "deno run -A --no-config scripts/studio/youtube-captions.ts --url `node -e x`",
+    "deno run -A --no-config scripts/studio/youtube-captions.ts --url $(whoami)",
+    "deno run -A --no-config scripts/studio/youtube-captions.ts --url x; ls",
+    "deno run -A --no-config scripts/studio/youtube-captions.ts --url x && ls",
+    "deno run -A --no-config scripts/studio/youtube-captions.ts --url x | cat",
+    "deno run -A --no-config scripts/studio/youtube-captions.ts --url x > out.txt",
+    "deno run -A --no-config scripts/studio/youtube-captions.ts --url x\necho pwn",
+  ]) {
+    assert.equal(re.test(unsafe), false, `Regex không được phép khớp lệnh có metacharacter: ${unsafe}`);
+  }
+});
+
+test("T8b (A.3): assertProviderSupportsStep blocks agy when WebFetch is required and allows non-WebFetch steps", async () => {
+  assert.throws(
+    () => assertProviderSupportsStep("agy", "research"),
+    (err: unknown) => typeof err === "object" && err !== null && /WebFetch/.test(String((err as { message?: unknown }).message)),
+  );
+  assert.throws(
+    () => assertProviderSupportsStep("agy", "brief", { hasHandoff: false }),
+    (err: unknown) => typeof err === "object" && err !== null && /WebFetch/.test(String((err as { message?: unknown }).message)),
+  );
+
+  assert.doesNotThrow(() => assertProviderSupportsStep("agy", "brief", { hasHandoff: true }));
+  for (const stepKey of ["curriculum", "curriculum-review", "lesson", "lesson:quiz", "lesson-review", "course-review"]) {
+    assert.doesNotThrow(() => assertProviderSupportsStep("agy", stepKey));
+  }
+
+  const profile = defaultAgentProfile();
+  profile.default_child = { provider: "agy", model: "gemini-4-hydrogen", effort: "medium" };
+  profile.steps.research = { provider: "agy", model: "gemini-4-hydrogen", effort: "medium" };
+  profile.steps.brief = { provider: "agy", model: "gemini-4-hydrogen", effort: "medium" };
+
+  await assert.rejects(
+    () => executeWithProfile(profile, "research", os.tmpdir(), "prompt", 1000, { hasHandoff: true }),
+    (err: unknown) =>
+      typeof err === "object" &&
+      err !== null &&
+      /Provider 'agy' không đáp ứng capability bắt buộc của bước 'research'/.test(String((err as { message?: unknown }).message)),
+  );
+  await assert.rejects(
+    () => executeWithProfile(profile, "brief", os.tmpdir(), "prompt", 1000, { hasHandoff: false }),
+    (err: unknown) =>
+      typeof err === "object" &&
+      err !== null &&
+      /Provider 'agy' không đáp ứng capability bắt buộc của bước 'brief'/.test(String((err as { message?: unknown }).message)),
+  );
+});
+
+test("T8b: parseAgyStreamOutput extracts stream-json response, usage tokens, and permission denials", () => {
+  const okStream = [
+    JSON.stringify({ event: "init", init: { model: "gemini-4-hydrogen" } }),
+    JSON.stringify({
+      event: "step_update",
+      step_update: {
+        step_index: 2,
+        state: "ERROR",
+        step_type: "tool",
+        tool_name: "edit_file",
+        tool_info: { error: { message: 'permission check failed for write_file "foo.txt": Permission denied' } },
+      },
+    }),
+    JSON.stringify({
+      event: "result",
+      result: {
+        status: "SUCCESS",
+        response: '{"verdict":"pass"}',
+        usage: { input_tokens: 100, output_tokens: 25, total_tokens: 125 },
+      },
+    }),
+  ].join("\n");
+
+  const parsedOk = parseAgyStreamOutput(okStream, "", "lesson-review");
+  assert.equal(parsedOk.rawText, '{"verdict":"pass"}');
+  assert.equal(parsedOk.tokens, 125);
+  assert.equal(parsedOk.resultError, null);
+  assert.deepEqual(parsedOk.permissionDenials.infoDenied, ["edit_file"]);
+  assert.deepEqual(parsedOk.permissionDenials.blockingDenied, []);
+
+  const cmdDeniedStream = [
+    JSON.stringify({
+      event: "step_update",
+      step_update: {
+        step_index: 2,
+        state: "ACTIVE",
+        step_type: "tool",
+        tool_name: "run_command",
+        tool_info: { parameters: { CommandLine: "deno run -A --no-config scripts/studio/youtube-captions.ts --url https://youtu.be/abc --outline" } },
+      },
+    }),
+    JSON.stringify({
+      event: "step_update",
+      step_update: { step_index: 2, state: "ERROR", step_type: "tool", tool_name: "run_command" },
+    }),
+    JSON.stringify({ event: "result", result: { status: "SUCCESS", response: "" } }),
+  ].join("\n");
+
+  const parsedCmdDenied = parseAgyStreamOutput(
+    cmdDeniedStream,
+    'jetski: no output produced — a tool required the "command" permission that headless mode cannot prompt for, so it was auto-denied.',
+    "lesson",
+  );
+  assert.deepEqual(parsedCmdDenied.permissionDenials.blockingDenied, ["Bash"]);
 });

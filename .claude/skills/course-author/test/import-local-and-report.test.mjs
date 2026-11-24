@@ -1210,3 +1210,89 @@ test("T7: planPhasedImport & filterCurriculumByProducedPhases xử lý đủ cá
     /ảnh hưởng tới lesson đã import với published=true \("L2-1"\)/,
   );
 });
+
+test("T8b: import-local - V-02 sơ đồ chỉ có gợi ý bố cục không throw và ghi diagram_hints; lỗi checkDiagram vẫn throw", () => {
+  // 1. Legacy dry-run với sơ đồ chỉ có layoutIssues (không lỗi checkDiagram) -> PASS & có diagram_hints
+  const tmpHint = fs.mkdtempSync(path.join(os.tmpdir(), "import-v02-hint-"));
+  try {
+    createFixture(tmpHint, { l2Verdict: "pass" });
+    fs.writeFileSync(
+      path.join(tmpHint, "lessons", "L1.json"),
+      JSON.stringify({
+        lesson_id: "L1",
+        title: "Bài 1 Đạt",
+        short_description: "Mô tả bài học có sơ đồ gợi ý bố cục",
+        article: {
+          description_markdown: "Xem ![sơ đồ luồng](diagram:d_hint).",
+          diagrams: [
+            {
+              id: "d_hint",
+              alt: "Client gọi Server rớt xuống hàng 1",
+              nodes: [
+                { id: "a", label: "Client", col: 0, row: 0 },
+                { id: "b", label: "Server", col: 0, row: 1 },
+              ],
+              edges: [{ from: "a", to: "b", label: "gọi", route: "straight", style: "solid", crossed: false }],
+            },
+          ],
+        },
+      }),
+    );
+
+    const out = execFileSync(
+      "deno",
+      ["run", "-A", "--no-config", IMPORT_SCRIPT, tmpHint, "--dry-run"],
+      { encoding: "utf8" },
+    );
+    const summaryMatch = out.match(/\{[\s\S]*?"dry_run":\s*true[\s\S]*?\n\}/);
+    assert.ok(summaryMatch, "Phải xuất JSON summary khi chỉ có gợi ý bố cục");
+    const summary = JSON.parse(summaryMatch[0]);
+    assert.ok(Array.isArray(summary.diagram_hints));
+    assert.equal(summary.diagram_hints.length, 1);
+    assert.equal(summary.diagram_hints[0].lesson_id, "L1");
+    assert.equal(summary.diagram_hints[0].diagram_id, "d_hint");
+    assert.ok(summary.diagram_hints[0].hints.length > 0);
+  } finally {
+    fs.rmSync(tmpHint, { recursive: true, force: true });
+  }
+
+  // 2. Sơ đồ có lỗi checkDiagram (hai node cùng ô) -> vẫn throw
+  const tmpErr = fs.mkdtempSync(path.join(os.tmpdir(), "import-v02-err-"));
+  try {
+    createFixture(tmpErr, { l2Verdict: "pass" });
+    fs.writeFileSync(
+      path.join(tmpErr, "lessons", "L1.json"),
+      JSON.stringify({
+        lesson_id: "L1",
+        title: "Bài 1 Lỗi sơ đồ",
+        short_description: "Mô tả bài học có sơ đồ lỗi",
+        article: {
+          description_markdown: "Xem ![sơ đồ lỗi](diagram:d_err).",
+          diagrams: [
+            {
+              id: "d_err",
+              alt: "Hai node trùng ô",
+              nodes: [
+                { id: "a", label: "Node A", col: 0, row: 0 },
+                { id: "b", label: "Node B", col: 0, row: 0 },
+              ],
+              edges: [{ from: "a", to: "b", label: "gọi", route: "straight", style: "solid", crossed: false }],
+            },
+          ],
+        },
+      }),
+    );
+
+    assert.throws(
+      () =>
+        execFileSync(
+          "deno",
+          ["run", "-A", "--no-config", IMPORT_SCRIPT, tmpErr, "--dry-run"],
+          { encoding: "utf8", stdio: "pipe" },
+        ),
+      /sơ đồ không hợp lệ.*hai node cùng ô/,
+    );
+  } finally {
+    fs.rmSync(tmpErr, { recursive: true, force: true });
+  }
+});

@@ -229,8 +229,12 @@ export interface RunOptions {
     timeoutMs: number,
     hooks?: {
       lessonType?: string;
+      hasHandoff?: boolean;
       onAttemptStart?: (target: AgentTarget) => void;
-      onAttemptError?: (target: AgentTarget, error: { message: string; is_rate_limit: boolean }) => void;
+      onAttemptError?: (
+        target: AgentTarget,
+        error: { message: string; is_rate_limit: boolean; permission_denials?: string[] },
+      ) => void;
     },
   ) => Promise<{
     provider: string;
@@ -239,6 +243,7 @@ export interface RunOptions {
     parsed_json: unknown;
     tokens: number | null;
     duration_ms: number;
+    permission_denials?: string[];
   }>;
 }
 
@@ -248,6 +253,7 @@ export interface StepTrace {
   model: string;
   result: string;
   detail: string;
+  permission_denials?: string[];
 }
 
 export interface LessonRunOutcome {
@@ -258,6 +264,7 @@ export interface LessonRunOutcome {
   needs_coordinator: boolean;
   coordinator_reason: string | null;
   traces: StepTrace[];
+  permission_denials?: string[];
 }
 
 export interface CourseRunOutcome {
@@ -276,6 +283,7 @@ export interface CourseStepOutcome {
   result: string;
   written_files: string[];
   lint_problems: string[];
+  permission_denials?: string[];
 }
 
 export interface RankedProposal {

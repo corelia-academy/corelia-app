@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { appendRunLog, executeWithProfile, mergeJsonPatch } from "./adapter.ts";
+import { appendRunLog, executeWithProfile, formatTargetModel, mergeJsonPatch } from "./adapter.ts";
 import {
   buildCourseStepBundle,
   buildPromptBundle,
@@ -150,15 +150,18 @@ async function executeLoggedAttempt(
   parsed_json: unknown;
   tokens: number | null;
   duration_ms: number;
+  permission_denials?: string[];
 }> {
   const executor = opts.execute ?? executeWithProfile;
   const fallbackTarget = resolveStepTarget(profile, stepKey, lessonType);
+  const hasHandoff = fs.existsSync(path.join(courseDir, "handoff.json"));
   let startedByHook = false;
   let erroredByHook = false;
 
   try {
     const res = await executor(profile, stepKey, repoRoot, prompt, opts.timeout_secs * 1000, {
       lessonType,
+      hasHandoff,
       onAttemptStart: (target: AgentTarget) => {
         startedByHook = true;
         appendRunLog(
@@ -166,20 +169,23 @@ async function executeLoggedAttempt(
           stepNum,
           lessonId,
           role,
-          `${target.provider}:${target.model}`,
+          `${target.provider}:${formatTargetModel(target)}`,
           "start",
         );
       },
-      onAttemptError: (target: AgentTarget) => {
+      onAttemptError: (target: AgentTarget, error) => {
         erroredByHook = true;
         appendRunLog(
           courseDir,
           stepNum,
           lessonId,
           role,
-          `${target.provider}:${target.model}`,
+          `${target.provider}:${formatTargetModel(target)}`,
           "end",
           "error",
+          null,
+          null,
+          error.permission_denials,
         );
       },
     });
@@ -195,13 +201,22 @@ async function executeLoggedAttempt(
     }
     return res;
   } catch (err) {
+    const errDenials =
+      typeof err === "object" &&
+      err !== null &&
+      "permission_denials" in err &&
+      Array.isArray((err as { permission_denials?: unknown }).permission_denials)
+        ? ((err as { permission_denials: unknown[] }).permission_denials.filter(
+            (x): x is string => typeof x === "string",
+          ))
+        : undefined;
     if (!startedByHook) {
       appendRunLog(
         courseDir,
         stepNum,
         lessonId,
         role,
-        `${fallbackTarget.provider}:${fallbackTarget.model}`,
+        `${fallbackTarget.provider}:${formatTargetModel(fallbackTarget)}`,
         "start",
       );
     }
@@ -211,9 +226,12 @@ async function executeLoggedAttempt(
         stepNum,
         lessonId,
         role,
-        `${fallbackTarget.provider}:${fallbackTarget.model}`,
+        `${fallbackTarget.provider}:${formatTargetModel(fallbackTarget)}`,
         "end",
         "error",
+        null,
+        null,
+        errDenials,
       );
     }
     const msg =
@@ -386,6 +404,7 @@ export async function runCourseStep(
     logResult,
     res.tokens,
     res.duration_ms,
+    res.permission_denials,
   );
 
   return {
@@ -397,6 +416,9 @@ export async function runCourseStep(
     result: logResult,
     written_files: writtenFiles,
     lint_problems: lintProblems,
+    ...(res.permission_denials && res.permission_denials.length > 0
+      ? { permission_denials: res.permission_denials }
+      : {}),
   };
 }
 
@@ -525,6 +547,7 @@ export async function runLesson(
       "ok",
       res.tokens,
       res.duration_ms,
+      res.permission_denials,
     );
     traces.push({
       phase: "write",
@@ -532,6 +555,9 @@ export async function runLesson(
       model: res.model,
       result: "ok",
       detail: `Đã viết ${lessonPath}`,
+      ...(res.permission_denials && res.permission_denials.length > 0
+        ? { permission_denials: res.permission_denials }
+        : {}),
     });
   }
 
@@ -601,6 +627,7 @@ export async function runLesson(
           vRep.passed ? "ok" : "needs_fix",
           res.tokens,
           res.duration_ms,
+          res.permission_denials,
         );
         traces.push({
           phase: `patch_lint_retry_${attempt}`,
@@ -610,6 +637,9 @@ export async function runLesson(
           detail: vRep.passed
             ? "Đã merge patch sửa lỗi lint/verify"
             : `Vẫn fail sau patch (${attempt}/2): ${machineErrors.join(" | ")}`,
+          ...(res.permission_denials && res.permission_denials.length > 0
+            ? { permission_denials: res.permission_denials }
+            : {}),
         });
         if (vRep.passed) break;
       }
@@ -667,6 +697,7 @@ export async function runLesson(
       effectiveOk ? "ok" : "needs_fix",
       revRes.tokens,
       revRes.duration_ms,
+      revRes.permission_denials,
     );
     cycles += 1;
     traces.push({
@@ -678,6 +709,9 @@ export async function runLesson(
         revLint.length === 0
           ? `verdict=${verdict}`
           : `verdict=${verdict}; review-lint: ${revLint.join(" | ")}`,
+      ...(revRes.permission_denials && revRes.permission_denials.length > 0
+        ? { permission_denials: revRes.permission_denials }
+        : {}),
     });
 
     if (effectiveOk) {
@@ -734,6 +768,7 @@ export async function runLesson(
       "ok",
       patchRes.tokens,
       patchRes.duration_ms,
+      patchRes.permission_denials,
     );
     traces.push({
       phase: `patch_cycle_${cycles}`,
@@ -741,8 +776,15 @@ export async function runLesson(
       model: patchRes.model,
       result: "ok",
       detail: "Đã merge patch sửa theo review",
+      ...(patchRes.permission_denials && patchRes.permission_denials.length > 0
+        ? { permission_denials: patchRes.permission_denials }
+        : {}),
     });
   }
+
+  const allDenials = Array.from(
+    new Set(traces.flatMap((t) => t.permission_denials ?? [])),
+  );
 
   return {
     lesson_id: lessonId,
@@ -752,6 +794,7 @@ export async function runLesson(
     needs_coordinator: needsCoordinator,
     coordinator_reason: coordinatorReason,
     traces,
+    ...(allDenials.length > 0 ? { permission_denials: allDenials } : {}),
   };
 }
 

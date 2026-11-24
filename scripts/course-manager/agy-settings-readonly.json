@@ -1,0 +1,16 @@
+{
+  "agentMode": "",
+  "enableTerminalSandbox": false,
+  "allowNonWorkspaceAccess": false,
+  "disableSlashCommands": true,
+  "permissions": {
+    "allow": [
+      "read_file(*)"
+    ],
+    "deny": [
+      "write_file(*)",
+      "mcp(*)"
+    ],
+    "ask": []
+  }
+}

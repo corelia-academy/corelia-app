@@ -1,0 +1,17 @@
+{
+  "agentMode": "",
+  "enableTerminalSandbox": false,
+  "allowNonWorkspaceAccess": false,
+  "disableSlashCommands": true,
+  "permissions": {
+    "allow": [
+      "read_file(*)",
+      "command(regex:^deno run -A --no-config scripts/studio/youtube-captions\\.ts(?:[ \\t]+[^;&|$<>()`\\r\\n]+)*$)"
+    ],
+    "deny": [
+      "write_file(*)",
+      "mcp(*)"
+    ],
+    "ask": []
+  }
+}

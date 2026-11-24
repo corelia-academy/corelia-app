@@ -653,13 +653,80 @@ export function findPendingTier2Steps(lesson: Record<string, unknown>): string[]
   return pending;
 }
 
+export interface DiagramLintReport {
+  status: "ok" | "issues" | "not_run";
+  blocking: string[];
+  hints: string[];
+  not_run_reason?: string;
+}
+
+/**
+ * Returns true for non-blocking layout/wording advice lines emitted by `diagram-lint.ts`.
+ */
+export function isDiagramHintLine(msg: string): boolean {
+  const t = msg.trim();
+  return (
+    /^node\s+".+"\s+đứng một mình ở hàng\s+\d+\s+chỉ vì rơi thẳng xuống từ\s+/i.test(t) ||
+    /^nhãn cạnh\s+".+"\s+lặp\s+\d+\s+lần;/i.test(t)
+  );
+}
+
+/**
+ * Splits `diagram-lint.ts` output into blocking drawability errors vs non-blocking layout hints.
+ */
+export function parseDiagramLintOutput(
+  stdout: string,
+  stderr: string,
+  exitOk: boolean,
+): DiagramLintReport {
+  const blocking: string[] = [];
+  const hints: string[] = [];
+  let currentDiagram = "";
+
+  for (const rawLine of stdout.split(/\r?\n/)) {
+    const headerMatch = rawLine.match(/·\s*([^:\r\n]+):\s*(?:ok)?\s*$/i);
+    if (headerMatch) {
+      currentDiagram = headerMatch[1].trim();
+      continue;
+    }
+    const bulletMatch = rawLine.match(/^\s*-\s+(.+)$/);
+    if (!bulletMatch) continue;
+    const msg = bulletMatch[1].trim();
+    const formatted = currentDiagram ? `${currentDiagram}: ${msg}` : msg;
+    if (isDiagramHintLine(msg)) {
+      hints.push(formatted);
+    } else {
+      blocking.push(formatted);
+    }
+  }
+
+  if (!exitOk && blocking.length === 0 && hints.length === 0) {
+    const fallbackLines = `${stderr}\n${stdout}`
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean);
+    blocking.push(...(fallbackLines.length > 0 ? fallbackLines : ["diagram-lint.ts thoát mã lỗi."]));
+  }
+
+  return {
+    status: blocking.length > 0 || hints.length > 0 ? "issues" : "ok",
+    blocking,
+    hints,
+  };
+}
+
 export function formatVerificationMarkdown(
   lessonId: string,
   lessonType: string,
   checks: readonly VerifyCheck[],
   lintProblems: readonly string[],
+  diagramLint?: DiagramLintReport | null,
 ): string {
-  const passed = !checks.some((c) => c.status === "fail") && lintProblems.length === 0;
+  const diagramBlockingCount = diagramLint?.blocking.length ?? 0;
+  const passed =
+    !checks.some((c) => c.status === "fail") &&
+    lintProblems.length === 0 &&
+    diagramBlockingCount === 0;
   const lines = [
     `# Verification Report: ${lessonId}`,
     "",
@@ -698,6 +765,25 @@ export function formatVerificationMarkdown(
       lines.push(`- status: fail — ${p}`);
     }
   }
+
+  if (diagramLint) {
+    lines.push("", "## Diagram Lint", "");
+    if (diagramLint.status === "not_run") {
+      lines.push(
+        `- \`diagram-lint\` [kiểm tĩnh] — not_run: ${diagramLint.not_run_reason || "chưa rõ lý do"}`,
+      );
+    } else if (diagramLint.blocking.length === 0 && diagramLint.hints.length === 0) {
+      lines.push("- Không phát hiện lỗi `diagram-lint.ts`.");
+    } else {
+      for (const b of diagramLint.blocking) {
+        lines.push(`- status: fail — ${b}`);
+      }
+      for (const h of diagramLint.hints) {
+        lines.push(`- gợi ý bố cục — ${h}`);
+      }
+    }
+  }
+
   lines.push("");
   return lines.join("\n");
 }
@@ -934,6 +1020,46 @@ export function verifyLesson(
     }
   }
 
+  const articleDiagrams =
+    lesson.article &&
+    typeof lesson.article === "object" &&
+    Array.isArray((lesson.article as { diagrams?: unknown }).diagrams)
+      ? ((lesson.article as { diagrams: unknown[] }).diagrams)
+      : [];
+  let diagramLint: DiagramLintReport | null = null;
+  if (articleDiagrams.length > 0) {
+    const diagramScript = path.join(repoRoot, "scripts", "studio", "diagram-lint.ts");
+    if (!fs.existsSync(diagramScript)) {
+      const reason = "Không tìm thấy scripts/studio/diagram-lint.ts.";
+      diagramLint = { status: "not_run", blocking: [], hints: [], not_run_reason: reason };
+      checks.push({ id: "diagram_lint", status: "not_run", kind: "static", detail: reason });
+    } else {
+      const deno = findExecutable(["deno.exe", "deno.cmd", "deno"]);
+      if (!deno) {
+        const reason = "Không tìm thấy `deno` để chạy diagram-lint.ts.";
+        diagramLint = { status: "not_run", blocking: [], hints: [], not_run_reason: reason };
+        checks.push({ id: "diagram_lint", status: "not_run", kind: "static", detail: reason });
+      } else {
+        const diagOut = runCmd(
+          deno,
+          ["run", "-A", "--no-config", diagramScript, lessonPath],
+          repoRoot,
+          undefined,
+          25_000,
+        );
+        if (diagOut.timedOut) {
+          diagramLint = {
+            status: "issues",
+            blocking: ["diagram-lint.ts vượt quá timeout."],
+            hints: [],
+          };
+        } else {
+          diagramLint = parseDiagramLintOutput(diagOut.stdout, diagOut.stderr, diagOut.exitOk);
+        }
+      }
+    }
+  }
+
   const verDir = path.join(courseDir, "verification");
   const verFilePath = path.join(verDir, `${lessonId}.md`);
   const preservedTier2 =
@@ -953,7 +1079,7 @@ export function verifyLesson(
     written_path = verFilePath;
     fs.writeFileSync(
       written_path,
-      appendTier2(formatVerificationMarkdown(lessonId, lessonType, checks, [])),
+      appendTier2(formatVerificationMarkdown(lessonId, lessonType, checks, [], diagramLint)),
       "utf8",
     );
   }
@@ -979,10 +1105,14 @@ export function verifyLesson(
     }
   }
 
-  const passed = !checks.some((c) => c.status === "fail") && lintProblems.length === 0;
+  const diagramProblems = diagramLint?.blocking ?? [];
+  const passed =
+    !checks.some((c) => c.status === "fail") &&
+    lintProblems.length === 0 &&
+    diagramProblems.length === 0;
   const notRun = checks.filter((c) => c.status === "not_run");
   const verification_markdown = appendTier2(
-    formatVerificationMarkdown(lessonId, lessonType, checks, lintProblems),
+    formatVerificationMarkdown(lessonId, lessonType, checks, lintProblems, diagramLint),
   );
 
   if (write && written_path) {
@@ -997,7 +1127,7 @@ export function verifyLesson(
     checks,
     not_run: notRun,
     lint_problems: lintProblems,
-    diagram_problems: [],
+    diagram_problems: diagramProblems,
     verification_markdown,
     written_path,
   };

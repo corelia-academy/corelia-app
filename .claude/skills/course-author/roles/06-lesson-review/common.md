@@ -13,7 +13,7 @@ Mỗi tiêu chí có đúng một mục trong `checks`:
 | `factual_accuracy` | Kiểm phát biểu thực tế, định nghĩa, kiến thức nền và hướng dẫn quyết định theo nguồn đã đọc; đối chiếu điều kiện, phạm vi và phản ví dụ liên quan, không chỉ khớp từ khóa. Phân biệt định nghĩa chung với đặc tính của nền tảng hoặc trường hợp cụ thể; không dùng video làm bằng chứng |
 | `tool_versions` | Phiên bản và công cụ khớp `tool_versions` và `stack_choice` |
 | `outcome_and_level` | Lesson dạy/kiểm đủ outcome của nó, đúng trình độ, dễ hiểu |
-| `frame_consistency` | Khóa có dùng `frame.md` (nếu các bài code dùng chung khung) hoặc bài kề: tên file/module, kiểu, biến thể, chữ ký, chuỗi in ra và import khớp `frame.md` (khi có khung) và các bài kề; code và output trong bài ghép được với bài trước (đặt file ghép thử nếu cần). Lệch làm người học viết hoặc đọc code không biên dịch hay ra output khác bài kề: `flow_violation`, `blocking`; chỉ lệch chữ: `minor` |
+| `frame_consistency` | Khóa có dùng `frame.md` (nếu các bài code dùng chung khung) hoặc bài kề: tên file/module, kiểu, biến thể, chữ ký, chuỗi in ra và import khớp `frame.md` (khi có khung) và các bài kề; kiểm tra code và output trong bài ghép được với bài trước bằng cách đọc bài kề và `frame.md`. Lệch làm người học viết hoặc đọc code không biên dịch hay ra output khác bài kề: `flow_violation`, `blocking`; chỉ lệch chữ: `minor` |
 | `verification` | Mọi bước có kết quả `pass`, hoặc `not_run` kèm lý do hợp lệ; kết quả trong bài khớp output thật |
 | `language` | Tiếng Việt rõ, thuật ngữ nhất quán, xưng hô `"mày"`, `"m"` không lọt (lint bỏ qua để tránh nhầm ký hiệu hoặc từ như "lông mày", "mày mò"), nhắc bài khác đúng nội dung ("nhãn trỏ nhầm bài"). Mã nội bộ, nhãn không có trong `labels.json` và xưng hô cấm (`"mình"`, `"tôi"`, `"chúng tôi"`, `"các em"`) do `lesson-lint.mjs` kiểm; reviewer không chấm lại |
 | `tone_and_flow` | Văn đọc như người hướng dẫn nói chuyện: câu đủ chủ vị, có từ nối giữa câu và đoạn, mỗi đoạn có câu mở và câu chuyển, nêu lý do trước thao tác. Không có chuỗi ba câu cụt liên tiếp, không có đoạn chỉ là danh sách cụt thiếu câu dẫn |
@@ -33,7 +33,7 @@ Luôn là `blocking`:
 - Bài `code_exercise` thiếu trường `reinforces` hoặc là bước dựng tính năng thay vì củng cố mô hình tư duy; bài không dùng `frame.md` thì bỏ qua lỗi lệch `frame.md`.
 - Khái niệm, cú pháp hoặc ký hiệu dùng mà chưa giải thích (gộp một issue, nêu từng tên).
 - Khối code người học thấy không có kết quả chạy thật, hoặc kết quả chỉ đúng một hệ điều hành/phiên bản mà bài không nói; ví dụ trong tóm lược video không có verification.
-- Bất kỳ dòng nào `scripts/lesson-lint.mjs` báo. Reviewer chạy lại script trên lesson trước khi kết luận.
+- Bất kỳ dòng lỗi nào của `scripts/lesson-lint.mjs` ghi trong `verification/<lesson_id>.md`. Reviewer đọc kết quả đó, không tự chạy lại script.
 
 Category `blocking` hợp lệ gồm cả `factual_inaccuracy`, `wrong_source`, `wrong_answer`, `missing_safety_warning`, `outcome_mismatch`, `flow_violation`, `unsupported_platform_format`, `verification_mismatch` như trước; các category còn lại (`insufficient_description`, `style_or_wording`, `other`) là `blocking` khi vi phạm danh sách trên, `minor` khi không.
 

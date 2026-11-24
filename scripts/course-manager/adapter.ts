@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { findExecutable, runCmd } from "./exec.ts";
 import { resolveStepTarget } from "./profile.ts";
 import type { AgentProfile, AgentTarget } from "./types.ts";
@@ -12,11 +13,240 @@ export interface ExecutionResult {
   parsed_json: unknown;
   tokens: number | null;
   duration_ms: number;
+  permission_denials?: string[];
 }
 
 export interface ExecutionError {
   message: string;
   is_rate_limit: boolean;
+  permission_denials?: string[];
+}
+
+export interface StepCapability {
+  allowed: readonly string[];
+  required: readonly string[];
+}
+
+export interface StepCapabilityOptions {
+  hasHandoff?: boolean;
+}
+
+const BASE_TOOLS = ["Read", "Glob", "Grep"] as const;
+const WEB_TOOLS = ["WebFetch", "WebSearch"] as const;
+const YOUTUBE_SEARCH_BASH = "Bash(deno run -A --no-config scripts/studio/youtube-search.ts:*)";
+const YOUTUBE_CAPTIONS_BASH = "Bash(deno run -A --no-config scripts/studio/youtube-captions.ts:*)";
+const CLAUDE_DISALLOWED_WRITE_TOOLS = "Edit,Write,MultiEdit,NotebookEdit";
+const FILE_WRITE_TOOL_NAMES = new Set([
+  "Edit",
+  "Write",
+  "MultiEdit",
+  "NotebookEdit",
+  "edit_file",
+  "write_file",
+]);
+
+const STEP_CAPABILITY_TABLE: Record<
+  string,
+  { allowed: readonly string[]; required: (opts?: StepCapabilityOptions) => readonly string[] }
+> = {
+  brief: {
+    allowed: [...BASE_TOOLS, ...WEB_TOOLS],
+    required: (opts) => (opts?.hasHandoff ? [] : [...WEB_TOOLS]),
+  },
+  research: {
+    allowed: [...BASE_TOOLS, ...WEB_TOOLS, YOUTUBE_SEARCH_BASH, YOUTUBE_CAPTIONS_BASH],
+    required: () => [...WEB_TOOLS, YOUTUBE_SEARCH_BASH, YOUTUBE_CAPTIONS_BASH],
+  },
+  curriculum: {
+    allowed: [...BASE_TOOLS],
+    required: () => [],
+  },
+  "curriculum-review": {
+    allowed: [...BASE_TOOLS],
+    required: () => [],
+  },
+  lesson: {
+    allowed: [...BASE_TOOLS, YOUTUBE_CAPTIONS_BASH],
+    required: () => [],
+  },
+  "lesson-review": {
+    allowed: [...BASE_TOOLS],
+    required: () => [],
+  },
+  "course-review": {
+    allowed: [...BASE_TOOLS],
+    required: () => [],
+  },
+};
+
+function canonicalCapabilityKey(stepKey: string): string {
+  const lower = stepKey.trim().toLowerCase();
+  if (lower.startsWith("lesson:")) return "lesson";
+  return lower;
+}
+
+/**
+ * Resolves allowed and required tool capabilities for a cm step key.
+ */
+export function getStepCapability(
+  stepKey: string,
+  options?: StepCapabilityOptions,
+): StepCapability {
+  const key = canonicalCapabilityKey(stepKey);
+  const entry = STEP_CAPABILITY_TABLE[key];
+  if (!entry) {
+    throw new Error(`Không có cấu hình capability cho bước '${stepKey}'.`);
+  }
+  return {
+    allowed: entry.allowed,
+    required: entry.required(options),
+  };
+}
+
+function isWebRule(rule: string): boolean {
+  return rule === "WebFetch" || rule === "WebSearch";
+}
+
+function isBashRule(rule: string): boolean {
+  return rule === "Bash" || rule.startsWith("Bash(");
+}
+
+/**
+ * Blocks providers that cannot grant required web or shell capabilities before invoking them.
+ */
+export function assertProviderSupportsStep(
+  provider: string,
+  stepKey: string,
+  options?: StepCapabilityOptions,
+): void {
+  const cap = getStepCapability(stepKey, options);
+  const needsWeb = cap.required.some(isWebRule);
+  const needsBash = cap.required.some(isBashRule);
+  if (!needsWeb && !needsBash) return;
+
+  if (provider === "agy" && cap.required.includes("WebFetch")) {
+    const err: ExecutionError = {
+      message: `Provider 'agy' không đáp ứng capability bắt buộc của bước '${stepKey}' (WebFetch): \`agy\` CLI hiện chỉ có \`search_web\` (search snippet), không có tool đọc trực tiếp URL (\`read_url_content\`/\`WebFetch\`).`,
+      is_rate_limit: false,
+    };
+    throw err;
+  }
+
+  if (provider === "litellm" || provider === "codex") {
+    const missingDesc = [
+      needsWeb ? "mạng (WebFetch/WebSearch)" : "",
+      needsBash ? "shell (Bash)" : "",
+    ]
+      .filter(Boolean)
+      .join(" và ");
+    const reason =
+      provider === "litellm"
+        ? "không hỗ trợ tool"
+        : "chế độ `--sandbox read-only` không có mạng và không có allowlist theo lệnh";
+    const err: ExecutionError = {
+      message: `Provider '${provider}' không đáp ứng capability bắt buộc của bước '${stepKey}' (${missingDesc}): ${reason}.`,
+      is_rate_limit: false,
+    };
+    throw err;
+  }
+}
+
+/**
+ * Builds `claude -p` CLI arguments enforcing `dontAsk` with per-step `--allowedTools`.
+ */
+export function buildClaudeArgs(
+  target: Pick<AgentTarget, "model" | "effort">,
+  stepKey: string,
+  options?: StepCapabilityOptions,
+): string[] {
+  const cap = getStepCapability(stepKey, options);
+  const args = [
+    "-p",
+    "--model",
+    target.model,
+    "--output-format",
+    "json",
+    "--permission-mode",
+    "dontAsk",
+    "--disallowedTools",
+    CLAUDE_DISALLOWED_WRITE_TOOLS,
+    "--allowedTools",
+    cap.allowed.join(","),
+  ];
+  if (target.effort) {
+    args.push("--effort", target.effort);
+  }
+  return args;
+}
+
+function matchesToolRule(rule: string, toolName: string, toolInput: unknown): boolean {
+  const bashPrefix = rule.match(/^Bash\((.+):\*\)$/);
+  if (bashPrefix) {
+    if (toolName !== "Bash") return false;
+    if (isPlainObject(toolInput) && typeof toolInput.command === "string") {
+      return toolInput.command.trimStart().startsWith(bashPrefix[1]);
+    }
+    return true;
+  }
+  return rule === toolName;
+}
+
+export interface PermissionDenialClassification {
+  deniedTools: string[];
+  blockingDenied: string[];
+  infoDenied: string[];
+}
+
+/**
+ * Classifies Claude `permission_denials` entries into blocking denials (required/allowed tools) vs log-only denials.
+ */
+export function classifyPermissionDenials(
+  rawDenials: unknown,
+  stepKey: string,
+  options?: StepCapabilityOptions,
+): PermissionDenialClassification {
+  if (!Array.isArray(rawDenials) || rawDenials.length === 0) {
+    return { deniedTools: [], blockingDenied: [], infoDenied: [] };
+  }
+
+  const cap = getStepCapability(stepKey, options);
+  const deniedSet = new Set<string>();
+  const blockingSet = new Set<string>();
+  const infoSet = new Set<string>();
+
+  for (const item of rawDenials) {
+    let toolName = "";
+    let toolInput: unknown;
+    if (typeof item === "string") {
+      toolName = item.trim();
+    } else if (isPlainObject(item)) {
+      const candidate = item.tool_name ?? item.toolName ?? item.name;
+      if (typeof candidate === "string") toolName = candidate.trim();
+      toolInput = item.tool_input ?? item.toolInput ?? item.input;
+    }
+    if (!toolName) continue;
+
+    deniedSet.add(toolName);
+
+    if (FILE_WRITE_TOOL_NAMES.has(toolName)) {
+      infoSet.add(toolName);
+      continue;
+    }
+
+    const isRequired = cap.required.some((r) => matchesToolRule(r, toolName, toolInput));
+    const isAllowed = cap.allowed.some((r) => matchesToolRule(r, toolName, toolInput));
+    if (isRequired || isAllowed) {
+      blockingSet.add(toolName);
+    } else {
+      infoSet.add(toolName);
+    }
+  }
+
+  return {
+    deniedTools: Array.from(deniedSet),
+    blockingDenied: Array.from(blockingSet),
+    infoDenied: Array.from(infoSet),
+  };
 }
 
 function isRateLimitError(text: string): boolean {
@@ -129,30 +359,67 @@ export function mergeJsonPatch(target: unknown, patch: unknown): unknown {
   return base;
 }
 
+export interface ParsedClaudeOutput {
+  rawText: string;
+  tokens: number | null;
+  permissionDenials: PermissionDenialClassification;
+}
+
+/**
+ * Parses `claude -p --output-format json` stdout, extracting result text, token sum, and classified `permission_denials`.
+ */
+export function parseClaudeJsonOutput(
+  stdout: string,
+  stepKey: string,
+  options?: StepCapabilityOptions,
+): ParsedClaudeOutput {
+  let rawText = stdout;
+  let tokens: number | null = null;
+  let rawDenials: unknown;
+
+  try {
+    const outer = JSON.parse(stdout) as {
+      result?: unknown;
+      usage?: { input_tokens?: number; output_tokens?: number };
+      permission_denials?: unknown;
+    };
+    if (typeof outer.result === "string") {
+      rawText = outer.result;
+    } else if (outer.result !== undefined) {
+      rawText = JSON.stringify(outer.result);
+    }
+    if (
+      outer.usage &&
+      (typeof outer.usage.input_tokens === "number" ||
+        typeof outer.usage.output_tokens === "number")
+    ) {
+      tokens = (outer.usage.input_tokens ?? 0) + (outer.usage.output_tokens ?? 0);
+    }
+    rawDenials = outer.permission_denials;
+  } catch {
+    // plain text fallback
+  }
+
+  return {
+    rawText,
+    tokens,
+    permissionDenials: classifyPermissionDenials(rawDenials, stepKey, options),
+  };
+}
+
 function runClaude(
   target: AgentTarget,
   cwd: string,
   prompt: string,
   timeoutMs: number,
+  stepKey: string,
+  options?: StepCapabilityOptions,
 ): ExecutionResult {
   const exe = findExecutable(["claude.exe", "claude.cmd", "claude"]);
   if (!exe) {
     throw { message: "Không tìm thấy `claude` CLI trong PATH.", is_rate_limit: false };
   }
-  const args = [
-    "-p",
-    "--model",
-    target.model,
-    "--output-format",
-    "json",
-    "--permission-mode",
-    "dontAsk",
-    "--disallowedTools",
-    "Edit,Write,MultiEdit,NotebookEdit",
-  ];
-  if (target.effort) {
-    args.push("--effort", target.effort);
-  }
+  const args = buildClaudeArgs(target, stepKey, options);
 
   const started = Date.now();
   const out = runCmd(exe, args, cwd, prompt, timeoutMs);
@@ -169,46 +436,38 @@ function runClaude(
     };
   }
 
-  let rawText = out.stdout;
-  let tokens: number | null = null;
-  try {
-    const outer = JSON.parse(out.stdout) as {
-      result?: unknown;
-      usage?: { input_tokens?: number; output_tokens?: number };
+  const parsedOuter = parseClaudeJsonOutput(out.stdout, stepKey, options);
+  const { deniedTools, blockingDenied } = parsedOuter.permissionDenials;
+
+  if (blockingDenied.length > 0) {
+    const err: ExecutionError = {
+      message: `Tool được cấp/bắt buộc bị từ chối ở bước '${stepKey}' (claude dontAsk): ${blockingDenied.join(", ")}.`,
+      is_rate_limit: false,
+      permission_denials: deniedTools,
     };
-    if (typeof outer.result === "string") {
-      rawText = outer.result;
-    } else if (outer.result !== undefined) {
-      rawText = JSON.stringify(outer.result);
-    }
-    if (
-      outer.usage &&
-      (typeof outer.usage.input_tokens === "number" ||
-        typeof outer.usage.output_tokens === "number")
-    ) {
-      tokens = (outer.usage.input_tokens ?? 0) + (outer.usage.output_tokens ?? 0);
-    }
-  } catch {
-    // plain text fallback
+    throw err;
   }
 
   let parsed_json: unknown;
   try {
-    parsed_json = extractJson(rawText);
+    parsed_json = extractJson(parsedOuter.rawText);
   } catch (err) {
-    throw {
+    const execErr: ExecutionError = {
       message: err instanceof Error ? err.message : String(err),
       is_rate_limit: false,
+      ...(deniedTools.length > 0 ? { permission_denials: deniedTools } : {}),
     };
+    throw execErr;
   }
 
   return {
     provider: "claude",
     model: target.model,
-    raw_output: rawText,
+    raw_output: parsedOuter.rawText,
     parsed_json,
-    tokens,
+    tokens: parsedOuter.tokens,
     duration_ms,
+    ...(deniedTools.length > 0 ? { permission_denials: deniedTools } : {}),
   };
 }
 
@@ -283,30 +542,224 @@ function runCodex(
   };
 }
 
+/**
+ * Resolves the effective model identifier passed/recorded for an `agy` target (including effort level).
+ */
+export function resolveEffectiveAgyModel(
+  target: Pick<AgentTarget, "model" | "effort">,
+): string {
+  if (target.effort && !target.model.endsWith(`-${target.effort}`)) {
+    return `${target.model}-${target.effort}`;
+  }
+  return target.model;
+}
+
+/**
+ * Formats provider:model string for run-log entries consistently with actual CLI execution.
+ */
+export function formatTargetModel(
+  target: Pick<AgentTarget, "provider" | "model" | "effort">,
+): string {
+  return target.provider === "agy" ? resolveEffectiveAgyModel(target) : target.model;
+}
+
+/**
+ * Selects the narrowest static repo `--settings` JSON file for an `agy` step based on capability rules.
+ */
+export function selectAgySettingsFile(
+  stepKey: string,
+  options?: StepCapabilityOptions,
+): string {
+  const cap = getStepCapability(stepKey, options);
+  const hasYtCaptions = cap.allowed.some((r) => r.includes("youtube-captions.ts"));
+  const filename = hasYtCaptions ? "agy-settings-lesson.json" : "agy-settings-readonly.json";
+  return path.join(path.dirname(fileURLToPath(import.meta.url)), filename);
+}
+
+/**
+ * Builds `agy` headless CLI arguments using stream-json transport and step-scoped `--settings`.
+ */
+export function buildAgyArgs(
+  target: Pick<AgentTarget, "model" | "effort">,
+  stepKey: string,
+  options?: StepCapabilityOptions,
+): string[] {
+  const settingsFile = selectAgySettingsFile(stepKey, options);
+  const args = [
+    "--model",
+    target.model,
+    "--input-format",
+    "stream-json",
+    "--output-format",
+    "stream-json",
+    "--settings",
+    settingsFile,
+  ];
+  if (target.effort && !target.model.endsWith(`-${target.effort}`)) {
+    args.push("--effort", target.effort);
+  }
+  return args;
+}
+
+export function formatAgyStreamInput(prompt: string): string {
+  return `${JSON.stringify({ event: "user", message: { content: prompt } })}\n`;
+}
+
+export interface ParsedAgyOutput {
+  rawText: string;
+  tokens: number | null;
+  resultError: string | null;
+  permissionDenials: PermissionDenialClassification;
+}
+
+/**
+ * Parses `agy --output-format stream-json` NDJSON output and stderr permission denials.
+ */
+export function parseAgyStreamOutput(
+  stdout: string,
+  stderr: string,
+  stepKey: string,
+  options?: StepCapabilityOptions,
+): ParsedAgyOutput {
+  let rawText = stdout;
+  let tokens: number | null = null;
+  let resultError: string | null = null;
+  const rawDenials: unknown[] = [];
+  const activeCommands = new Map<number, string>();
+  let lastCommand: string | undefined;
+  let sawResult = false;
+  let hasBashDenial = false;
+
+  const extractUsageTokens = (usage: unknown): number | null => {
+    if (!isPlainObject(usage)) return null;
+    if (typeof usage.total_tokens === "number") return usage.total_tokens;
+    if (typeof usage.input_tokens === "number" || typeof usage.output_tokens === "number") {
+      return (typeof usage.input_tokens === "number" ? usage.input_tokens : 0) +
+        (typeof usage.output_tokens === "number" ? usage.output_tokens : 0);
+    }
+    return null;
+  };
+
+  for (const line of stdout.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    let obj: Record<string, unknown>;
+    try {
+      const parsed = JSON.parse(trimmed);
+      if (!isPlainObject(parsed)) continue;
+      obj = parsed;
+    } catch {
+      continue;
+    }
+
+    if (obj.event === "step_update" && isPlainObject(obj.step_update)) {
+      const su = obj.step_update;
+      const stepIdx = typeof su.step_index === "number" ? su.step_index : -1;
+      const toolName = typeof su.tool_name === "string" ? su.tool_name : "";
+      const toolInfo = isPlainObject(su.tool_info) ? su.tool_info : undefined;
+      if (su.step_type === "tool" && toolName === "run_command" && toolInfo && isPlainObject(toolInfo.parameters)) {
+        const cmd = toolInfo.parameters.CommandLine;
+        if (typeof cmd === "string") {
+          lastCommand = cmd;
+          if (stepIdx >= 0) activeCommands.set(stepIdx, cmd);
+        }
+      }
+      if (su.step_type === "tool" && su.state === "ERROR" && toolName) {
+        const errObj = toolInfo && isPlainObject(toolInfo.error) ? toolInfo.error : undefined;
+        const errMsg = typeof errObj?.message === "string" ? errObj.message : "";
+        if (/permission check failed|Permission denied/i.test(errMsg)) {
+          if (toolName === "run_command") {
+            const cmd = (stepIdx >= 0 ? activeCommands.get(stepIdx) : undefined) ?? lastCommand;
+            rawDenials.push({
+              tool_name: "Bash",
+              ...(cmd ? { tool_input: { command: cmd } } : {}),
+            });
+            hasBashDenial = true;
+          } else {
+            rawDenials.push(toolName);
+          }
+        }
+      }
+      continue;
+    }
+
+    if (obj.event === "result" && isPlainObject(obj.result)) {
+      sawResult = true;
+      const res = obj.result;
+      if (typeof res.response === "string") {
+        rawText = res.response;
+      } else if (typeof res.result === "string") {
+        rawText = res.result;
+      } else if (res.response !== undefined) {
+        rawText = JSON.stringify(res.response);
+      }
+      tokens = extractUsageTokens(res.usage) ?? tokens;
+      if (res.status === "ERROR") {
+        resultError =
+          typeof res.error === "string"
+            ? res.error
+            : res.error !== undefined
+              ? JSON.stringify(res.error)
+              : "agy trả về status ERROR.";
+      }
+      if (Array.isArray(res.permission_denials)) {
+        rawDenials.push(...res.permission_denials);
+      }
+      continue;
+    }
+
+    if (!sawResult && ("response" in obj || "result" in obj)) {
+      if (typeof obj.response === "string") rawText = obj.response;
+      else if (typeof obj.result === "string") rawText = obj.result;
+      tokens = extractUsageTokens(obj.usage) ?? tokens;
+      if (Array.isArray(obj.permission_denials)) {
+        rawDenials.push(...obj.permission_denials);
+      }
+    }
+  }
+
+  const autoDeniedRe = /a tool required the "([^"]+)" permission that headless mode cannot prompt for, so it was auto-denied/gi;
+  for (const m of stderr.matchAll(autoDeniedRe)) {
+    const perm = (m[1] ?? "").trim();
+    if (!perm) continue;
+    if (perm.toLowerCase() === "command") {
+      if (!hasBashDenial) {
+        rawDenials.push({
+          tool_name: "Bash",
+          ...(lastCommand ? { tool_input: { command: lastCommand } } : {}),
+        });
+        hasBashDenial = true;
+      }
+    } else {
+      rawDenials.push(perm);
+    }
+  }
+
+  return {
+    rawText,
+    tokens,
+    resultError,
+    permissionDenials: classifyPermissionDenials(rawDenials, stepKey, options),
+  };
+}
+
 function runAgy(
   target: AgentTarget,
   cwd: string,
   prompt: string,
   timeoutMs: number,
+  stepKey: string,
+  options?: StepCapabilityOptions,
 ): ExecutionResult {
   const exe = findExecutable(["agy.exe", "agy.cmd", "agy"]);
   if (!exe) {
     throw { message: "Không tìm thấy `agy` CLI trong PATH.", is_rate_limit: false };
   }
-  const args = [
-    "-p",
-    "--model",
-    target.model,
-    "--output-format",
-    "json",
-    "--dangerously-skip-permissions",
-  ];
-  if (target.effort) {
-    args.push("--effort", target.effort);
-  }
+  const args = buildAgyArgs(target, stepKey, options);
+  const stdinPayload = formatAgyStreamInput(prompt);
 
   const started = Date.now();
-  const out = runCmd(exe, args, cwd, prompt, timeoutMs);
+  const out = runCmd(exe, args, cwd, stdinPayload, timeoutMs);
   const duration_ms = Date.now() - started;
 
   if (out.timedOut) {
@@ -320,42 +773,56 @@ function runAgy(
     };
   }
 
-  let rawText = out.stdout;
-  let tokens: number | null = null;
-  try {
-    const outer = JSON.parse(out.stdout) as {
-      result?: unknown;
-      usage?: { input_tokens?: number; output_tokens?: number };
+  const parsedOuter = parseAgyStreamOutput(out.stdout, out.stderr, stepKey, options);
+  const { deniedTools, blockingDenied } = parsedOuter.permissionDenials;
+
+  if (blockingDenied.length > 0) {
+    const err: ExecutionError = {
+      message: `Tool được cấp/bắt buộc bị từ chối ở bước '${stepKey}' (agy): ${blockingDenied.join(", ")}.`,
+      is_rate_limit: false,
+      permission_denials: deniedTools,
     };
-    if (typeof outer.result === "string") rawText = outer.result;
-    if (
-      outer.usage &&
-      (typeof outer.usage.input_tokens === "number" ||
-        typeof outer.usage.output_tokens === "number")
-    ) {
-      tokens = (outer.usage.input_tokens ?? 0) + (outer.usage.output_tokens ?? 0);
-    }
-  } catch {
-    // ignore wrapper parse error
+    throw err;
+  }
+
+  if (parsedOuter.resultError) {
+    const err: ExecutionError = {
+      message: `agy lỗi ở bước '${stepKey}': ${parsedOuter.resultError}`,
+      is_rate_limit: isRateLimitError(`${parsedOuter.resultError}\n${out.stderr}`),
+      ...(deniedTools.length > 0 ? { permission_denials: deniedTools } : {}),
+    };
+    throw err;
+  }
+
+  if (!parsedOuter.rawText.trim() && deniedTools.length > 0) {
+    const err: ExecutionError = {
+      message: `Tool bị từ chối ở bước '${stepKey}' (agy headless auto-denied): ${deniedTools.join(", ")}.`,
+      is_rate_limit: false,
+      permission_denials: deniedTools,
+    };
+    throw err;
   }
 
   let parsed_json: unknown;
   try {
-    parsed_json = extractJson(rawText);
+    parsed_json = extractJson(parsedOuter.rawText);
   } catch (err) {
-    throw {
+    const execErr: ExecutionError = {
       message: err instanceof Error ? err.message : String(err),
       is_rate_limit: false,
+      ...(deniedTools.length > 0 ? { permission_denials: deniedTools } : {}),
     };
+    throw execErr;
   }
 
   return {
     provider: "agy",
-    model: target.model,
-    raw_output: rawText,
+    model: resolveEffectiveAgyModel(target),
+    raw_output: parsedOuter.rawText,
     parsed_json,
-    tokens,
+    tokens: parsedOuter.tokens,
     duration_ms,
+    ...(deniedTools.length > 0 ? { permission_denials: deniedTools } : {}),
   };
 }
 
@@ -430,14 +897,17 @@ async function executeTarget(
   cwd: string,
   prompt: string,
   timeoutMs: number,
+  stepKey: string,
+  options?: StepCapabilityOptions,
 ): Promise<ExecutionResult> {
+  assertProviderSupportsStep(target.provider, stepKey, options);
   switch (target.provider) {
     case "claude":
-      return runClaude(target, cwd, prompt, timeoutMs);
+      return runClaude(target, cwd, prompt, timeoutMs, stepKey, options);
     case "codex":
       return runCodex(target, cwd, prompt, timeoutMs);
     case "agy":
-      return runAgy(target, cwd, prompt, timeoutMs);
+      return runAgy(target, cwd, prompt, timeoutMs, stepKey, options);
     case "litellm":
       return runLiteLlm(profile.litellm_url, target, prompt, timeoutMs);
     default:
@@ -450,6 +920,7 @@ async function executeTarget(
 
 export interface ExecuteProfileHooks {
   lessonType?: string;
+  hasHandoff?: boolean;
   onAttemptStart?: (target: AgentTarget) => void;
   onAttemptError?: (target: AgentTarget, error: ExecutionError) => void;
 }
@@ -466,10 +937,11 @@ export async function executeWithProfile(
     typeof hooksOrLessonType === "string"
       ? { lessonType: hooksOrLessonType }
       : (hooksOrLessonType ?? {});
+  const capOptions: StepCapabilityOptions = { hasHandoff: hooks.hasHandoff };
   const primary = resolveStepTarget(profile, stepKey, hooks.lessonType);
   hooks.onAttemptStart?.(primary);
   try {
-    return await executeTarget(profile, primary, cwd, prompt, timeoutMs);
+    return await executeTarget(profile, primary, cwd, prompt, timeoutMs, stepKey, capOptions);
   } catch (err) {
     const execErr = err as ExecutionError;
     hooks.onAttemptError?.(primary, execErr);
@@ -482,7 +954,7 @@ export async function executeWithProfile(
       };
       hooks.onAttemptStart?.(fbTarget);
       try {
-        return await executeTarget(profile, fbTarget, cwd, prompt, timeoutMs);
+        return await executeTarget(profile, fbTarget, cwd, prompt, timeoutMs, stepKey, capOptions);
       } catch (fbErr) {
         hooks.onAttemptError?.(fbTarget, fbErr as ExecutionError);
         throw fbErr;
@@ -502,6 +974,7 @@ export function appendRunLog(
   result?: string,
   tokens?: number | null,
   durationMs?: number | null,
+  permissionDenials?: readonly string[],
 ): void {
   fs.mkdirSync(courseDir, { recursive: true });
   const logPath = path.join(courseDir, "run-log.jsonl");
@@ -517,5 +990,8 @@ export function appendRunLog(
   if (result !== undefined) entry.result = result;
   if (tokens !== undefined && tokens !== null) entry.tokens = tokens;
   if (durationMs !== undefined && durationMs !== null) entry.duration_ms = durationMs;
+  if (permissionDenials && permissionDenials.length > 0) {
+    entry.permission_denials = [...permissionDenials];
+  }
   fs.appendFileSync(logPath, `${JSON.stringify(entry)}\n`, "utf8");
 }

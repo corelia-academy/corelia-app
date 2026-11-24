@@ -294,6 +294,7 @@ async function main(): Promise<void> {
     );
     for (const c of rep.checks) console.log(`[${c.status}] ${c.id} — ${c.detail}`);
     for (const p of rep.lint_problems) console.log(`[lint] ${p}`);
+    for (const d of rep.diagram_problems) console.log(`[diagram] ${d}`);
     return;
   }
 
@@ -324,6 +325,9 @@ async function main(): Promise<void> {
       );
       for (const f of out.written_files) console.log(`  file: ${f}`);
       for (const p of out.lint_problems) console.log(`  [lint] ${p}`);
+      if (out.permission_denials && out.permission_denials.length > 0) {
+        console.log(`  [permission_denials] ${out.permission_denials.join(", ")}`);
+      }
     }
     return;
   }
@@ -340,7 +344,11 @@ async function main(): Promise<void> {
         `=== RUN ${out.lesson_id} -> ${out.final_status} (cycles=${out.cycles_used}) ===`,
       );
       for (const t of out.traces) {
-        console.log(`[${t.phase}] ${t.provider}:${t.model} -> ${t.result} | ${t.detail}`);
+        const deniedSuffix =
+          t.permission_denials && t.permission_denials.length > 0
+            ? ` [permission_denials: ${t.permission_denials.join(", ")}]`
+            : "";
+        console.log(`[${t.phase}] ${t.provider}:${t.model} -> ${t.result} | ${t.detail}${deniedSuffix}`);
       }
       if (out.coordinator_reason) console.log(`[COORDINATOR] ${out.coordinator_reason}`);
     }
@@ -357,7 +365,11 @@ async function main(): Promise<void> {
     } else {
       console.log(`=== RUN COURSE ${out.slug} processed=${out.processed.length} ===`);
       for (const l of out.processed) {
-        console.log(`  ${l.lesson_id}: ${l.final_status} (cycles=${l.cycles_used})`);
+        const deniedSuffix =
+          l.permission_denials && l.permission_denials.length > 0
+            ? ` [permission_denials: ${l.permission_denials.join(", ")}]`
+            : "";
+        console.log(`  ${l.lesson_id}: ${l.final_status} (cycles=${l.cycles_used})${deniedSuffix}`);
       }
       if (out.halted_reason) console.log(`[HALTED] ${out.halted_reason}`);
     }

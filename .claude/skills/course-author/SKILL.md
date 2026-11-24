@@ -123,18 +123,18 @@ Cấu hình mặc định trong `scripts/course-manager/profile.ts` (`defaultAge
 
 ### Chế độ 1 model (`hydrogen`) — quy ước gọi child `medium` / `high`
 
-Khi chạy trên một model duy nhất (`hydrogen` / Gemini 4 Hydrogen), toàn bộ Coordinator và mọi Child dùng chung `hydrogen` (trên Antigravity truyền `Model: "inherit"` khi gọi `invoke_subagent`, không tự hạ xuống `flash`/`flash_lite` trừ khi user yêu cầu). Thay vì dùng `low`/`xhigh`, chỉ dùng hai mức effort **`medium`** và **`high`** theo vai trò:
+Khi chạy trên một model duy nhất (`hydrogen` / Gemini 4 Hydrogen), Coordinator và mọi Child dùng `hydrogen` (trên Antigravity truyền `Model: "inherit"` khi gọi `invoke_subagent`, không tự hạ xuống `flash`/`flash_lite` trừ khi user yêu cầu), ngoại trừ bước research chạy `haiku` qua `claude` vì `agy` CLI không có tool đọc trực tiếp URL mà research phải đọc nguồn chính thức. Thay vì dùng `low`/`xhigh`, chỉ dùng hai mức effort **`medium`** và **`high`** theo vai trò, ngoại lệ bước research dùng **`xhigh`** trên `claude`:
 
-| Vai trò | Model | Effort (`hydrogen`) | Lý do phân mức |
+| Vai trò | Model | Effort | Lý do phân mức |
 |---|---|---|---|
 | Coordinator (session) | `hydrogen` | `medium` | Điều phối luồng, chạy lint scripts, kiểm tra định dạng |
 | Bước 1: metadata, brief | `hydrogen` | `medium` | Trích xuất cấu trúc từ handoff/catalog |
-| Bước 2: research | `hydrogen` | `medium` | Chạy `youtube-search.ts`, `youtube-captions.ts`, đọc nguồn và phân loại `fit` |
+| Bước 2: research | `haiku` (`claude`) | `xhigh` | `agy` CLI không có tool đọc trực tiếp URL, mà research phải đọc nguồn chính thức |
 | Bước 3: curriculum | `hydrogen` | `high` | Thiết kế cấu trúc, `outcomes`, `mental_models`, `code_exercise` và `final_assignment` |
 | Bước 4: review curriculum | `hydrogen` | `high` | Cổng kiến trúc chặn lỗi flow/format trước khi sinh bài |
 | Bước 5: viết lesson | `hydrogen` | `high` | Viết bài dạy đầy đủ, ví dụ chạy thật, sơ đồ, blank/test `code_exercise`, quiz |
 | Bước 5 (Tầng 2): chạy kiểm chứng (`## Tầng 2` trong `verification/<id>.md`) | `hydrogen` | `medium` | Chạy các bước `tier: 2` có `not_run_reason == null` và ghi output thật vào mục `## Tầng 2` |
-| Bước 6: review lesson | `hydrogen` | `medium` | Đối chiếu từng tiêu chí cố định trên 1 lesson và file verification |
+| Bước 6: review lesson | `hydrogen` | `high` | Đối chiếu từng tiêu chí cố định trên 1 lesson và file verification |
 | Bước 7: review cấp khóa | `hydrogen` | `high` | Tổng hợp chéo toàn khóa qua digest, bắt mâu thuẫn và sai thứ tự khái niệm |
 
 - Nếu nền tảng hỗ trợ chỉ định effort theo từng child: truyền đúng `medium` hoặc `high` như bảng trên và ghi `<model>` vào `run-log.jsonl` dưới dạng `hydrogen-medium` / `hydrogen-high`.
