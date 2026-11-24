@@ -1,6 +1,14 @@
 import fs from "node:fs";
 import path from "node:path";
 import { findExecutable, runCmd } from "./exec.ts";
+import {
+  assertActivePhase,
+  collectUsedCurriculumIds,
+  collectUsedResearchIds,
+  getPhaseLessonIds,
+  mergeCurriculumPhases,
+  resolveCoursePhaseState,
+} from "./phase.ts";
 import type { ContextMode, CourseStepKind, PatchDiffEntry, PatchRecord, PromptBundle } from "./types.ts";
 
 function isPlainObj(v: unknown): v is Record<string, unknown> {
@@ -276,9 +284,185 @@ export function buildCourseStepBundle(
 
   const principles = readOptional(path.join(skillDir, "references", "principles.md"));
   const platform = readOptional(path.join(skillDir, "references", "platform.md"));
+  const phaseState = resolveCoursePhaseState(repoRoot, slug);
+  const isPhasedStep = phaseState.mode === "phased" && step !== "brief";
 
+  let bundleName = `step-${step}.md`;
   const parts: string[] = [];
-  if (step === "brief") {
+
+  if (isPhasedStep) {
+    const active = assertActivePhase(phaseState, slug);
+    const currentPhase = active.current_phase!;
+    const phaseId = currentPhase.id;
+    const previousPhases = active.phases.slice(0, active.current_phase_index);
+    const isLastPhase = active.is_last_phase;
+    bundleName = `step-${step}-${phaseId}.md`;
+
+    if (step === "research") {
+      const role = readOptional(path.join(skillDir, "roles", "02-research.md"));
+      const brief = readOptional(path.join(courseDir, "brief.json"));
+      if (!brief.trim()) throw new Error("Chưa có brief.json — cần chạy Bước 1 trước");
+      const usedIds = collectUsedResearchIds(courseDir, previousPhases);
+      parts.push(
+        `Bạn là child Bước 2 (Research) cho phase "${phaseId}" (${active.current_phase_index + 1}/${active.phases.length}). Chỉ research các topic thuộc phase hiện tại và đặt id nối tiếp các id đã dùng. Trả về DUY NHẤT JSON của \`research/${phaseId}.json\` (không ghi file trực tiếp).\n\n`,
+        role,
+        "\n\n# Chuẩn nguyên tắc & nền tảng\n",
+        principles,
+        "\n",
+        platform,
+        "\n\n# brief.json\n```json\n",
+        brief.trim(),
+        `\n\`\`\`\n\n# Phase hiện tại (${phaseId})\n\`\`\`json\n`,
+        JSON.stringify(currentPhase, null, 2),
+        "\n```\n\n# ID đã dùng ở các phase trước\n```json\n",
+        JSON.stringify(usedIds, null, 2),
+        "\n```\n",
+      );
+    } else if (step === "curriculum") {
+      const role = readOptional(path.join(skillDir, "roles", "03-curriculum.md"));
+      const brief = readOptional(path.join(courseDir, "brief.json"));
+      const phaseResearch = readOptional(path.join(courseDir, "research", `${phaseId}.json`));
+      if (!brief.trim() || !phaseResearch.trim()) {
+        throw new Error(
+          `Cần có brief.json và research/${phaseId}.json trước khi chạy Bước 3 (Curriculum) cho phase "${phaseId}"`,
+        );
+      }
+      const prevMerged =
+        previousPhases.length > 0 ? mergeCurriculumPhases(courseDir, previousPhases).merged : null;
+      const usedIds = collectUsedCurriculumIds(courseDir, previousPhases);
+      const scopedHandoff = {
+        ...active.handoff,
+        phases: [currentPhase],
+        current_phase_id: phaseId,
+        is_last_phase: isLastPhase,
+      };
+      parts.push(
+        `Bạn là child Bước 3 (Curriculum) cho phase "${phaseId}" (${active.current_phase_index + 1}/${active.phases.length}, is_last_phase=${isLastPhase}). Chỉ thiết kế module/lesson/outcome cho phase hiện tại; ${isLastPhase ? "đây là phase cuối nên bắt buộc trả về `final_assignment` và bài `final_check`" : "chưa phải phase cuối nên `final_assignment` phải là `null`"}. Trả về DUY NHẤT một JSON object có các key: \`{"curriculum": {...}, "final_assignment": ${isLastPhase ? "{...}" : "null"}, "frame_md": "..."}\` (không ghi file trực tiếp).\n\n`,
+        role,
+        "\n\n# Chuẩn nguyên tắc & nền tảng\n",
+        principles,
+        "\n",
+        platform,
+        "\n\n# handoff.json (phạm vi phase hiện tại)\n```json\n",
+        JSON.stringify(scopedHandoff, null, 2),
+        "\n```\n\n# brief.json\n```json\n",
+        brief.trim(),
+        `\n\`\`\`\n\n# research/${phaseId}.json\n\`\`\`json\n`,
+        phaseResearch.trim(),
+        "\n```\n",
+      );
+      if (prevMerged) {
+        parts.push(
+          "\n\n# curriculum.json của các phase trước (CHỈ ĐỌC — không sửa, dùng cho review_lesson_ids và recall)\n```json\n",
+          JSON.stringify(prevMerged, null, 2),
+          "\n```\n",
+        );
+      }
+      parts.push(
+        "\n\n# ID đã dùng ở các phase trước\n```json\n",
+        JSON.stringify(usedIds, null, 2),
+        "\n```\n",
+      );
+    } else if (step === "curriculum-review") {
+      const role = readOptional(path.join(skillDir, "roles", "04-curriculum-review.md"));
+      const brief = readOptional(path.join(courseDir, "brief.json"));
+      const phaseResearch =
+        readOptional(path.join(courseDir, "research", `${phaseId}.json`)) ||
+        readOptional(path.join(courseDir, "research.json"));
+      const phaseCurriculum = readOptional(path.join(courseDir, "curriculum", `${phaseId}.json`));
+      const prevMerged =
+        previousPhases.length > 0 ? mergeCurriculumPhases(courseDir, previousPhases).merged : null;
+      const finalAssignment = isLastPhase
+        ? readOptional(path.join(courseDir, "final_assignment.json"))
+        : "";
+      const frameMd = readOptional(path.join(courseDir, "frame.md"));
+      if (!phaseCurriculum.trim()) {
+        throw new Error(`Chưa có curriculum/${phaseId}.json — cần chạy Bước 3 cho phase "${phaseId}" trước`);
+      }
+      parts.push(
+        `Bạn là child Bước 4 (Curriculum Review) cho phase "${phaseId}" (is_last_phase=${isLastPhase}). Chỉ review module/lesson thuộc phase hiện tại; phần các phase trước là ngữ cảnh chỉ đọc. Trả về DUY NHẤT JSON của \`reviews/curriculum.${phaseId}.json\` (không ghi file trực tiếp).\n\n`,
+        role,
+        "\n\n# Chuẩn nguyên tắc & nền tảng\n",
+        principles,
+        "\n",
+        platform,
+        "\n\n# Phạm vi phase hiện tại\n```json\n",
+        JSON.stringify({ phase_id: phaseId, is_last_phase: isLastPhase, phase: currentPhase }, null, 2),
+        "\n```\n",
+      );
+      if (brief.trim()) {
+        parts.push("\n\n# brief.json\n```json\n", brief.trim(), "\n```\n");
+      }
+      if (phaseResearch.trim()) {
+        parts.push(`\n\n# research/${phaseId}.json\n\`\`\`json\n`, phaseResearch.trim(), "\n```\n");
+      }
+      if (frameMd.trim()) {
+        parts.push("\n\n# frame.md\n", frameMd);
+      }
+      parts.push(`\n\n# curriculum/${phaseId}.json (phần cần review)\n\`\`\`json\n`, phaseCurriculum.trim(), "\n```\n");
+      if (prevMerged) {
+        parts.push(
+          "\n\n# curriculum các phase trước (ngữ cảnh chỉ đọc)\n```json\n",
+          JSON.stringify(prevMerged, null, 2),
+          "\n```\n",
+        );
+      }
+      if (finalAssignment.trim()) {
+        parts.push("\n\n# final_assignment.json\n```json\n", finalAssignment.trim(), "\n```\n");
+      }
+    } else {
+      const role = readOptional(path.join(skillDir, "roles", "07-course-review.md"));
+      const brief = readOptional(path.join(courseDir, "brief.json"));
+      const curriculum = readOptional(path.join(courseDir, "curriculum.json"));
+      const phaseCurriculum = readOptional(path.join(courseDir, "curriculum", `${phaseId}.json`));
+      const finalAssignment = isLastPhase
+        ? readOptional(path.join(courseDir, "final_assignment.json"))
+        : "";
+      if (!curriculum.trim() || !phaseCurriculum.trim()) {
+        throw new Error(
+          `Chưa có curriculum/${phaseId}.json hoặc curriculum.json — không thể chạy Bước 7 cho phase "${phaseId}"`,
+        );
+      }
+
+      let digest = "";
+      const digestScript = path.join(skillDir, "scripts", "course-digest.mjs");
+      if (fs.existsSync(digestScript)) {
+        const node = findExecutable(["node.exe", "node.cmd", "node"]);
+        if (node) {
+          const out = runCmd(node, [digestScript, courseDir], repoRoot, undefined, 25_000);
+          if (out.exitOk) digest = out.stdout;
+        }
+      }
+
+      const phaseLessonIds = Array.from(getPhaseLessonIds(courseDir, phaseId));
+      parts.push(
+        `Bạn là child Bước 7 (Course Review) cho phase "${phaseId}" (is_last_phase=${isLastPhase}). Review các bài của phase hiện tại (${phaseLessonIds.join(", ") || "theo curriculum phase"}) và đối chiếu digest toàn bộ phần đã có để bắt mâu thuẫn/lệch thuật ngữ với phase trước${isLastPhase ? "; vì là phase cuối, kiểm tra thêm phạm vi toàn khóa (concept_order toàn khóa và bài cuối khóa)" : ""}. Trả về DUY NHẤT JSON của \`reviews/course.${phaseId}.json\` (không ghi file trực tiếp).\n\n`,
+        role,
+        "\n\n# Chuẩn nguyên tắc & nền tảng\n",
+        principles,
+        "\n",
+        platform,
+        "\n\n# Phạm vi phase hiện tại\n```json\n",
+        JSON.stringify(
+          { phase_id: phaseId, is_last_phase: isLastPhase, phase_lesson_ids: phaseLessonIds },
+          null,
+          2,
+        ),
+        "\n```\n",
+      );
+      if (brief.trim()) {
+        parts.push("\n\n# brief.json\n```json\n", brief.trim(), "\n```\n");
+      }
+      parts.push(`\n\n# curriculum/${phaseId}.json\n\`\`\`json\n`, phaseCurriculum.trim(), "\n```\n");
+      parts.push("\n\n# curriculum.json (gộp)\n```json\n", curriculum.trim(), "\n```\n");
+      if (finalAssignment.trim()) {
+        parts.push("\n\n# final_assignment.json\n```json\n", finalAssignment.trim(), "\n```\n");
+      }
+      if (digest.trim()) {
+        parts.push("\n\n# Course Digest\n", digest);
+      }
+    }
+  } else if (step === "brief") {
     const role = readOptional(path.join(skillDir, "roles", "01-brief.md"));
     const handoff = readOptional(path.join(courseDir, "handoff.json"));
     parts.push(
@@ -406,7 +590,7 @@ export function buildCourseStepBundle(
   const prompt = parts.join("");
   const cacheDir = path.join(courseDir, ".cm-cache");
   fs.mkdirSync(cacheDir, { recursive: true });
-  const bundlePath = path.join(cacheDir, `step-${step}.md`);
+  const bundlePath = path.join(cacheDir, bundleName);
   fs.writeFileSync(bundlePath, prompt, "utf8");
 
   return {

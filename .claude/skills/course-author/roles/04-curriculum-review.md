@@ -50,3 +50,9 @@ Liệt kê mọi issue blocking trong một lần review. Khi nhận `previous_r
 Reviewer không được trả `pass` khi chưa rà hết tiêu chí; chưa rà xong thì trả `needs_fix` kèm tiêu chí chưa rà.
 
 `verdict` là `pass` khi không có issue blocking hợp lệ, `needs_research` rỗng, và mọi tiêu chí áp dụng đã được rà soát (không còn check `unverified`).
+
+## Chế độ theo phase
+
+Khi review `curriculum/<phase_id>.json` (có `# Phạm vi phase hiện tại` với `is_last_phase`):
+- Phạm vi đánh giá là các `outcomes`, `modules` và `lessons` của phase hiện tại; phần curriculum của các phase trước chỉ dùng làm ngữ cảnh đọc (không tạo issue đòi sửa lại phase trước, trừ lỗi thứ tự hoặc mâu thuẫn phát sinh tại phase hiện tại).
+- Các yêu cầu cấp toàn khóa (bài cuối khóa `final_assignment`, phủ đủ mọi mục trong `brief.mental_models`, bắt buộc có ít nhất một `code_exercise` toàn khóa) chỉ áp dụng ở phase cuối (`is_last_phase === true`). Ở phase giữa, ghi `result: "ok"` cho `final_assignment` kèm `basis` nêu rõ phase giữa chưa yêu cầu bài cuối khóa.

@@ -205,5 +205,34 @@ test("review-lint kiểm tra reviews/course.json", () => {
   assert.equal(resFail.status, 1);
   assert.match(resFail.stdout, /course: checks: thiếu tiêu chí "concept_order"/);
 
+  // T6: Hỗ trợ review theo phase (curriculum.<phase_id> và course.<phase_id>)
+  const currChecks = [
+    "alignment",
+    "outcome_coverage",
+    "learning_flow",
+    "practice_and_feedback",
+    "review_and_application",
+    "final_assignment",
+    "sources_by_topic",
+    "platform_formats",
+  ].map((c) => ({
+    criterion: c,
+    result: "ok",
+    basis: "đạt trong phase",
+    refs: ["M1"],
+  }));
+  fs.writeFileSync(
+    path.join(revDir, "curriculum.p1.json"),
+    JSON.stringify({ verdict: "pass", checks: currChecks, issues: [] }, null, 2),
+  );
+  fs.writeFileSync(
+    path.join(revDir, "course.p1.json"),
+    JSON.stringify({ verdict: "pass", checks: courseChecks, issues: [] }, null, 2),
+  );
+  const resPhaseCurr = run(`node ${path.join(scriptsDir, "review-lint.mjs")} ${tmpDir} curriculum.p1`);
+  assert.equal(resPhaseCurr.status, 0);
+  const resPhaseCourse = run(`node ${path.join(scriptsDir, "review-lint.mjs")} ${tmpDir} course.p1`);
+  assert.equal(resPhaseCourse.status, 0);
+
   fs.rmSync(tmpDir, { recursive: true, force: true });
 });

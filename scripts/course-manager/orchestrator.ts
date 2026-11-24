@@ -8,6 +8,13 @@ import {
   stepNumber,
 } from "./context.ts";
 import { findExecutable, runCmd } from "./exec.ts";
+import {
+  assertActivePhase,
+  getPhaseLessonIds,
+  mergeCurriculumPhases,
+  mergeResearchPhases,
+  resolveCoursePhaseState,
+} from "./phase.ts";
 import { loadProfile, resolveStepTarget } from "./profile.ts";
 import { inspectCourse } from "./state.ts";
 import type {
@@ -265,6 +272,11 @@ export async function runCourseStep(
   let lintProblems: string[] = [];
   let logResult = "ok";
 
+  const phaseState = resolveCoursePhaseState(repoRoot, slug);
+  const isPhasedStep = phaseState.mode === "phased" && step !== "brief";
+  const activePhase = isPhasedStep ? assertActivePhase(phaseState, slug) : null;
+  const phaseId = activePhase?.current_phase?.id ?? null;
+
   if (step === "brief") {
     if (!parsed.metadata || !parsed.brief) {
       throw new Error("Output bước 1 thiếu trường `metadata` hoặc `brief`.");
@@ -272,33 +284,94 @@ export async function runCourseStep(
     writtenFiles.push(writeJson(path.join(courseDir, "metadata.json"), parsed.metadata));
     writtenFiles.push(writeJson(path.join(courseDir, "brief.json"), parsed.brief));
   } else if (step === "research") {
-    writtenFiles.push(writeJson(path.join(courseDir, "research.json"), parsed));
+    if (activePhase && phaseId) {
+      writtenFiles.push(writeJson(path.join(courseDir, "research", `${phaseId}.json`), parsed));
+      const mergedRes = mergeResearchPhases(courseDir, activePhase.phases);
+      if (!mergedRes.ok) {
+        lintProblems = mergedRes.problems;
+        logResult = "cần_sửa";
+      } else {
+        writtenFiles.push(writeJson(path.join(courseDir, "research.json"), mergedRes.merged));
+      }
+    } else {
+      writtenFiles.push(writeJson(path.join(courseDir, "research.json"), parsed));
+    }
   } else if (step === "curriculum") {
-    const curr = parsed.curriculum ?? parsed;
-    writtenFiles.push(writeJson(path.join(courseDir, "curriculum.json"), curr));
-    if (parsed.final_assignment !== undefined && parsed.final_assignment !== null) {
-      writtenFiles.push(
-        writeJson(path.join(courseDir, "final_assignment.json"), parsed.final_assignment),
-      );
+    const curr = (parsed.curriculum ?? parsed) as Record<string, unknown>;
+    if (activePhase && phaseId) {
+      const phaseCurr = {
+        ...(typeof curr.status === "string" ? { status: curr.status } : {}),
+        outcomes: Array.isArray(curr.outcomes) ? curr.outcomes : [],
+        modules: Array.isArray(curr.modules) ? curr.modules : [],
+        unused_primary_videos: Array.isArray(curr.unused_primary_videos)
+          ? curr.unused_primary_videos
+          : [],
+        no_video_reason: curr.no_video_reason ?? null,
+        no_code_reason: curr.no_code_reason ?? null,
+        missing: Array.isArray(curr.missing) ? curr.missing : [],
+      };
+      writtenFiles.push(writeJson(path.join(courseDir, "curriculum", `${phaseId}.json`), phaseCurr));
+
+      let faInvalid = false;
+      const hasFa = parsed.final_assignment !== undefined && parsed.final_assignment !== null;
+      if (!activePhase.is_last_phase && hasFa) {
+        lintProblems.push(
+          `final_assignment: phase "${phaseId}" chưa phải phase cuối nhưng trả về final_assignment khác null`,
+        );
+        faInvalid = true;
+      } else if (activePhase.is_last_phase && !hasFa) {
+        lintProblems.push(
+          `final_assignment: phase cuối "${phaseId}" bắt buộc có final_assignment`,
+        );
+        faInvalid = true;
+      } else if (activePhase.is_last_phase && hasFa) {
+        writtenFiles.push(
+          writeJson(path.join(courseDir, "final_assignment.json"), parsed.final_assignment),
+        );
+      }
+
+      const mergedCurr = mergeCurriculumPhases(courseDir, activePhase.phases);
+      if (!mergedCurr.ok) {
+        lintProblems.push(...mergedCurr.problems);
+      } else {
+        writtenFiles.push(writeJson(path.join(courseDir, "curriculum.json"), mergedCurr.merged));
+        if (typeof parsed.frame_md === "string" && parsed.frame_md.trim()) {
+          const fp = path.join(courseDir, "frame.md");
+          fs.writeFileSync(fp, parsed.frame_md, "utf8");
+          writtenFiles.push(fp);
+        }
+        runScriptAndCollect(repoRoot, "labels.mjs", [courseDir]);
+        lintProblems.push(...runScriptAndCollect(repoRoot, "curriculum-lint.mjs", [courseDir]));
+      }
+      if (faInvalid || lintProblems.length > 0) logResult = "cần_sửa";
+    } else {
+      writtenFiles.push(writeJson(path.join(courseDir, "curriculum.json"), curr));
+      if (parsed.final_assignment !== undefined && parsed.final_assignment !== null) {
+        writtenFiles.push(
+          writeJson(path.join(courseDir, "final_assignment.json"), parsed.final_assignment),
+        );
+      }
+      if (typeof parsed.frame_md === "string" && parsed.frame_md.trim()) {
+        const fp = path.join(courseDir, "frame.md");
+        fs.writeFileSync(fp, parsed.frame_md, "utf8");
+        writtenFiles.push(fp);
+      }
+      runScriptAndCollect(repoRoot, "labels.mjs", [courseDir]);
+      lintProblems = runScriptAndCollect(repoRoot, "curriculum-lint.mjs", [courseDir]);
+      if (lintProblems.length > 0) logResult = "cần_sửa";
     }
-    if (typeof parsed.frame_md === "string" && parsed.frame_md.trim()) {
-      const fp = path.join(courseDir, "frame.md");
-      fs.writeFileSync(fp, parsed.frame_md, "utf8");
-      writtenFiles.push(fp);
-    }
-    runScriptAndCollect(repoRoot, "labels.mjs", [courseDir]);
-    lintProblems = runScriptAndCollect(repoRoot, "curriculum-lint.mjs", [courseDir]);
-    if (lintProblems.length > 0) logResult = "cần_sửa";
   } else if (step === "curriculum-review") {
-    const saved = writeReviewWithHistory(courseDir, "curriculum", parsed);
+    const revId = phaseId ? `curriculum.${phaseId}` : "curriculum";
+    const saved = writeReviewWithHistory(courseDir, revId, parsed);
     writtenFiles.push(saved.latestPath, saved.roundPath);
-    lintProblems = runScriptAndCollect(repoRoot, "review-lint.mjs", [courseDir, "curriculum"]);
+    lintProblems = runScriptAndCollect(repoRoot, "review-lint.mjs", [courseDir, revId]);
     const verdict = typeof parsed.verdict === "string" ? parsed.verdict : "needs_fix";
     logResult = verdict === "pass" && lintProblems.length === 0 ? "đạt" : "cần_sửa";
   } else {
-    const saved = writeReviewWithHistory(courseDir, "course", parsed);
+    const revId = phaseId ? `course.${phaseId}` : "course";
+    const saved = writeReviewWithHistory(courseDir, revId, parsed);
     writtenFiles.push(saved.latestPath, saved.roundPath);
-    lintProblems = runScriptAndCollect(repoRoot, "review-lint.mjs", [courseDir, "course"]);
+    lintProblems = runScriptAndCollect(repoRoot, "review-lint.mjs", [courseDir, revId]);
     const verdict = typeof parsed.verdict === "string" ? parsed.verdict : "needs_fix";
     logResult = verdict === "pass" && lintProblems.length === 0 ? "đạt" : "cần_sửa";
   }
@@ -689,8 +762,15 @@ export async function runCourse(
   opts: RunOptions,
 ): Promise<CourseRunOutcome> {
   const courseDir = path.join(repoRoot, ".course-runs", slug);
+  const phaseState = resolveCoursePhaseState(repoRoot, slug);
+  let phaseLessonIds: Set<string> | null = null;
+  if (phaseState.mode === "phased") {
+    const active = assertActivePhase(phaseState, slug);
+    phaseLessonIds = getPhaseLessonIds(courseDir, active.current_phase!.id);
+  }
   const report = inspectCourse(repoRoot, courseDir, false);
   const pendingIds = report.lessons
+    .filter((l) => !phaseLessonIds || phaseLessonIds.has(l.lesson_id))
     .filter((l) => opts.force || (l.status !== "đạt" && l.status !== "quá_trần"))
     .map((l) => l.lesson_id)
     .slice(0, limit ?? Number.MAX_SAFE_INTEGER);

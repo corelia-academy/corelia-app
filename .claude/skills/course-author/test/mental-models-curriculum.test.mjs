@@ -267,3 +267,89 @@ test("khóa có brief.code_language khác null nhưng 0 code_exercise và thiế
   const problemsOk = lintCurriculumData(curr, null, { brief });
   assert.strictEqual(problemsOk.length, 0, "Có no_code_reason phải pass: " + problemsOk.join("; "));
 });
+
+test("T6 (phase mode): phase giữa bỏ qua rule cấp khóa; có phase cuối chạy lại; kiểm phase_id, thứ tự và vượt phase hiện tại", () => {
+  const handoff = {
+    phases: [
+      { id: "p1", title: "Phase 1" },
+      { id: "p2", title: "Phase 2" },
+    ],
+  };
+  const brief = {
+    code_language: "typescript",
+    mental_models: ["Mô hình một", "Mô hình hai"],
+  };
+  const midCurr = {
+    no_video_reason: null,
+    no_code_reason: null,
+    modules: [
+      {
+        module_id: "M1",
+        phase_id: "p1",
+        title: "Phân tích mô hình đầu tiên",
+        model_ref: "Mô hình một",
+        mental_model: "Mô hình con một",
+        lessons: [
+          { lesson_id: "L1-1", title: "Quan sát hiện tượng đầu", type: "article" },
+          { lesson_id: "L1-2", title: "Kiểm tra nhận định", type: "quiz" },
+        ],
+      },
+    ],
+  };
+
+  // Phase giữa: thiếu "Mô hình hai", 0 video + thiếu no_video_reason, 0 code_exercise + thiếu no_code_reason -> KHÔNG báo lỗi
+  const midProblems = lintCurriculumData(midCurr, { videos: [] }, {
+    brief,
+    handoff,
+    currentPhaseId: "p1",
+  });
+  assert.strictEqual(midProblems.length, 0, "Phase giữa phải pass: " + midProblems.join("; "));
+
+  // Thiếu phase_id -> lỗi
+  const noPhaseCurr = structuredClone(midCurr);
+  delete noPhaseCurr.modules[0].phase_id;
+  const noPhaseProb = lintCurriculumData(noPhaseCurr, { videos: [] }, { brief, handoff, currentPhaseId: "p1" });
+  assert.ok(noPhaseProb.some((p) => p.includes("thiếu-phase-id")));
+
+  // Vượt phase hiện tại (đang ở p1 mà module mang p2) -> lỗi
+  const aheadCurr = structuredClone(midCurr);
+  aheadCurr.modules[0].phase_id = "p2";
+  const aheadProb = lintCurriculumData(aheadCurr, { videos: [] }, { brief, handoff, currentPhaseId: "p1" });
+  assert.ok(aheadProb.some((p) => p.includes("vượt-phase-hiện-tại")));
+
+  // Khi đang ở p2 và curriculum đã có module p2 -> rule cấp khóa bật lại đầy đủ
+  const lastIncompleteCurr = {
+    no_video_reason: null,
+    no_code_reason: null,
+    modules: [
+      midCurr.modules[0],
+      {
+        module_id: "M2",
+        phase_id: "p2",
+        title: "Thực hành mô hình đầu",
+        model_ref: "Mô hình một",
+        mental_model: "Mở rộng mô hình một",
+        lessons: [{ lesson_id: "L2-1", title: "Đọc ví dụ tiếp", type: "article" }],
+      },
+    ],
+  };
+  const lastProb = lintCurriculumData(lastIncompleteCurr, { videos: [] }, {
+    brief,
+    handoff,
+    currentPhaseId: "p2",
+  });
+  assert.ok(lastProb.some((p) => p.includes("mô-hình-chưa-dạy") && p.includes("Mô hình hai")));
+  assert.ok(lastProb.some((p) => p.includes("giải-trình-khóa")));
+  assert.ok(lastProb.some((p) => p.includes("thiếu-code-exercise")));
+
+  // Sai thứ tự phase (p2 đứng trước p1) -> lỗi thứ-tự-phase
+  const badOrderCurr = structuredClone(lastIncompleteCurr);
+  badOrderCurr.modules[0].phase_id = "p2";
+  badOrderCurr.modules[1].phase_id = "p1";
+  const orderProb = lintCurriculumData(badOrderCurr, { videos: [] }, {
+    brief,
+    handoff,
+    currentPhaseId: "p2",
+  });
+  assert.ok(orderProb.some((p) => p.includes("thứ-tự-phase")));
+});

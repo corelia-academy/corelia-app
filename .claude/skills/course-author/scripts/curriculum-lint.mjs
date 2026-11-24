@@ -83,6 +83,58 @@ export function lintCurriculumData(curriculum, research, options = {}) {
     );
   }
 
+  const handoff = options?.handoff ?? null;
+  const handoffPhases = Array.isArray(handoff?.phases)
+    ? handoff.phases.filter((p) => p && typeof p.id === "string" && p.id.trim())
+    : [];
+  const isPhased = handoffPhases.length > 0;
+  let runCourseLevelRules = true;
+
+  if (isPhased) {
+    const phaseIds = handoffPhases.map((p) => p.id.trim());
+    const phaseOrderMap = new Map(phaseIds.map((id, idx) => [id, idx]));
+    let currentPhaseIdx = null;
+    if (typeof options?.currentPhaseId === "string" && phaseOrderMap.has(options.currentPhaseId.trim())) {
+      currentPhaseIdx = phaseOrderMap.get(options.currentPhaseId.trim());
+    } else if (Array.isArray(options?.producedPhases)) {
+      const producedSet = new Set(options.producedPhases);
+      const idx = phaseIds.findIndex((id) => !producedSet.has(id));
+      currentPhaseIdx = idx >= 0 ? idx : phaseIds.length - 1;
+    }
+
+    let maxPhaseIdxSeen = -1;
+    for (const mod of modules) {
+      const modId = mod?.module_id || "curriculum";
+      const phaseId = typeof mod?.phase_id === "string" ? mod.phase_id.trim() : "";
+      if (!phaseId) {
+        add(modId, "thiếu-phase-id", "module thiếu trường phase_id trong chế độ theo phase");
+        continue;
+      }
+      const pIdx = phaseOrderMap.get(phaseId);
+      if (pIdx === undefined) {
+        add(modId, "phase-id-không-hợp-lệ", `phase_id "${phaseId}" không thuộc handoff.phases`);
+        continue;
+      }
+      if (pIdx < maxPhaseIdxSeen) {
+        add(modId, "thứ-tự-phase", `module thuộc phase "${phaseId}" xếp sai thứ tự phase trong handoff`);
+      } else {
+        maxPhaseIdxSeen = pIdx;
+      }
+      if (currentPhaseIdx !== null && pIdx > currentPhaseIdx) {
+        add(
+          modId,
+          "vượt-phase-hiện-tại",
+          `module thuộc phase "${phaseId}" nằm sau phase hiện tại "${phaseIds[currentPhaseIdx]}"`,
+        );
+      }
+    }
+
+    const lastPhaseId = phaseIds[phaseIds.length - 1];
+    runCourseLevelRules = modules.some(
+      (m) => typeof m?.phase_id === "string" && m.phase_id.trim() === lastPhaseId,
+    );
+  }
+
   for (const mod of modules) {
     // A-08: Kiểm tra model_ref và mental_model của module
     if (hasMentalModels) {
@@ -310,8 +362,8 @@ export function lintCurriculumData(curriculum, research, options = {}) {
     }
   }
 
-  // Giải trình cho khóa 0 video
-  if (totalVideoLessons === 0) {
+  // Giải trình cho khóa 0 video (rule cấp khóa)
+  if (runCourseLevelRules && totalVideoLessons === 0) {
     if (!curriculum?.no_video_reason || typeof curriculum.no_video_reason !== "string" || !curriculum.no_video_reason.trim()) {
       add("curriculum", "giải-trình-khóa", "khóa có 0 bài video nhưng thiếu no_video_reason");
     }
@@ -337,8 +389,8 @@ export function lintCurriculumData(curriculum, research, options = {}) {
     }
   }
 
-  // A-08: Kiểm tra mọi mục trong brief.mental_models phải được ít nhất một module dạy qua model_ref
-  if (hasMentalModels) {
+  // A-08: Kiểm tra mọi mục trong brief.mental_models phải được ít nhất một module dạy qua model_ref (rule cấp khóa)
+  if (runCourseLevelRules && hasMentalModels) {
     for (const mm of mentalModels) {
       if (!referencedMentalModels.has(mm.trim())) {
         add(
@@ -350,9 +402,9 @@ export function lintCurriculumData(curriculum, research, options = {}) {
     }
   }
 
-  // Bắt buộc code_exercise cho khóa có brief.code_language khác null (trừ khi có no_code_reason)
+  // Bắt buộc code_exercise cho khóa có brief.code_language khác null (rule cấp khóa, trừ khi có no_code_reason)
   const codeLanguage = typeof brief?.code_language === "string" ? brief.code_language.trim() : "";
-  if (codeLanguage && totalCodeExercises === 0) {
+  if (runCourseLevelRules && codeLanguage && totalCodeExercises === 0) {
     if (!curriculum?.no_code_reason || typeof curriculum.no_code_reason !== "string" || !curriculum.no_code_reason.trim()) {
       add(
         "curriculum",
@@ -382,7 +434,36 @@ export function lintCurriculum(courseDir, options = {}) {
     } catch {}
   }
 
-  return lintCurriculumData(curriculum, research, { ...options, brief, courseDir: dir });
+  const handoffFile = path.join(dir, "handoff.json");
+  let handoff = options.handoff ?? null;
+  if (!handoff && fs.existsSync(handoffFile)) {
+    try {
+      handoff = JSON.parse(fs.readFileSync(handoffFile, "utf8"));
+    } catch {}
+  }
+
+  let producedPhases = options.producedPhases ?? null;
+  if (!producedPhases && !options.currentPhaseId && handoff && Array.isArray(handoff.phases) && handoff.phases.length > 0) {
+    const backlogFile = options.backlogPath ?? path.resolve(dir, "..", "..", ".course-plan", "backlog.json");
+    if (fs.existsSync(backlogFile)) {
+      try {
+        const backlog = JSON.parse(fs.readFileSync(backlogFile, "utf8"));
+        const targetSlug = (typeof handoff.slug === "string" && handoff.slug.trim()) || path.basename(dir);
+        const prop = (backlog?.proposals ?? []).find((p) => p?.slug === targetSlug);
+        if (prop && Array.isArray(prop.produced_phases)) {
+          producedPhases = prop.produced_phases;
+        }
+      } catch {}
+    }
+  }
+
+  return lintCurriculumData(curriculum, research, {
+    ...options,
+    brief,
+    handoff,
+    ...(producedPhases ? { producedPhases } : {}),
+    courseDir: dir,
+  });
 }
 
 if (process.argv[1] && import.meta.url.endsWith(process.argv[1].replace(/\\/g, "/").split("/").pop())) {

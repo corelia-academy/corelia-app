@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { computeLessonNeedsRun } from "../../.claude/skills/course-author/scripts/code-blocks.mjs";
 import { findExecutable, runCmd } from "./exec.ts";
+import { getPhaseLessonIds, resolveCoursePhaseState } from "./phase.ts";
 import type {
   CostRow,
   CostTotals,
@@ -9,6 +10,8 @@ import type {
   GateSummary,
   LessonSummary,
   OpenCall,
+  PhaseGateStatus,
+  PhaseStatusInfo,
   StatusCounts,
 } from "./types.ts";
 
@@ -210,6 +213,131 @@ function readJsonOptional(filePath: string): Record<string, unknown> | null {
   }
 }
 
+export function evaluatePhaseGates(
+  repoRoot: string,
+  courseDir: string,
+  phaseId: string,
+  lessons: readonly LessonSummary[],
+): { passed: boolean; missing: string[]; status: PhaseGateStatus } {
+  const missing: string[] = [];
+
+  // Gate 1: reviews/curriculum.<phase_id>.json có verdict pass và review-lint sạch
+  const revId = `curriculum.${phaseId}`;
+  const currRevPath = path.join(courseDir, "reviews", `${revId}.json`);
+  const currRev = readJsonOptional(currRevPath);
+  let curriculumReview: "đạt" | "cần_sửa" | "chưa_chạy" = "chưa_chạy";
+  let curriculumReviewDetail = `Thiếu reviews/${revId}.json`;
+
+  if (currRev !== null) {
+    if (currRev.verdict !== "pass") {
+      curriculumReview = "cần_sửa";
+      curriculumReviewDetail = `reviews/${revId}.json có verdict="${String(currRev.verdict ?? "")}" (yêu cầu "pass")`;
+    } else {
+      const reviewLintScript = path.join(
+        repoRoot,
+        ".claude",
+        "skills",
+        "course-author",
+        "scripts",
+        "review-lint.mjs",
+      );
+      let lintIssues: string[] = [];
+      if (fs.existsSync(reviewLintScript)) {
+        const node = findExecutable(["node.exe", "node.cmd", "node"]);
+        if (!node) {
+          lintIssues = ["Không tìm thấy `node` để chạy review-lint.mjs"];
+        } else {
+          const out = runCmd(node, [reviewLintScript, courseDir, revId], repoRoot, undefined, 25_000);
+          if (!out.exitOk) {
+            const combined = `${out.stdout}\n${out.stderr}`;
+            lintIssues = combined
+              .split(/\r?\n/)
+              .map((l) => l.trim())
+              .filter(Boolean);
+            if (lintIssues.length === 0) {
+              lintIssues = [`review-lint.mjs thoát mã khác 0 cho ${revId}`];
+            }
+          }
+        }
+      }
+      if (lintIssues.length > 0) {
+        curriculumReview = "cần_sửa";
+        curriculumReviewDetail = `review-lint lỗi (${revId}): ${lintIssues.join("; ")}`;
+      } else {
+        curriculumReview = "đạt";
+        curriculumReviewDetail = "pass, review-lint sạch";
+      }
+    }
+  }
+  if (curriculumReview !== "đạt") {
+    missing.push(`Gate 1 (curriculum-review ${phaseId}): ${curriculumReviewDetail}`);
+  }
+
+  // Gate 2: mọi lesson của phase ở trạng thái đạt hoặc quá_trần
+  const phaseLessonIds = getPhaseLessonIds(courseDir, phaseId);
+  const byId = new Map(lessons.map((l) => [l.lesson_id, l]));
+  let lessonsStatus: "đạt" | "chưa_đạt" = "chưa_đạt";
+  let lessonsDetail = "";
+
+  if (phaseLessonIds.size === 0) {
+    lessonsDetail = `Phase "${phaseId}" chưa có lesson nào trong curriculum`;
+  } else {
+    const pending: string[] = [];
+    let okCount = 0;
+    for (const lid of phaseLessonIds) {
+      const item = byId.get(lid);
+      if (!item) {
+        pending.push(`${lid}(chưa có trong curriculum gộp)`);
+      } else if (item.status === "đạt" || item.status === "quá_trần") {
+        okCount += 1;
+      } else {
+        pending.push(`${lid}(${item.status})`);
+      }
+    }
+    if (pending.length === 0) {
+      lessonsStatus = "đạt";
+      lessonsDetail = `${okCount}/${phaseLessonIds.size} đạt/quá_trần`;
+    } else {
+      lessonsDetail = `còn ${pending.length}/${phaseLessonIds.size} bài chưa xong: ${pending.join(", ")}`;
+    }
+  }
+  if (lessonsStatus !== "đạt") {
+    missing.push(`Gate 2 (lessons ${phaseId}): ${lessonsDetail}`);
+  }
+
+  // Gate 3: reviews/course.<phase_id>.json có verdict pass
+  const courseRevId = `course.${phaseId}`;
+  const courseRev = readJsonOptional(path.join(courseDir, "reviews", `${courseRevId}.json`));
+  let courseReview: "đạt" | "cần_sửa" | "chưa_chạy" = "chưa_chạy";
+  let courseReviewDetail = `Thiếu reviews/${courseRevId}.json`;
+
+  if (courseRev !== null) {
+    if (courseRev.verdict === "pass") {
+      courseReview = "đạt";
+      courseReviewDetail = "pass";
+    } else {
+      courseReview = "cần_sửa";
+      courseReviewDetail = `reviews/${courseRevId}.json có verdict="${String(courseRev.verdict ?? "")}" (yêu cầu "pass")`;
+    }
+  }
+  if (courseReview !== "đạt") {
+    missing.push(`Gate 3 (course-review ${phaseId}): ${courseReviewDetail}`);
+  }
+
+  return {
+    passed: missing.length === 0,
+    missing,
+    status: {
+      curriculum_review: curriculumReview,
+      curriculum_review_detail: curriculumReviewDetail,
+      lessons: lessonsStatus,
+      lessons_detail: lessonsDetail,
+      course_review: courseReview,
+      course_review_detail: courseReviewDetail,
+    },
+  };
+}
+
 export function inspectCourse(
   repoRoot: string,
   courseDir: string,
@@ -372,6 +500,28 @@ export function inspectCourse(
     overallStatus = "cần_sửa";
   }
 
+  const phaseRes = resolveCoursePhaseState(repoRoot, slug);
+  let phaseInfo: PhaseStatusInfo | undefined;
+  if (phaseRes.mode === "phased") {
+    let gateStatus: PhaseGateStatus | null = null;
+    if (phaseRes.current_phase) {
+      const gateEval = evaluatePhaseGates(repoRoot, courseDir, phaseRes.current_phase.id, lessons);
+      gateStatus = gateEval.status;
+      gates.curriculum_review = gateEval.status.curriculum_review;
+      gates.course_review = gateEval.status.course_review;
+    }
+    phaseInfo = {
+      current_phase: phaseRes.current_phase
+        ? { id: phaseRes.current_phase.id, title: phaseRes.current_phase.title }
+        : null,
+      phases_done: phaseRes.produced_phases.length,
+      phases_total: phaseRes.phases.length,
+      all_done: phaseRes.all_done,
+      proposal_error: phaseRes.proposal_error,
+      gates: gateStatus,
+    };
+  }
+
   return {
     slug,
     title,
@@ -385,5 +535,6 @@ export function inspectCourse(
     open_calls: logData.openCalls,
     lint_checked: runLint,
     lint_error: lintError,
+    ...(phaseInfo ? { phase: phaseInfo } : {}),
   };
 }

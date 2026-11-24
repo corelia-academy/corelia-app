@@ -106,6 +106,24 @@ export interface OpenCall {
   likely_orphan: boolean;
 }
 
+export interface PhaseGateStatus {
+  curriculum_review: "đạt" | "cần_sửa" | "chưa_chạy";
+  curriculum_review_detail: string;
+  lessons: "đạt" | "chưa_đạt";
+  lessons_detail: string;
+  course_review: "đạt" | "cần_sửa" | "chưa_chạy";
+  course_review_detail: string;
+}
+
+export interface PhaseStatusInfo {
+  current_phase: { id: string; title: string } | null;
+  phases_done: number;
+  phases_total: number;
+  all_done: boolean;
+  proposal_error: string | null;
+  gates: PhaseGateStatus | null;
+}
+
 export interface CourseStatusReport {
   slug: string;
   title: string | null;
@@ -119,6 +137,7 @@ export interface CourseStatusReport {
   open_calls: OpenCall[];
   lint_checked: boolean;
   lint_error: string | null;
+  phase?: PhaseStatusInfo;
 }
 
 export interface CliProviderStatus {

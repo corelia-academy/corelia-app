@@ -54,7 +54,11 @@ Mỗi file chỉ do một child ghi. Child đọc file của bước trước, k
 | 4 | `roles/04-curriculum-review.md` | các file bước 1–3 | `reviews/curriculum.json` |
 | 5 | `roles/05-lesson/` (`common.md` + file loại bài) | output `lesson-context.mjs`, `frame.md` (nếu có) | `lessons/<id>.json`, `verification/<id>.md` |
 | 6 | `roles/06-lesson-review/` (`common.md` + file loại bài) | lesson, output `lesson-context.mjs`, `verification/<id>.md` | `reviews/<id>.json` |
-| 7 | `roles/07-course-review.md` | `brief.json`, `curriculum.json`, digest, `frame.md` (nếu có) | `reviews/course.json` |
+| 7 | `roles/07-course-review.md` | `brief.json`, `curriculum.json`, digest, `frame.md` (nếu có) | `reviews/course.json` (hoặc `reviews/course.<phase_id>.json`) |
+
+Khi `handoff.json` có `phases[]` (chế độ theo phase):
+- Bước 1 (`brief`) chạy **1 lần cho cả khóa**.
+- Sau đó mỗi phase lặp tuần tự: Bước 2 (`research`) → Bước 3 (`curriculum`) → Bước 4 (`curriculum-review`) → Bước 5–6 (`run-course` chỉ chạy lesson của phase hiện tại) → Bước 7 (`course-review`) → `pnpm cm phase-done <slug>` (kiểm 3 gate và đánh dấu xong phase trong backlog). `cm` tự lưu file từng phase và dựng `research.json`/`curriculum.json` gộp.
 
 Bước 5 và 6 chạy theo từng lesson. Các lesson không phụ thuộc nhau có thể chạy song song, mỗi lesson một child; mỗi coordinator chạy tối đa 4 child cùng lúc, vì quota model dùng chung giữa các app chạy song song. Bài nối tiếp nội dung bài trước hoặc dùng lại khung code của bài trước phải chờ bài trước viết xong (để đọc `prev_lesson_path`).
 
@@ -63,6 +67,7 @@ Bước 5 và 6 chạy theo từng lesson. Các lesson không phụ thuộc nhau
 Coordinator điều phối các bước qua CLI `pnpm cm`:
 - Bước 1–4 và 7: chạy `pnpm cm run-step <slug> <brief|research|curriculum|curriculum-review|course-review>`.
 - Bước 5–6: chạy `pnpm cm run-lesson <slug> <lesson_id>` hoặc `pnpm cm run-course <slug>`.
+- Chốt phase (chế độ theo phase): chạy `pnpm cm phase-done <slug>` sau Bước 7 để kiểm 3 gate và ghi `produced_phases`.
 - Xem tiến độ: `pnpm cm status <slug>` (hoặc `node .claude/skills/course-author/scripts/course-status.mjs .course-runs/<slug>`).
 
 `pnpm cm` tự đóng gói bundle (gồm role chung + role theo loại bài, `references/principles.md`, `references/writing.md`, `references/platform.md`, `references/platform-diagrams.md` với article/video, `frame.md` nếu có, và output `lesson-context.mjs`), tự gọi provider theo profile, và tự ghi `run-log.jsonl` (kèm `tokens`/`duration_ms` thật khi provider báo, không ước lượng). Coordinator **không** tự gọi `run-log.mjs` cho các bước chạy qua `cm`. Tầng 1 (biên dịch tĩnh + `lesson-lint.mjs`) do `cm verify` chạy; không mở child kiểm chứng cho Tầng 1, chỉ dùng child kiểm chứng khi có bước Tầng 2 (`tier: 2` có `not_run_reason == null`).

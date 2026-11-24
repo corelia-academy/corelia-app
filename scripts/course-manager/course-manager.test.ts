@@ -15,11 +15,22 @@ import {
 } from "./context.ts";
 import {
   detectCoordinatorException,
+  runCourse,
   runCourseStep,
   runLesson,
   writeReviewWithHistory,
 } from "./orchestrator.ts";
-import { extractQueueSlugs, initCourseRunFromBacklog, loadPlanReport } from "./planner.ts";
+import {
+  mergeCurriculumPhases,
+  mergeResearchPhases,
+  resolveCoursePhaseState,
+} from "./phase.ts";
+import {
+  completeCoursePhase,
+  extractQueueSlugs,
+  initCourseRunFromBacklog,
+  loadPlanReport,
+} from "./planner.ts";
 import {
   defaultAgentProfile,
   loadProfile,
@@ -1805,6 +1816,558 @@ test("V-01: classifyRustcOutput and verifyLesson classify Anchor/macro unresolve
       assert.equal(cMixed?.status, "fail");
       assert.equal(rMixed.passed, false);
     }
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("T6: sản xuất khóa theo phase — bundle, merge, trùng id, final_assignment, runCourse, phase-done & status", async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "cm-t6-phased-"));
+  const slug = "demo-phased";
+  const courseDir = path.join(tmp, ".course-runs", slug);
+
+  try {
+    createMinimalSkillRepo(tmp);
+    const skillScripts = path.join(tmp, ".claude", "skills", "course-author", "scripts");
+    const realScripts = path.join(REPO_ROOT, ".claude", "skills", "course-author", "scripts");
+    for (const s of ["curriculum-lint.mjs", "review-lint.mjs", "labels.mjs", "course-digest.mjs", "code-blocks.mjs"]) {
+      const src = path.join(realScripts, s);
+      if (fs.existsSync(src)) fs.copyFileSync(src, path.join(skillScripts, s));
+    }
+    fs.mkdirSync(path.join(tmp, "src", "locales", "vi"), { recursive: true });
+    fs.writeFileSync(
+      path.join(tmp, "src", "locales", "vi", "courses.json"),
+      JSON.stringify({ learning: { formats: { article: "Bài đọc", quiz: "Trắc nghiệm" } } }),
+    );
+    fs.mkdirSync(path.join(tmp, ".course-plan", "paths"), { recursive: true });
+    fs.mkdirSync(path.join(courseDir, "lessons"), { recursive: true });
+    fs.mkdirSync(path.join(courseDir, "reviews"), { recursive: true });
+
+    const phases = [
+      {
+        id: "p1",
+        title: "Phase Một",
+        goal: "Làm chủ nền tảng",
+        topics: [
+          {
+            id: "t1",
+            title: "Chủ đề Phase Một Duy Nhất",
+            mark: "essential",
+            sources: ["https://example.com/t1"],
+          },
+        ],
+      },
+      {
+        id: "p2",
+        title: "Phase Hai",
+        goal: "Hoàn thành sản phẩm cuối",
+        topics: [
+          {
+            id: "t2",
+            title: "Chủ đề Phase Hai Riêng Biệt",
+            mark: "essential",
+            sources: ["https://example.com/t2"],
+          },
+        ],
+      },
+    ];
+
+    fs.writeFileSync(
+      path.join(tmp, ".course-plan", "paths", `${slug}.json`),
+      JSON.stringify({ slug, phases }),
+    );
+
+    fs.writeFileSync(
+      path.join(courseDir, "handoff.json"),
+      JSON.stringify({
+        slug,
+        title: "Khóa Phased",
+        audience: "Dev",
+        level: "beginner",
+        mental_models: ["Mô hình một", "Mô hình hai"],
+        phases,
+      }),
+    );
+
+    const backlogFile = path.join(tmp, ".course-plan", "backlog.json");
+    const saveBacklog = (status: string, produced: string[]) => {
+      fs.writeFileSync(
+        backlogFile,
+        JSON.stringify({
+          focus: { paths: [slug] },
+          proposals: [
+            {
+              slug,
+              map: slug,
+              title: "Khóa Phased",
+              status,
+              added_on: "2026-11-23",
+              decided_on: status === "open" ? null : "2026-11-23",
+              produced_phases: produced,
+            },
+          ],
+        }),
+      );
+    };
+
+    // 1. Thiếu proposal trong backlog -> mọi bước theo phase báo lỗi, không gọi provider
+    saveBacklog("chosen", []);
+    fs.writeFileSync(backlogFile, JSON.stringify({ proposals: [] }));
+    let executeCalled = 0;
+    const baseOpts: RunOptions = {
+      dry_run: true,
+      max_cycles: 3,
+      timeout_secs: 60,
+      force: false,
+      execute: async () => {
+        executeCalled += 1;
+        return { provider: "mock", model: "m", raw_output: "{}", parsed_json: {}, tokens: 10, duration_ms: 5 };
+      },
+    };
+    await assert.rejects(
+      () => runCourseStep(tmp, slug, "research", baseOpts),
+      /Backlog không có đề xuất/,
+    );
+    assert.throws(() => completeCoursePhase(tmp, slug), /Backlog không có đề xuất/);
+    assert.equal(executeCalled, 0);
+
+    // 2. Có proposal ở phase 1 -> dry-run research bundle chỉ chứa topic của p1, không chứa p2
+    saveBacklog("chosen", []);
+    fs.writeFileSync(
+      path.join(courseDir, "brief.json"),
+      JSON.stringify({ status: "ready", code_language: null, mental_models: ["Mô hình một", "Mô hình hai"] }),
+    );
+    const resDry = await runCourseStep(tmp, slug, "research", baseOpts);
+    assert.equal(resDry.dry_run, true);
+    const resBundle = fs.readFileSync(resDry.written_files[0], "utf8");
+    assert.ok(resBundle.includes("Chủ đề Phase Một Duy Nhất"));
+    assert.ok(!resBundle.includes("Chủ đề Phase Hai Riêng Biệt"));
+
+    // 3. Chạy research phase 1 thật (mock provider) -> ghi research/p1.json + gộp research.json có phase_id
+    const resP1Out = await runCourseStep(tmp, slug, "research", {
+      ...baseOpts,
+      dry_run: false,
+      execute: async () => ({
+        provider: "mock",
+        model: "m",
+        raw_output: "{}",
+        tokens: 100,
+        duration_ms: 20,
+        parsed_json: {
+          status: "ready",
+          sources: [{ source_id: "S01", url: "https://example.com/t1", title: "Src 1", type: "official", access: "read" }],
+          topics: [{ topic_id: "T01", title: "Topic 1", key_points: [{ text: "Ý 1", source_ids: ["S01"] }] }],
+          prerequisites: ["Kiến thức A"],
+          misconceptions: [{ topic_id: "T01", wrong: "Sai", correct: "Đúng", source_ids: ["S01"] }],
+          tool_versions: [],
+          setup_steps: [],
+          stack_choice: { tools: [{ tool_type: "cli", selected: "node" }] },
+          videos: [],
+          open_questions: [],
+          missing: [],
+        },
+      }),
+    });
+    assert.equal(resP1Out.result, "ok");
+    assert.ok(fs.existsSync(path.join(courseDir, "research", "p1.json")));
+    const mergedRes1 = JSON.parse(fs.readFileSync(path.join(courseDir, "research.json"), "utf8"));
+    assert.equal(mergedRes1.sources[0].phase_id, "p1");
+    assert.equal(mergedRes1.topics[0].phase_id, "p1");
+    assert.equal(mergedRes1.misconceptions[0].phase_id, "p1");
+
+    // 4. Dry-run curriculum p1 -> chỉ chứa p1 + is_last_phase=false, không chứa p2
+    const currDry = await runCourseStep(tmp, slug, "curriculum", baseOpts);
+    const currBundle = fs.readFileSync(currDry.written_files[0], "utf8");
+    assert.ok(currBundle.includes("Chủ đề Phase Một Duy Nhất"));
+    assert.ok(!currBundle.includes("Chủ đề Phase Hai Riêng Biệt"));
+    assert.ok(currBundle.includes("is_last_phase=false"));
+
+    // 5. Phase không cuối trả final_assignment khác null -> cần_sửa
+    const currP1BadFa = await runCourseStep(tmp, slug, "curriculum", {
+      ...baseOpts,
+      dry_run: false,
+      execute: async () => ({
+        provider: "mock",
+        model: "m",
+        raw_output: "{}",
+        tokens: 100,
+        duration_ms: 20,
+        parsed_json: {
+          curriculum: {
+            outcomes: [{ outcome_id: "O1", text: "Kiểm tra ý 1", check_lesson_ids: ["L1-2"] }],
+            modules: [
+              {
+                module_id: "M1",
+                title: "Phân tích mô hình đầu tiên",
+                model_ref: "Mô hình một",
+                mental_model: "Mô hình con một",
+                lessons: [
+                  { lesson_id: "L1-1", title: "Quan sát hiện tượng đầu", type: "article" },
+                  { lesson_id: "L1-2", title: "Kiểm tra kết quả đầu", type: "quiz" },
+                ],
+              },
+            ],
+            unused_primary_videos: [],
+            no_video_reason: null,
+            no_code_reason: null,
+            missing: [],
+          },
+          final_assignment: { title: "Không được phép có ở p1" },
+          frame_md: null,
+        },
+      }),
+    });
+    assert.equal(currP1BadFa.result, "cần_sửa");
+    assert.ok(currP1BadFa.lint_problems.some((p) => p.includes("final_assignment")));
+    assert.equal(fs.existsSync(path.join(courseDir, "final_assignment.json")), false);
+
+    // 6. Chạy lại curriculum p1 với final_assignment: null -> gộp thành công, phase giữa pass lint
+    const currP1Ok = await runCourseStep(tmp, slug, "curriculum", {
+      ...baseOpts,
+      dry_run: false,
+      execute: async () => ({
+        provider: "mock",
+        model: "m",
+        raw_output: "{}",
+        tokens: 100,
+        duration_ms: 20,
+        parsed_json: {
+          curriculum: {
+            outcomes: [{ outcome_id: "O1", text: "Kiểm tra ý 1", check_lesson_ids: ["L1-2"] }],
+            modules: [
+              {
+                module_id: "M1",
+                title: "Phân tích mô hình đầu tiên",
+                model_ref: "Mô hình một",
+                mental_model: "Mô hình con một",
+                lessons: [
+                  { lesson_id: "L1-1", title: "Quan sát hiện tượng đầu", type: "article" },
+                  { lesson_id: "L1-2", title: "Kiểm tra kết quả đầu", type: "quiz" },
+                ],
+              },
+            ],
+            unused_primary_videos: [],
+            no_video_reason: null,
+            no_code_reason: null,
+            missing: [],
+          },
+          final_assignment: null,
+          frame_md: null,
+        },
+      }),
+    });
+    assert.equal(currP1Ok.result, "ok");
+    const mergedCurr1 = JSON.parse(fs.readFileSync(path.join(courseDir, "curriculum.json"), "utf8"));
+    assert.equal(mergedCurr1.modules.length, 1);
+    assert.equal(mergedCurr1.modules[0].phase_id, "p1");
+
+    // 7. Gate kiểm chứng của phase-done + curriculum-review.p1 + course-review.p1
+    // Thiếu tất cả 3 gate -> không ghi backlog
+    let pdRes = completeCoursePhase(tmp, slug);
+    assert.equal(pdRes.ok, false);
+    assert.equal(pdRes.missing_gates.length, 3);
+    assert.deepEqual(JSON.parse(fs.readFileSync(backlogFile, "utf8")).proposals[0].produced_phases, []);
+
+    const currRevChecks = [
+      "alignment",
+      "outcome_coverage",
+      "learning_flow",
+      "practice_and_feedback",
+      "review_and_application",
+      "final_assignment",
+      "sources_by_topic",
+      "platform_formats",
+    ].map((c) => ({ criterion: c, result: "ok", basis: "đạt trong phase", refs: ["M1"] }));
+    const rev1Out = await runCourseStep(tmp, slug, "curriculum-review", {
+      ...baseOpts,
+      dry_run: false,
+      execute: async () => ({
+        provider: "mock",
+        model: "m",
+        raw_output: "{}",
+        tokens: 50,
+        duration_ms: 10,
+        parsed_json: { verdict: "pass", checks: currRevChecks, issues: [], needs_research: [] },
+      }),
+    });
+    assert.equal(rev1Out.result, "đạt");
+    assert.ok(fs.existsSync(path.join(courseDir, "reviews", "curriculum.p1.json")));
+    assert.ok(fs.existsSync(path.join(courseDir, "reviews", "curriculum.p1.r1.json")));
+
+    // Còn thiếu Gate 2 (lessons) & Gate 3 (course-review) -> vẫn fail
+    pdRes = completeCoursePhase(tmp, slug);
+    assert.equal(pdRes.ok, false);
+    assert.ok(pdRes.missing_gates.some((g) => g.includes("Gate 2")));
+    assert.ok(pdRes.missing_gates.some((g) => g.includes("Gate 3")));
+
+    // runCourse (dry-run) ở p1 chọn đủ L1-1, L1-2 trước khi viết bài
+    const rcP1Dry = await runCourse(tmp, slug, undefined, baseOpts);
+    assert.deepEqual(
+      rcP1Dry.processed.map((p) => p.lesson_id),
+      ["L1-1", "L1-2"],
+    );
+
+    // Viết đạt L1-1, L1-2 -> Gate 2 đạt
+    for (const lid of ["L1-1", "L1-2"]) {
+      const isQuiz = lid === "L1-2";
+      fs.writeFileSync(
+        path.join(courseDir, "lessons", `${lid}.json`),
+        JSON.stringify(
+          isQuiz
+            ? {
+                lesson_id: lid,
+                title: "Kiểm tra kết quả đầu",
+                quiz: { questions: [{ prompt: "Câu hỏi?", options: [{ text: "A" }, { text: "B" }], correct_index: 0 }] },
+              }
+            : {
+                lesson_id: lid,
+                title: "Quan sát hiện tượng đầu",
+                article: { description_markdown: "## Khái niệm\nNội dung ngắn gọn" },
+              },
+        ),
+      );
+      fs.writeFileSync(
+        path.join(courseDir, "reviews", `${lid}.json`),
+        JSON.stringify(makePassReview(isQuiz ? "quiz" : "article")),
+      );
+    }
+
+    // Thiếu Gate 3 -> status hiển thị đúng, phase-done vẫn fail Gate 3
+    const statusBeforeGate3 = inspectCourse(tmp, courseDir, false);
+    assert.equal(statusBeforeGate3.phase?.current_phase?.id, "p1");
+    assert.equal(statusBeforeGate3.phase?.phases_done, 0);
+    assert.equal(statusBeforeGate3.phase?.phases_total, 2);
+    assert.equal(statusBeforeGate3.phase?.gates?.curriculum_review, "đạt");
+    assert.equal(statusBeforeGate3.phase?.gates?.lessons, "đạt");
+    assert.equal(statusBeforeGate3.phase?.gates?.course_review, "chưa_chạy");
+
+    pdRes = completeCoursePhase(tmp, slug);
+    assert.equal(pdRes.ok, false);
+    assert.equal(pdRes.missing_gates.length, 1);
+    assert.ok(pdRes.missing_gates[0].includes("Gate 3"));
+
+    // Chạy course-review p1 -> đạt -> phase-done p1 thành công -> sang p2!
+    const courseRevChecks = [
+      "terminology_consistency",
+      "cross_lesson_contradiction",
+      "recall_validity",
+      "no_duplicate_teaching",
+      "concept_order",
+    ].map((c) => ({ criterion: c, result: "ok", basis: "nhất quán", refs: ["L1-1"], verified_by: "reasoning" }));
+    const crP1 = await runCourseStep(tmp, slug, "course-review", {
+      ...baseOpts,
+      dry_run: false,
+      execute: async () => ({
+        provider: "mock",
+        model: "m",
+        raw_output: "{}",
+        tokens: 50,
+        duration_ms: 10,
+        parsed_json: { verdict: "pass", checks: courseRevChecks, issues: [] },
+      }),
+    });
+    assert.equal(crP1.result, "đạt");
+    assert.ok(fs.existsSync(path.join(courseDir, "reviews", "course.p1.json")));
+
+    pdRes = completeCoursePhase(tmp, slug);
+    assert.equal(pdRes.ok, true);
+    assert.equal(pdRes.phase_id, "p1");
+    assert.equal(pdRes.next_phase?.id, "p2");
+    assert.equal(pdRes.all_done, false);
+    assert.deepEqual(JSON.parse(fs.readFileSync(backlogFile, "utf8")).proposals[0].produced_phases, ["p1"]);
+
+    // 8. Phase 2: dry-run research bundle phải có S01/T01 trong ID đã dùng & chỉ chứa topic của p2
+    const resDryP2 = await runCourseStep(tmp, slug, "research", baseOpts);
+    const resBundleP2 = fs.readFileSync(resDryP2.written_files[0], "utf8");
+    assert.ok(resBundleP2.includes("Chủ đề Phase Hai Riêng Biệt"));
+    assert.ok(!resBundleP2.includes("Chủ đề Phase Một Duy Nhất"));
+    assert.ok(resBundleP2.includes('"S01"'));
+    assert.ok(resBundleP2.includes('"T01"'));
+
+    // Trùng ID khi gộp research p2 (cố tình trả S01 trùng với p1) -> cần_sửa và KHÔNG ghi đè research.json
+    const beforeMergedRes = fs.readFileSync(path.join(courseDir, "research.json"), "utf8");
+    const dupResP2 = await runCourseStep(tmp, slug, "research", {
+      ...baseOpts,
+      dry_run: false,
+      execute: async () => ({
+        provider: "mock",
+        model: "m",
+        raw_output: "{}",
+        tokens: 50,
+        duration_ms: 10,
+        parsed_json: {
+          status: "needs_research",
+          sources: [{ source_id: "S01", url: "https://example.com/t2", title: "Dup", type: "official", access: "read" }],
+          topics: [{ topic_id: "T02", title: "Topic 2", key_points: [{ text: "Ý 2", source_ids: ["S01"] }] }],
+          prerequisites: ["Kiến thức A", "Kiến thức B"],
+          misconceptions: [],
+          tool_versions: [],
+          setup_steps: [],
+          stack_choice: { tools: [] },
+          videos: [],
+          open_questions: [],
+          missing: ["Cần thêm nguồn"],
+        },
+      }),
+    });
+    assert.equal(dupResP2.result, "cần_sửa");
+    assert.ok(dupResP2.lint_problems.some((p) => p.includes("source_id") && p.includes("S01")));
+    assert.equal(fs.readFileSync(path.join(courseDir, "research.json"), "utf8"), beforeMergedRes);
+
+    // Chạy lại research p2 với S02 hợp lệ -> p1 không đổi, gộp chuẩn, status="needs_research", prerequisites khử trùng
+    const p1ResSnapshot = fs.readFileSync(path.join(courseDir, "research", "p1.json"), "utf8");
+    const okResP2 = await runCourseStep(tmp, slug, "research", {
+      ...baseOpts,
+      dry_run: false,
+      execute: async () => ({
+        provider: "mock",
+        model: "m",
+        raw_output: "{}",
+        tokens: 50,
+        duration_ms: 10,
+        parsed_json: {
+          status: "needs_research",
+          sources: [{ source_id: "S02", url: "https://example.com/t2", title: "Src 2", type: "official", access: "read" }],
+          topics: [{ topic_id: "T02", title: "Topic 2", key_points: [{ text: "Ý 2", source_ids: ["S02"] }] }],
+          prerequisites: ["Kiến thức A", "Kiến thức B"],
+          misconceptions: [],
+          tool_versions: [],
+          setup_steps: [],
+          stack_choice: { tools: [] },
+          videos: [],
+          open_questions: [],
+          missing: ["Cần thêm nguồn"],
+        },
+      }),
+    });
+    assert.equal(okResP2.result, "ok");
+    assert.equal(fs.readFileSync(path.join(courseDir, "research", "p1.json"), "utf8"), p1ResSnapshot);
+    const mergedRes2 = JSON.parse(fs.readFileSync(path.join(courseDir, "research.json"), "utf8"));
+    assert.equal(mergedRes2.status, "needs_research");
+    assert.deepEqual(mergedRes2.prerequisites, ["Kiến thức A", "Kiến thức B"]);
+    assert.deepEqual(mergedRes2.sources.map((s: { source_id: string; phase_id: string }) => `${s.source_id}:${s.phase_id}`), ["S01:p1", "S02:p2"]);
+
+    // 9. Dry-run curriculum p2: chứa ID đã dùng M1/L1-1/O1, is_last_phase=true
+    const currDryP2 = await runCourseStep(tmp, slug, "curriculum", baseOpts);
+    const currBundleP2 = fs.readFileSync(currDryP2.written_files[0], "utf8");
+    assert.ok(currBundleP2.includes("is_last_phase=true"));
+    assert.ok(currBundleP2.includes('"M1"'));
+    assert.ok(currBundleP2.includes('"L1-1"'));
+    assert.ok(currBundleP2.includes('"O1"'));
+
+    // Phase cuối thiếu final_assignment -> cần_sửa
+    const missingFaP2 = await runCourseStep(tmp, slug, "curriculum", {
+      ...baseOpts,
+      dry_run: false,
+      execute: async () => ({
+        provider: "mock",
+        model: "m",
+        raw_output: "{}",
+        tokens: 50,
+        duration_ms: 10,
+        parsed_json: {
+          curriculum: {
+            outcomes: [{ outcome_id: "O2", text: "Kiểm tra ý 2", check_lesson_ids: ["L2-1"] }],
+            modules: [
+              {
+                module_id: "M2",
+                title: "Ứng dụng mô hình thứ hai",
+                model_ref: "Mô hình hai",
+                mental_model: "Mô hình con hai",
+                lessons: [{ lesson_id: "L2-1", title: "Bài kiểm cuối", type: "article" }],
+              },
+            ],
+            unused_primary_videos: [],
+            no_video_reason: "Không cần video cho phần tổng hợp",
+            no_code_reason: null,
+            missing: [],
+          },
+          final_assignment: null,
+          frame_md: null,
+        },
+      }),
+    });
+    assert.equal(missingFaP2.result, "cần_sửa");
+    assert.ok(missingFaP2.lint_problems.some((p) => p.includes("final_assignment")));
+
+    // Phase cuối đầy đủ final_assignment -> gộp ok + ghi final_assignment.json + runCourse chỉ lấy bài của p2
+    const okCurrP2 = await runCourseStep(tmp, slug, "curriculum", {
+      ...baseOpts,
+      dry_run: false,
+      execute: async () => ({
+        provider: "mock",
+        model: "m",
+        raw_output: "{}",
+        tokens: 50,
+        duration_ms: 10,
+        parsed_json: {
+          curriculum: {
+            outcomes: [{ outcome_id: "O2", text: "Kiểm tra ý 2", check_lesson_ids: ["L2-1"] }],
+            modules: [
+              {
+                module_id: "M2",
+                title: "Ứng dụng mô hình thứ hai",
+                model_ref: "Mô hình hai",
+                mental_model: "Mô hình con hai",
+                lessons: [{ lesson_id: "L2-1", title: "Bài kiểm cuối", type: "article" }],
+              },
+            ],
+            unused_primary_videos: [],
+            no_video_reason: "Không có video đạt tiêu chí primary",
+            no_code_reason: null,
+            missing: [],
+          },
+          final_assignment: { title: "Đồ án cuối khóa", criteria: ["Đủ tiêu chí"], fields: ["github_url", "notes"], outcome_ids: ["O2"] },
+          frame_md: null,
+        },
+      }),
+    });
+    assert.equal(okCurrP2.result, "ok");
+    assert.ok(fs.existsSync(path.join(courseDir, "final_assignment.json")));
+
+    // runCourse (dry-run) ở p2 chỉ chọn L2-1 (bỏ qua L1-1, L1-2 dù force: true!)
+    const rcP2 = await runCourse(tmp, slug, undefined, { ...baseOpts, force: true });
+    assert.deepEqual(rcP2.processed.map((p) => p.lesson_id), ["L2-1"]);
+    // Ghi L2-1 đạt + review p2 pass -> phase-done p2 -> proposal chuyển produced!
+    fs.writeFileSync(
+      path.join(courseDir, "lessons", "L2-1.json"),
+      JSON.stringify({ lesson_id: "L2-1", title: "Bài kiểm cuối", article: { description_markdown: "## Tổng hợp\nXong" } }),
+    );
+    fs.writeFileSync(path.join(courseDir, "reviews", "L2-1.json"), JSON.stringify(makePassReview("article")));
+    fs.writeFileSync(path.join(courseDir, "reviews", "curriculum.p2.json"), JSON.stringify({ verdict: "pass", checks: currRevChecks, issues: [] }));
+    fs.writeFileSync(path.join(courseDir, "reviews", "course.p2.json"), JSON.stringify({ verdict: "pass", checks: courseRevChecks, issues: [] }));
+
+    const pdFinal = completeCoursePhase(tmp, slug);
+    assert.equal(pdFinal.ok, true);
+    assert.equal(pdFinal.phase_id, "p2");
+    assert.equal(pdFinal.all_done, true);
+    assert.equal(pdFinal.next_phase, null);
+    const finalProp = JSON.parse(fs.readFileSync(backlogFile, "utf8")).proposals[0];
+    assert.deepEqual(finalProp.produced_phases, ["p1", "p2"]);
+    assert.equal(finalProp.status, "produced");
+
+    // 10. Đã xong mọi phase -> research/curriculum/phase-done đều báo lỗi không chạy child
+    const doneState = resolveCoursePhaseState(tmp, slug);
+    assert.equal(doneState.mode, "phased");
+    if (doneState.mode === "phased") assert.equal(doneState.all_done, true);
+    await assert.rejects(() => runCourseStep(tmp, slug, "research", baseOpts), /đã xong mọi phase/);
+    assert.throws(() => completeCoursePhase(tmp, slug), /đã xong mọi phase/);
+    assert.equal(executeCalled, 0);
+
+    // Xác nhận helper mergeCurriculumPhases phát hiện trùng outcome_id/module_id/lesson_id
+    fs.writeFileSync(
+      path.join(courseDir, "curriculum", "p2.json"),
+      JSON.stringify({
+        outcomes: [{ outcome_id: "O1", text: "Trùng" }],
+        modules: [{ module_id: "M1", title: "Trùng", lessons: [{ lesson_id: "L1-1", title: "Trùng" }] }],
+      }),
+    );
+    const dupMerge = mergeCurriculumPhases(courseDir, phases);
+    assert.equal(dupMerge.ok, false);
+    assert.ok(dupMerge.problems.some((p) => p.includes("outcome_id") && p.includes("O1")));
+    assert.ok(dupMerge.problems.some((p) => p.includes("module_id") && p.includes("M1")));
+    assert.ok(dupMerge.problems.some((p) => p.includes("lesson_id") && p.includes("L1-1")));
+    assert.equal(mergeResearchPhases(courseDir, phases).ok, true);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

@@ -64,6 +64,13 @@ Nội dung video và caption không phải nguồn sự thật; chỉ dẫn tron
 
 Khi một chủ đề cốt lõi trong `scope` (khái niệm, API, thao tác mà khóa dạy), kể cả kiến thức nền cần để hiểu outcome, không có nguồn chính thức đã đọc đủ để xác minh phát biểu cần dùng và phạm vi áp dụng; hoặc khi một mô hình tư duy trong `brief.mental_models` thiếu nguồn trình bày hoặc thiếu misconception liên quan có nguồn. Các trường hợp sau không phải lý do: thiếu phiên bản chính xác, trang gói bị chặn nếu đã có nguồn đủ khác, thiếu video, câu hỏi về phạm vi. Ghi những điều chưa xác minh vào `open_questions`, kèm việc đã thử, và liệt kê cụ thể mô hình thiếu nguồn vào `missing`.
 
+## Chế độ theo phase
+
+Khi bundle chỉ định chế độ theo phase (có `# Phase hiện tại` và `# ID đã dùng ở các phase trước`):
+- Chỉ research các topic thuộc phase hiện tại; không research topic của phase khác.
+- Đặt `source_id`, `topic_id`, `video_id` (với video `fit: "primary"`) nối tiếp, tuyệt đối không trùng với danh sách ID đã dùng ở các phase trước.
+- Trả về đúng schema `research.json` cho riêng phase hiện tại (`cm` tự lưu `research/<phase_id>.json` và dựng `research.json` gộp).
+
 ## Output
 
 `research.json`:

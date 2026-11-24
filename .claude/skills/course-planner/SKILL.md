@@ -116,11 +116,11 @@ Xử lý kết quả:
 ### Bước 7: Sinh `handoff.json`, Chạy Course Author và Đánh dấu Phase Xong
 1. Sinh file `.course-runs/<slug>/handoff.json` qua lệnh `pnpm cm queue init <slug>` (lệnh này gọi `generateHandoff` trong `scripts/next.mjs`).
 2. Kích hoạt `course-author` (chạy qua `pnpm cm`) để sản xuất khóa học.
-3. **Sau mỗi phase sản xuất xong:** cập nhật tiến độ vào backlog qua:
+3. **Sau mỗi phase sản xuất xong:** chốt tiến độ phase vào backlog qua:
    ```bash
-   node .claude/skills/course-planner/scripts/plan-update.mjs phase-done <slug> <phase_id>
+   pnpm cm phase-done <slug>
    ```
-   Script kiểm đúng thứ tự phase kế tiếp trong `map.phases[]`; khi xong phase cuối, tự đặt `status: "produced"` và `decided_on`.
+   Lệnh kiểm đủ 3 gate của phase hiện tại rồi gọi `markPhaseDone` (đúng thứ tự `map.phases[]`); khi xong phase cuối, tự đặt `status: "produced"` và `decided_on`.
 4. Sau khi `course-author` hoàn tất hoặc dừng, ghi báo cáo `.course-runs/<slug>/run-report.md`. Nếu khóa bị loại hẳn sau review, cập nhật `plan-update.mjs status <slug> rejected --reason "<lý do>"`.
 
 ---

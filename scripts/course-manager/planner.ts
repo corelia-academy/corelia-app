@@ -5,9 +5,11 @@ import {
   lintEvaluationData,
   lintMapData,
 } from "../../.claude/skills/course-planner/scripts/plan-lint.mjs";
+import { markPhaseDone } from "../../.claude/skills/course-planner/scripts/plan-update.mjs";
 import { findExecutable, runCmd } from "./exec.ts";
 import { runCourse, runCourseStep } from "./orchestrator.ts";
-import { inspectCourse } from "./state.ts";
+import { assertActivePhase, resolveCoursePhaseState } from "./phase.ts";
+import { evaluatePhaseGates, inspectCourse } from "./state.ts";
 import type {
   CourseQueueFile,
   CourseStepKind,
@@ -277,10 +279,17 @@ export async function runQueuedCourses(
     }
 
     const report = inspectCourse(repoRoot, courseDir, false);
+    const currPhaseId = report.phase?.current_phase?.id ?? null;
+    const hasResearch = currPhaseId
+      ? fs.existsSync(path.join(courseDir, "research", `${currPhaseId}.json`))
+      : report.gates.has_research;
+    const hasCurriculum = currPhaseId
+      ? fs.existsSync(path.join(courseDir, "curriculum", `${currPhaseId}.json`))
+      : report.gates.has_curriculum;
     const prepSteps: Array<[boolean, CourseStepKind]> = [
       [!report.gates.has_brief, "brief"],
-      [!report.gates.has_research, "research"],
-      [!report.gates.has_curriculum, "curriculum"],
+      [!hasResearch, "research"],
+      [!hasCurriculum, "curriculum"],
       [report.gates.curriculum_review !== "đạt", "curriculum-review"],
     ];
 
@@ -352,4 +361,44 @@ export async function runQueuedCourses(
   }
 
   return { results, halted_reason: haltedReason };
+}
+
+export interface PhaseDoneOutcome {
+  ok: boolean;
+  slug: string;
+  phase_id: string;
+  missing_gates: string[];
+  next_phase: { id: string; title: string } | null;
+  all_done: boolean;
+}
+
+export function completeCoursePhase(repoRoot: string, slug: string): PhaseDoneOutcome {
+  const active = assertActivePhase(resolveCoursePhaseState(repoRoot, slug), slug);
+  const currentPhase = active.current_phase!;
+  const courseDir = path.join(repoRoot, ".course-runs", slug);
+  const report = inspectCourse(repoRoot, courseDir, false);
+  const gate = evaluatePhaseGates(repoRoot, courseDir, currentPhase.id, report.lessons);
+
+  if (!gate.passed) {
+    return {
+      ok: false,
+      slug,
+      phase_id: currentPhase.id,
+      missing_gates: gate.missing,
+      next_phase: null,
+      all_done: false,
+    };
+  }
+
+  markPhaseDone(repoRoot, slug, currentPhase.id);
+  const nextPhase = active.phases[active.current_phase_index + 1] ?? null;
+
+  return {
+    ok: true,
+    slug,
+    phase_id: currentPhase.id,
+    missing_gates: [],
+    next_phase: nextPhase ? { id: nextPhase.id, title: nextPhase.title } : null,
+    all_done: nextPhase === null,
+  };
 }

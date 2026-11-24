@@ -25,11 +25,15 @@ let ids = only.length
       .map((f) => f.replace(/\.json$/, ""));
 
 // Sắp xếp ids: curriculum trước, course, rồi đến các lesson
+const reviewOrderRank = (id) => {
+  if (id === "curriculum" || id.startsWith("curriculum.")) return 0;
+  if (id === "course" || id.startsWith("course.")) return 1;
+  return 2;
+};
 ids.sort((a, b) => {
-  if (a === "curriculum") return -1;
-  if (b === "curriculum") return 1;
-  if (a === "course") return -1;
-  if (b === "course") return 1;
+  const ra = reviewOrderRank(a);
+  const rb = reviewOrderRank(b);
+  if (ra !== rb) return ra - rb;
   return a.localeCompare(b, undefined, { numeric: true });
 });
 
@@ -57,8 +61,8 @@ if (curriculum?.modules) {
 }
 
 function getLessonType(id) {
-  if (id === "curriculum") return "curriculum";
-  if (id === "course") return "course";
+  if (id === "curriculum" || id.startsWith("curriculum.")) return "curriculum";
+  if (id === "course" || id.startsWith("course.")) return "course";
   if (lessonTypeMap.has(id)) return lessonTypeMap.get(id);
   const lf = path.join(dir, "lessons", `${id}.json`);
   if (fs.existsSync(lf)) {

@@ -3,6 +3,7 @@ import path from "node:path";
 import { buildPromptBundle, parseCourseStepKind } from "./context.ts";
 import { runCourse, runCourseStep, runLesson } from "./orchestrator.ts";
 import {
+  completeCoursePhase,
   initCourseRunFromBacklog,
   loadPlanReport,
   loadQueue,
@@ -119,6 +120,7 @@ Lệnh:
   run-step <slug> <step> [--dry-run]     Chạy Bước 1(brief), 2(research), 3(curriculum), 4(curriculum-review), 7(course-review)
   run-lesson <slug> <id> [--dry-run]     Chạy vòng Write -> Verify -> Review -> Patch
   run-course <slug> [--limit N]          Chạy lần lượt các bài chưa đạt trong khóa
+  phase-done <slug>                      Kiểm 3 gate của phase hiện tại và đánh dấu xong trong backlog
   rank                                   Chạy rank.mjs đối chiếu .course-plan & .course-runs
   queue list|add|remove|clear|init|run   Quản lý và chạy hàng đợi đa khóa`,
   );
@@ -168,6 +170,24 @@ async function main(): Promise<void> {
       console.log(
         `${rep.slug} | status=${rep.overall_status} | đạt=${rep.summary.đạt}/${rep.summary.total} | cần_sửa=${rep.summary.cần_sửa} | quá_trần=${rep.summary.quá_trần}`,
       );
+      if (rep.phase) {
+        const p = rep.phase;
+        const currLabel = p.current_phase
+          ? `${p.current_phase.id} (${p.current_phase.title})`
+          : p.all_done
+            ? "đã xong mọi phase"
+            : "không xác định";
+        console.log(
+          `  phase=${currLabel} | tiến_độ=${p.phases_done}/${p.phases_total}`,
+        );
+        if (p.proposal_error) {
+          console.log(`  [LỖI PROPOSAL] ${p.proposal_error}`);
+        } else if (p.gates) {
+          console.log(
+            `  gates: curriculum-review=${p.gates.curriculum_review} (${p.gates.curriculum_review_detail}) | lessons=${p.gates.lessons} (${p.gates.lessons_detail}) | course-review=${p.gates.course_review} (${p.gates.course_review_detail})`,
+          );
+        }
+      }
       for (const l of rep.lessons) {
         console.log(
           `  ${l.lesson_id.padEnd(8)} [${l.lesson_type.padEnd(13)}] ${l.status.padEnd(15)} cycles=${l.cycles} | ${l.next_step}`,
@@ -340,6 +360,34 @@ async function main(): Promise<void> {
         console.log(`  ${l.lesson_id}: ${l.final_status} (cycles=${l.cycles_used})`);
       }
       if (out.halted_reason) console.log(`[HALTED] ${out.halted_reason}`);
+    }
+    return;
+  }
+
+  if (cmd === "phase-done") {
+    const parsed = parseRunOpts(subArgs);
+    const [slug] = parsed.positionals;
+    if (!slug) throw new Error("Dùng: phase-done <slug>");
+    const res = completeCoursePhase(repoRoot, slug);
+    if (json) {
+      console.log(JSON.stringify(res, null, 2));
+      if (!res.ok) process.exitCode = 1;
+      return;
+    }
+    if (!res.ok) {
+      console.error(`[phase-done] ${res.slug} (phase ${res.phase_id}) chưa đạt các gate:`);
+      for (const m of res.missing_gates) {
+        console.error(`  - ${m}`);
+      }
+      process.exitCode = 1;
+      return;
+    }
+    if (res.all_done) {
+      console.log(`[phase-done] ${res.slug}: hoàn tất phase "${res.phase_id}" — đã xong mọi phase.`);
+    } else {
+      console.log(
+        `[phase-done] ${res.slug}: hoàn tất phase "${res.phase_id}". Phase kế tiếp: ${res.next_phase!.id} (${res.next_phase!.title})`,
+      );
     }
     return;
   }

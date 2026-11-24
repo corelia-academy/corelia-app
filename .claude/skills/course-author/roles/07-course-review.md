@@ -42,3 +42,9 @@ Mỗi issue có `location` (một hoặc nhiều `lesson_id`, ví dụ `["L1-2",
 Reviewer không được trả `pass` khi chưa rà hết tiêu chí; chưa rà xong thì trả `needs_fix` kèm tiêu chí chưa rà.
 
 `verdict` là `pass` khi không có issue blocking và mọi tiêu chí áp dụng đã được rà soát (không còn check `unverified`).
+
+## Chế độ theo phase
+
+Khi review `reviews/course.<phase_id>.json` (có `# Phạm vi phase hiện tại` với `is_last_phase`):
+- Phạm vi đánh giá là các bài thuộc phase hiện tại, đối chiếu với `Course Digest` của toàn bộ các phase đã có để bắt mâu thuẫn kiến thức, dạy lặp lại, `recall_validity`, hoặc lệch thuật ngữ so với các phase trước.
+- Yêu cầu phạm vi toàn khóa trong `concept_order` (phủ đủ mọi mục `brief.mental_models` và đánh giá bài cuối khóa `final_assignment`) chỉ áp dụng ở phase cuối (`is_last_phase === true`); ở phase giữa, kiểm `concept_order` trên các khái niệm đã học tới phase hiện tại.

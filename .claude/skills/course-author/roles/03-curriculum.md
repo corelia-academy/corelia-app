@@ -91,6 +91,14 @@ Quy tắc:
 
 Chỉ dùng chủ đề và `source_id` có trong research. Thiếu nguồn cho nội dung cốt lõi (không thiết kế được outcome nếu thiếu) thì trả `status: "needs_research"` với `missing` liệt kê từng mục cụ thể. Chi tiết phụ thiếu nguồn thì bỏ.
 
+## Chế độ theo phase
+
+Khi bundle chỉ định chế độ theo phase (khóa có `phases[]`, kèm cờ `is_last_phase`):
+- Chỉ thiết kế `outcomes`, `modules` và `lessons` cho các topic thuộc phase hiện tại; giữ nguyên và tuyệt đối không sửa module, lesson hay outcome của các phase trước (chỉ đọc phần các phase trước để trỏ `review_lesson_ids` hoặc bài `recall`).
+- Thiết kế `outcomes` của phase trước khi thiết kế `lessons` của phase; đặt `outcome_id`, `module_id`, `lesson_id` nối tiếp, không trùng danh sách ID đã dùng ở các phase trước.
+- Chỉ khi `is_last_phase === true` mới thiết kế các bài `final_check` và trả về `final_assignment` (hiện thực hóa `brief.final_product`). Khi `is_last_phase === false`, trả `final_assignment: null`.
+- `cm` tự lưu output vào `curriculum/<phase_id>.json`, gắn `phase_id` vào module và dựng `curriculum.json` gộp.
+
 ## Output
 
 `curriculum.json`:
