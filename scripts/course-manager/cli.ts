@@ -325,6 +325,15 @@ async function main(): Promise<void> {
       );
       for (const f of out.written_files) console.log(`  file: ${f}`);
       for (const p of out.lint_problems) console.log(`  [lint] ${p}`);
+      if (out.patched_lessons && out.patched_lessons.length > 0) {
+        console.log(`  [patched_lessons] ${out.patched_lessons.join(", ")}`);
+      }
+      if (out.needs_coordinator && out.coordinator_reason) {
+        console.log(`  [needs_coordinator] ${out.coordinator_reason}`);
+      }
+      if (out.next_action) {
+        console.log(`  [next_action] ${out.next_action}`);
+      }
       if (out.permission_denials && out.permission_denials.length > 0) {
         console.log(`  [permission_denials] ${out.permission_denials.join(", ")}`);
       }

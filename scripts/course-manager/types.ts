@@ -284,6 +284,10 @@ export interface CourseStepOutcome {
   written_files: string[];
   lint_problems: string[];
   permission_denials?: string[];
+  needs_coordinator?: boolean;
+  coordinator_reason?: string | null;
+  patched_lessons?: string[];
+  next_action?: string | null;
 }
 
 export interface RankedProposal {

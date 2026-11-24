@@ -20,6 +20,7 @@ export interface ExecutionError {
   message: string;
   is_rate_limit: boolean;
   permission_denials?: string[];
+  is_transient_startup?: boolean;
 }
 
 export interface StepCapability {
@@ -263,6 +264,102 @@ function isRateLimitError(text: string): boolean {
   ].some((k) => lower.includes(k));
 }
 
+const TRANSIENT_STARTUP_STDERR_RE =
+  /failed to start conversation|backend returned an empty conversation id|session initialization failed|spawnSync .* EOF|ECONNRESET|ECONNREFUSED|EPIPE|EAI_AGAIN|socket hang up|connection reset/i;
+
+const NON_STARTUP_STDERR_RE =
+  /bị từ chối|permission_denials|auto-denied|Permission denied|không đáp ứng capability|vượt quá timeout|timed out|\btimeout\b|ETIMEDOUT/i;
+
+/**
+ * Verifies that CLI stdout produced zero model/session output (empty stdout, or stream-json with
+ * no init/step_update/text/thinking events and only zero-turn error results).
+ */
+export function stdoutHasNoModelOutput(stdout: string, isStreamFormat: boolean): boolean {
+  const trimmed = stdout.trim();
+  if (!trimmed) return true;
+  if (!isStreamFormat) return false;
+
+  for (const rawLine of trimmed.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    if (line === "spawnSync cmd EOF") continue;
+    let obj: unknown;
+    try {
+      obj = JSON.parse(line);
+    } catch {
+      return false;
+    }
+    if (!isPlainObject(obj)) return false;
+
+    if (
+      obj.event === "init" ||
+      obj.event === "step_update" ||
+      obj.event === "text_delta" ||
+      obj.event === "thinking_delta"
+    ) {
+      return false;
+    }
+    if (obj.event === "result" && isPlainObject(obj.result)) {
+      const r = obj.result;
+      if (r.status !== "ERROR") return false;
+      if (typeof r.conversation_id === "string" && r.conversation_id.trim() !== "") return false;
+      if (typeof r.num_turns === "number" && r.num_turns > 0) return false;
+      if (typeof r.response === "string" && r.response.trim() !== "") return false;
+      continue;
+    }
+    return false;
+  }
+  return true;
+}
+
+/**
+ * Classifies whether a failed CLI call died during startup before producing any model output.
+ * Matches transient error patterns against stderr ONLY, and never triggers if stdout has model output.
+ */
+export function classifyTransientStartupFailure(
+  stderr: string,
+  stdout: string,
+  isStreamFormat: boolean,
+): boolean {
+  if (!stderr.trim()) return false;
+  if (isRateLimitError(stderr)) return false;
+  if (NON_STARTUP_STDERR_RE.test(stderr)) return false;
+  if (!stdoutHasNoModelOutput(stdout, isStreamFormat)) return false;
+  return TRANSIENT_STARTUP_STDERR_RE.test(stderr);
+}
+
+/**
+ * Constructs an ExecutionError from a non-zero CLI exit, marking `is_transient_startup` only when
+ * no model output was produced and stderr matches a transient startup failure.
+ */
+export function buildCliFailureError(
+  provider: string,
+  exitCode: number | null,
+  stdout: string,
+  stderr: string,
+  isStreamFormat: boolean,
+): ExecutionError {
+  const combined = `${stderr}\n${stdout}`;
+  const isRateLimit = isRateLimitError(combined);
+  return {
+    message: `${provider} lỗi (${exitCode ?? -1}): ${combined.trim()}`,
+    is_rate_limit: isRateLimit,
+    ...(isRateLimit
+      ? {}
+      : { is_transient_startup: classifyTransientStartupFailure(stderr, stdout, isStreamFormat) }),
+  };
+}
+
+/**
+ * Reads the adapter-supplied `is_transient_startup` flag for retry gating in the orchestrator.
+ */
+export function isTransientStartupError(err: unknown): boolean {
+  if (!isPlainObject(err)) return false;
+  if (err.is_rate_limit === true) return false;
+  if (Array.isArray(err.permission_denials) && err.permission_denials.length > 0) return false;
+  return err.is_transient_startup === true;
+}
+
 /**
  * Extracts a JSON object/array from raw CLI text, fenced code block, or prose with balanced braces.
  */
@@ -429,11 +526,7 @@ function runClaude(
     throw { message: "`claude` vượt quá timeout.", is_rate_limit: false };
   }
   if (!out.exitOk) {
-    const combined = `${out.stderr}\n${out.stdout}`;
-    throw {
-      message: `claude lỗi (${out.exitCode ?? -1}): ${combined.trim()}`,
-      is_rate_limit: isRateLimitError(combined),
-    };
+    throw buildCliFailureError("claude", out.exitCode, out.stdout, out.stderr, false);
   }
 
   const parsedOuter = parseClaudeJsonOutput(out.stdout, stepKey, options);
@@ -514,11 +607,7 @@ function runCodex(
     throw { message: "`codex` vượt quá timeout.", is_rate_limit: false };
   }
   if (!out.exitOk) {
-    const combined = `${out.stderr}\n${out.stdout}`;
-    throw {
-      message: `codex lỗi (${out.exitCode ?? -1}): ${combined.trim()}`,
-      is_rate_limit: isRateLimitError(combined),
-    };
+    throw buildCliFailureError("codex", out.exitCode, out.stdout, out.stderr, false);
   }
 
   const rawText = msgText.trim() ? msgText : out.stdout;
@@ -766,11 +855,7 @@ function runAgy(
     throw { message: "`agy` vượt quá timeout.", is_rate_limit: false };
   }
   if (!out.exitOk) {
-    const combined = `${out.stderr}\n${out.stdout}`;
-    throw {
-      message: `agy lỗi (${out.exitCode ?? -1}): ${combined.trim()}`,
-      is_rate_limit: isRateLimitError(combined),
-    };
+    throw buildCliFailureError("agy", out.exitCode, out.stdout, out.stderr, true);
   }
 
   const parsedOuter = parseAgyStreamOutput(out.stdout, out.stderr, stepKey, options);
@@ -786,9 +871,15 @@ function runAgy(
   }
 
   if (parsedOuter.resultError) {
+    const isRateLimit = isRateLimitError(`${parsedOuter.resultError}\n${out.stderr}`);
+    const isTransient =
+      !isRateLimit &&
+      deniedTools.length === 0 &&
+      classifyTransientStartupFailure(out.stderr, out.stdout, true);
     const err: ExecutionError = {
       message: `agy lỗi ở bước '${stepKey}': ${parsedOuter.resultError}`,
-      is_rate_limit: isRateLimitError(`${parsedOuter.resultError}\n${out.stderr}`),
+      is_rate_limit: isRateLimit,
+      is_transient_startup: isTransient,
       ...(deniedTools.length > 0 ? { permission_denials: deniedTools } : {}),
     };
     throw err;

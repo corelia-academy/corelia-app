@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { getStepCapability, type StepCapabilityOptions } from "./adapter.ts";
 import { findExecutable, runCmd } from "./exec.ts";
 import {
   assertActivePhase,
@@ -274,6 +275,151 @@ export function stepNumber(step: CourseStepKind): number {
   }
 }
 
+export function filterPlatformForStep(
+  platformMd: string,
+  stepKey: string,
+  options?: StepCapabilityOptions,
+): string {
+  if (!platformMd.trim()) return platformMd;
+  const headingMatch = platformMd.match(/^##\s+Công cụ cục bộ[ \t]*(?:\r?$)/m);
+  if (!headingMatch || headingMatch.index === undefined) return platformMd;
+
+  const cap = getStepCapability(stepKey, options);
+  const allowYtSearch = cap.allowed.some((r) => r.includes("youtube-search.ts"));
+  const allowYtCaptions = cap.allowed.some((r) => r.includes("youtube-captions.ts"));
+
+  const headingStart = headingMatch.index;
+  const afterHeading = platformMd.slice(headingStart + headingMatch[0].length);
+  const nextSectionMatch = afterHeading.match(/\r?\n##\s+/);
+  const sectionEnd =
+    nextSectionMatch && nextSectionMatch.index !== undefined
+      ? headingStart + headingMatch[0].length + nextSectionMatch.index
+      : platformMd.length;
+
+  const sectionBody = platformMd.slice(headingStart + headingMatch[0].length, sectionEnd);
+  const allowedBullets: string[] = [];
+  for (const rawLine of sectionBody.split(/\r?\n/)) {
+    const trimmed = rawLine.trim();
+    if (!trimmed.startsWith("- ")) continue;
+    if (trimmed.includes("youtube-search.ts")) {
+      if (allowYtSearch) allowedBullets.push(trimmed);
+    } else if (trimmed.includes("youtube-captions.ts")) {
+      if (allowYtCaptions) allowedBullets.push(trimmed);
+    }
+  }
+
+  const lines: string[] = [
+    headingMatch[0].trimEnd(),
+    "",
+    ...allowedBullets,
+    "- Các kiểm tra lint (`diagram-lint`, `curriculum-lint`, `lesson-lint`, `review-lint`) do `cm` tự chạy, child không chạy lệnh shell.",
+  ];
+  if (allowedBullets.length > 0) {
+    lines.push("", "Cần `yt-dlp`. Không tự cài package; không tải video hoặc audio.");
+  }
+
+  const before = platformMd.slice(0, headingStart).replace(/\s+$/, "");
+  const tail = platformMd.slice(sectionEnd);
+  return `${before}\n\n${lines.join("\n")}${tail ? `\n${tail.replace(/^\s+/, "")}` : "\n"}`;
+}
+
+export interface CurriculumFixContext {
+  currPath: string;
+  currRaw: string;
+  revPath: string;
+  revRaw: string;
+  revMtimeMs: number;
+}
+
+export function curriculumReviewAckPath(courseDir: string, phaseId: string | null): string {
+  const scopeKey = phaseId ?? "legacy";
+  return path.join(courseDir, ".cm-cache", `curriculum-review-ack.${scopeKey}.json`);
+}
+
+export function resolveCurriculumFixContext(
+  courseDir: string,
+  phaseId: string | null,
+): CurriculumFixContext | null {
+  const currPath = phaseId
+    ? path.join(courseDir, "curriculum", `${phaseId}.json`)
+    : path.join(courseDir, "curriculum.json");
+  const revPath = phaseId
+    ? path.join(courseDir, "reviews", `curriculum.${phaseId}.json`)
+    : path.join(courseDir, "reviews", "curriculum.json");
+  if (!fs.existsSync(currPath) || !fs.existsSync(revPath)) return null;
+
+  const currRaw = fs.readFileSync(currPath, "utf8");
+  const revRaw = fs.readFileSync(revPath, "utf8");
+  if (!currRaw.trim() || !revRaw.trim()) return null;
+
+  let revObj: Record<string, unknown>;
+  try {
+    JSON.parse(currRaw);
+    const parsedRev = JSON.parse(revRaw);
+    if (!isPlainObj(parsedRev)) return null;
+    revObj = parsedRev;
+  } catch {
+    return null;
+  }
+
+  if (revObj.verdict === "pass") return null;
+
+  const currStat = fs.statSync(currPath);
+  const revStat = fs.statSync(revPath);
+  if (currStat.mtimeMs > revStat.mtimeMs) return null;
+
+  const ackPath = curriculumReviewAckPath(courseDir, phaseId);
+  if (fs.existsSync(ackPath)) {
+    try {
+      const ack = JSON.parse(fs.readFileSync(ackPath, "utf8")) as {
+        superseded_review_mtime_ms?: unknown;
+      };
+      if (ack.superseded_review_mtime_ms === revStat.mtimeMs) {
+        return null;
+      }
+    } catch {
+      // ignore corrupted ack file
+    }
+  }
+
+  return {
+    currPath,
+    currRaw,
+    revPath,
+    revRaw,
+    revMtimeMs: revStat.mtimeMs,
+  };
+}
+
+function appendCurriculumFixSections(
+  parts: string[],
+  currLabel: string,
+  fixCtx: CurriculumFixContext,
+  finalAssignmentRaw: string,
+  frameMdRaw: string,
+): void {
+  parts.push(
+    `\n\n# CHẾ ĐỘ SỬA CURRICULUM THEO REVIEW\n`,
+    `- Bắt buộc sửa toàn bộ issue \`blocking\` và xử lý các issue \`minor\` nêu trong \`# Review mới nhất cần sửa\` bên dưới.\n`,
+    `- Giữ nguyên \`module_id\`, \`lesson_id\`, \`outcome_id\` và mọi phần không bị nêu trong review theo đúng quy tắc ID ổn định (\`roles/03-curriculum.md\`); chỉ thêm ID nối tiếp nếu review yêu cầu bổ sung bài/module mới.\n`,
+    `- Nếu chạy theo phase, tuyệt đối không chỉnh sửa module/lesson/outcome của các phase trước.\n\n`,
+    `# ${currLabel} hiện tại\n\`\`\`json\n`,
+    fixCtx.currRaw.trim(),
+    "\n```\n",
+  );
+  if (finalAssignmentRaw.trim()) {
+    parts.push("\n\n# final_assignment.json hiện tại\n```json\n", finalAssignmentRaw.trim(), "\n```\n");
+  }
+  if (frameMdRaw.trim()) {
+    parts.push("\n\n# frame.md hiện tại\n", frameMdRaw.trim(), "\n");
+  }
+  parts.push(
+    "\n\n# Review mới nhất cần sửa (toàn bộ issues blocking và minor)\n```json\n",
+    fixCtx.revRaw.trim(),
+    "\n```\n",
+  );
+}
+
 export function buildCourseStepBundle(
   repoRoot: string,
   slug: string,
@@ -283,7 +429,9 @@ export function buildCourseStepBundle(
   const skillDir = path.join(repoRoot, ".claude", "skills", "course-author");
 
   const principles = readOptional(path.join(skillDir, "references", "principles.md"));
-  const platform = readOptional(path.join(skillDir, "references", "platform.md"));
+  const platformRaw = readOptional(path.join(skillDir, "references", "platform.md"));
+  const hasHandoff = fs.existsSync(path.join(courseDir, "handoff.json"));
+  const platform = filterPlatformForStep(platformRaw, step, { hasHandoff });
   const phaseState = resolveCoursePhaseState(repoRoot, slug);
   const isPhasedStep = phaseState.mode === "phased" && step !== "brief";
 
@@ -330,6 +478,11 @@ export function buildCourseStepBundle(
       const prevMerged =
         previousPhases.length > 0 ? mergeCurriculumPhases(courseDir, previousPhases).merged : null;
       const usedIds = collectUsedCurriculumIds(courseDir, previousPhases);
+      const fixCtx = resolveCurriculumFixContext(courseDir, phaseId);
+      const finalAssignment = isLastPhase
+        ? readOptional(path.join(courseDir, "final_assignment.json"))
+        : "";
+      const frameMd = readOptional(path.join(courseDir, "frame.md"));
       const scopedHandoff = {
         ...active.handoff,
         phases: [currentPhase],
@@ -337,7 +490,7 @@ export function buildCourseStepBundle(
         is_last_phase: isLastPhase,
       };
       parts.push(
-        `Bạn là child Bước 3 (Curriculum) cho phase "${phaseId}" (${active.current_phase_index + 1}/${active.phases.length}, is_last_phase=${isLastPhase}). Chỉ thiết kế module/lesson/outcome cho phase hiện tại; ${isLastPhase ? "đây là phase cuối nên bắt buộc trả về `final_assignment` và bài `final_check`" : "chưa phải phase cuối nên `final_assignment` phải là `null`"}. Trả về DUY NHẤT một JSON object có các key: \`{"curriculum": {...}, "final_assignment": ${isLastPhase ? "{...}" : "null"}, "frame_md": "..."}\` (không ghi file trực tiếp).\n\n`,
+        `Bạn là child Bước 3 (Curriculum${fixCtx ? " — chế độ sửa theo review" : ""}) cho phase "${phaseId}" (${active.current_phase_index + 1}/${active.phases.length}, is_last_phase=${isLastPhase}). Chỉ thiết kế module/lesson/outcome cho phase hiện tại; ${isLastPhase ? "đây là phase cuối nên bắt buộc trả về `final_assignment` và bài `final_check`" : "chưa phải phase cuối nên `final_assignment` phải là `null`"}. Trả về DUY NHẤT một JSON object có các key: \`{"curriculum": {...}, "final_assignment": ${isLastPhase ? "{...}" : "null"}, "frame_md": "..."}\` (không ghi file trực tiếp).\n\n`,
         role,
         "\n\n# Chuẩn nguyên tắc & nền tảng\n",
         principles,
@@ -363,6 +516,9 @@ export function buildCourseStepBundle(
         JSON.stringify(usedIds, null, 2),
         "\n```\n",
       );
+      if (fixCtx) {
+        appendCurriculumFixSections(parts, `curriculum/${phaseId}.json`, fixCtx, finalAssignment, frameMd);
+      }
     } else if (step === "curriculum-review") {
       const role = readOptional(path.join(skillDir, "roles", "04-curriculum-review.md"));
       const brief = readOptional(path.join(courseDir, "brief.json"));
@@ -496,11 +652,14 @@ export function buildCourseStepBundle(
     const brief = readOptional(path.join(courseDir, "brief.json"));
     const research = readOptional(path.join(courseDir, "research.json"));
     const handoff = readOptional(path.join(courseDir, "handoff.json"));
+    const fixCtx = resolveCurriculumFixContext(courseDir, null);
+    const finalAssignment = readOptional(path.join(courseDir, "final_assignment.json"));
+    const frameMd = readOptional(path.join(courseDir, "frame.md"));
     if (!brief.trim() || !research.trim()) {
       throw new Error("Cần có brief.json và research.json trước khi chạy Bước 3 (Curriculum)");
     }
     parts.push(
-      'Bạn là child Bước 3 (Curriculum). Trả về DUY NHẤT một JSON object có các key: `{"curriculum": {...}, "final_assignment": {...}, "frame_md": "..."}` (`frame_md` có thể null nếu không dùng; không ghi file trực tiếp).\n\n',
+      `Bạn là child Bước 3 (Curriculum${fixCtx ? " — chế độ sửa theo review" : ""}). Trả về DUY NHẤT một JSON object có các key: \`{"curriculum": {...}, "final_assignment": {...}, "frame_md": "..."}\` (\`frame_md\` có thể null nếu không dùng; không ghi file trực tiếp).\n\n`,
       role,
       "\n\n# Chuẩn nguyên tắc & nền tảng\n",
       principles,
@@ -517,6 +676,9 @@ export function buildCourseStepBundle(
       research.trim(),
       "\n```\n",
     );
+    if (fixCtx) {
+      appendCurriculumFixSections(parts, "curriculum.json", fixCtx, finalAssignment, frameMd);
+    }
   } else if (step === "curriculum-review") {
     const role = readOptional(path.join(skillDir, "roles", "04-curriculum-review.md"));
     const brief = readOptional(path.join(courseDir, "brief.json"));
@@ -649,7 +811,11 @@ export function buildPromptBundle(
   const roleFile = roleDocName(lessonType);
   const principles = readOptional(path.join(skillDir, "references", "principles.md"));
   const writing = readOptional(path.join(skillDir, "references", "writing.md"));
-  const platform = readOptional(path.join(skillDir, "references", "platform.md"));
+  const platformRaw = readOptional(path.join(skillDir, "references", "platform.md"));
+  const platform = filterPlatformForStep(
+    platformRaw,
+    mode === "review" ? "lesson-review" : "lesson",
+  );
   const frameMd = readOptional(path.join(courseDir, "frame.md"));
 
   const parts: string[] = [];

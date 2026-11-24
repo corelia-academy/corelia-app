@@ -1,10 +1,17 @@
 import fs from "node:fs";
 import path from "node:path";
-import { appendRunLog, executeWithProfile, formatTargetModel, mergeJsonPatch } from "./adapter.ts";
+import {
+  appendRunLog,
+  executeWithProfile,
+  formatTargetModel,
+  isTransientStartupError,
+  mergeJsonPatch,
+} from "./adapter.ts";
 import {
   buildCourseStepBundle,
   buildPromptBundle,
   computeJsonDiffPaths,
+  curriculumReviewAckPath,
   stepNumber,
 } from "./context.ts";
 import { findExecutable, runCmd } from "./exec.ts";
@@ -132,6 +139,34 @@ function savePatchRecordForRound(
   return recordPath;
 }
 
+function recordCurriculumReviewAck(courseDir: string, phaseId: string | null): void {
+  const revPath = phaseId
+    ? path.join(courseDir, "reviews", `curriculum.${phaseId}.json`)
+    : path.join(courseDir, "reviews", "curriculum.json");
+  if (!fs.existsSync(revPath)) return;
+  try {
+    const revStat = fs.statSync(revPath);
+    const ackPath = curriculumReviewAckPath(courseDir, phaseId);
+    fs.mkdirSync(path.dirname(ackPath), { recursive: true });
+    fs.writeFileSync(
+      ackPath,
+      `${JSON.stringify({ superseded_review_mtime_ms: revStat.mtimeMs }, null, 2)}\n`,
+      "utf8",
+    );
+  } catch {
+    // ignore cache write failure
+  }
+}
+
+function clearCurriculumReviewAck(courseDir: string, phaseId: string | null): void {
+  const ackPath = curriculumReviewAckPath(courseDir, phaseId);
+  try {
+    if (fs.existsSync(ackPath)) fs.unlinkSync(ackPath);
+  } catch {
+    // ignore cleanup failure
+  }
+}
+
 async function executeLoggedAttempt(
   opts: RunOptions,
   profile: AgentProfile,
@@ -155,91 +190,99 @@ async function executeLoggedAttempt(
   const executor = opts.execute ?? executeWithProfile;
   const fallbackTarget = resolveStepTarget(profile, stepKey, lessonType);
   const hasHandoff = fs.existsSync(path.join(courseDir, "handoff.json"));
-  let startedByHook = false;
-  let erroredByHook = false;
 
-  try {
-    const res = await executor(profile, stepKey, repoRoot, prompt, opts.timeout_secs * 1000, {
-      lessonType,
-      hasHandoff,
-      onAttemptStart: (target: AgentTarget) => {
-        startedByHook = true;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    let startedByHook = false;
+    let erroredByHook = false;
+
+    try {
+      const res = await executor(profile, stepKey, repoRoot, prompt, opts.timeout_secs * 1000, {
+        lessonType,
+        hasHandoff,
+        onAttemptStart: (target: AgentTarget) => {
+          startedByHook = true;
+          appendRunLog(
+            courseDir,
+            stepNum,
+            lessonId,
+            role,
+            `${target.provider}:${formatTargetModel(target)}`,
+            "start",
+          );
+        },
+        onAttemptError: (target: AgentTarget, error) => {
+          erroredByHook = true;
+          appendRunLog(
+            courseDir,
+            stepNum,
+            lessonId,
+            role,
+            `${target.provider}:${formatTargetModel(target)}`,
+            "end",
+            "error",
+            null,
+            null,
+            error.permission_denials,
+          );
+        },
+      });
+      if (!startedByHook) {
         appendRunLog(
           courseDir,
           stepNum,
           lessonId,
           role,
-          `${target.provider}:${formatTargetModel(target)}`,
+          `${res.provider}:${res.model}`,
           "start",
         );
-      },
-      onAttemptError: (target: AgentTarget, error) => {
-        erroredByHook = true;
+      }
+      return res;
+    } catch (err) {
+      const errDenials =
+        typeof err === "object" &&
+        err !== null &&
+        "permission_denials" in err &&
+        Array.isArray((err as { permission_denials?: unknown }).permission_denials)
+          ? ((err as { permission_denials: unknown[] }).permission_denials.filter(
+              (x): x is string => typeof x === "string",
+            ))
+          : undefined;
+      if (!startedByHook) {
         appendRunLog(
           courseDir,
           stepNum,
           lessonId,
           role,
-          `${target.provider}:${formatTargetModel(target)}`,
+          `${fallbackTarget.provider}:${formatTargetModel(fallbackTarget)}`,
+          "start",
+        );
+      }
+      if (!erroredByHook) {
+        appendRunLog(
+          courseDir,
+          stepNum,
+          lessonId,
+          role,
+          `${fallbackTarget.provider}:${formatTargetModel(fallbackTarget)}`,
           "end",
           "error",
           null,
           null,
-          error.permission_denials,
+          errDenials,
         );
-      },
-    });
-    if (!startedByHook) {
-      appendRunLog(
-        courseDir,
-        stepNum,
-        lessonId,
-        role,
-        `${res.provider}:${res.model}`,
-        "start",
-      );
+      }
+      if (attempt === 0 && isTransientStartupError(err)) {
+        continue;
+      }
+      const msg =
+        typeof err === "object" && err !== null && "message" in err
+          ? String((err as { message: unknown }).message)
+          : String(err);
+      throw new Error(msg);
     }
-    return res;
-  } catch (err) {
-    const errDenials =
-      typeof err === "object" &&
-      err !== null &&
-      "permission_denials" in err &&
-      Array.isArray((err as { permission_denials?: unknown }).permission_denials)
-        ? ((err as { permission_denials: unknown[] }).permission_denials.filter(
-            (x): x is string => typeof x === "string",
-          ))
-        : undefined;
-    if (!startedByHook) {
-      appendRunLog(
-        courseDir,
-        stepNum,
-        lessonId,
-        role,
-        `${fallbackTarget.provider}:${formatTargetModel(fallbackTarget)}`,
-        "start",
-      );
-    }
-    if (!erroredByHook) {
-      appendRunLog(
-        courseDir,
-        stepNum,
-        lessonId,
-        role,
-        `${fallbackTarget.provider}:${formatTargetModel(fallbackTarget)}`,
-        "end",
-        "error",
-        null,
-        null,
-        errDenials,
-      );
-    }
-    const msg =
-      typeof err === "object" && err !== null && "message" in err
-        ? String((err as { message: unknown }).message)
-        : String(err);
-    throw new Error(msg);
   }
+
+  throw new Error("Không thực thi được bước sau retry.");
 }
 
 export async function runCourseStep(
@@ -329,6 +372,7 @@ export async function runCourseStep(
         missing: Array.isArray(curr.missing) ? curr.missing : [],
       };
       writtenFiles.push(writeJson(path.join(courseDir, "curriculum", `${phaseId}.json`), phaseCurr));
+      recordCurriculumReviewAck(courseDir, phaseId);
 
       let faInvalid = false;
       const hasFa = parsed.final_assignment !== undefined && parsed.final_assignment !== null;
@@ -364,6 +408,7 @@ export async function runCourseStep(
       if (faInvalid || lintProblems.length > 0) logResult = "cần_sửa";
     } else {
       writtenFiles.push(writeJson(path.join(courseDir, "curriculum.json"), curr));
+      recordCurriculumReviewAck(courseDir, null);
       if (parsed.final_assignment !== undefined && parsed.final_assignment !== null) {
         writtenFiles.push(
           writeJson(path.join(courseDir, "final_assignment.json"), parsed.final_assignment),
@@ -381,6 +426,7 @@ export async function runCourseStep(
   } else if (step === "curriculum-review") {
     const revId = phaseId ? `curriculum.${phaseId}` : "curriculum";
     const saved = writeReviewWithHistory(courseDir, revId, parsed);
+    clearCurriculumReviewAck(courseDir, phaseId);
     writtenFiles.push(saved.latestPath, saved.roundPath);
     lintProblems = runScriptAndCollect(repoRoot, "review-lint.mjs", [courseDir, revId]);
     const verdict = typeof parsed.verdict === "string" ? parsed.verdict : "needs_fix";
@@ -407,6 +453,33 @@ export async function runCourseStep(
     res.permission_denials,
   );
 
+  let needsCoordinator = false;
+  let coordinatorReason: string | null = null;
+  let patchedLessons: string[] = [];
+  let nextAction: string | null = null;
+
+  if (step === "course-review" && logResult !== "đạt") {
+    const followUp = await handleCourseReviewBlocking(
+      repoRoot,
+      slug,
+      courseDir,
+      profile,
+      opts,
+      parsed,
+      lintProblems,
+      writtenFiles,
+      phaseId,
+    );
+    needsCoordinator = followUp.needsCoordinator;
+    coordinatorReason = followUp.coordinatorReason;
+    patchedLessons = followUp.patchedLessons;
+    if (patchedLessons.length > 0) {
+      nextAction = needsCoordinator
+        ? `Cần coordinator xử lý các mục bị chặn ở trên rồi chạy lại \`pnpm cm run-step ${slug} course-review\` để cập nhật review (Gate 3 vẫn giữ bản needs_fix cũ).`
+        : `Đã patch xong bài từ course-review; cần chạy lại \`pnpm cm run-step ${slug} course-review\` để cập nhật reviews/course sang pass trước khi chốt Gate 3.`;
+    }
+  }
+
   return {
     slug,
     step,
@@ -419,6 +492,490 @@ export async function runCourseStep(
     ...(res.permission_denials && res.permission_denials.length > 0
       ? { permission_denials: res.permission_denials }
       : {}),
+    ...(patchedLessons.length > 0 ? { patched_lessons: patchedLessons } : {}),
+    ...(nextAction ? { next_action: nextAction } : {}),
+    ...(needsCoordinator ? { needs_coordinator: true, coordinator_reason: coordinatorReason } : {}),
+  };
+}
+
+async function applyLessonPatchStep(params: {
+  repoRoot: string;
+  slug: string;
+  courseDir: string;
+  profile: AgentProfile;
+  opts: RunOptions;
+  lessonId: string;
+  lessonType: string;
+  lessonPath: string;
+  verPath: string;
+  patchNotes: readonly string[];
+  savePatchForRound: number | null;
+}): Promise<{
+  provider: string;
+  model: string;
+  tokens: number | null;
+  duration_ms: number;
+  permission_denials?: string[];
+}> {
+  const {
+    repoRoot,
+    slug,
+    courseDir,
+    profile,
+    opts,
+    lessonId,
+    lessonType,
+    lessonPath,
+    verPath,
+    patchNotes,
+    savePatchForRound,
+  } = params;
+  const beforePatch = JSON.parse(fs.readFileSync(lessonPath, "utf8")) as Record<string, unknown>;
+  const patchBundle = buildPromptBundle(repoRoot, slug, lessonId, "patch", patchNotes);
+  const patchRes = await executeLoggedAttempt(
+    opts,
+    profile,
+    courseDir,
+    repoRoot,
+    5,
+    lessonId,
+    "lesson-patch",
+    "lesson",
+    patchBundle.prompt,
+    lessonType,
+  );
+  const merged = mergeJsonPatch(beforePatch, patchRes.parsed_json) as Record<string, unknown>;
+  fs.writeFileSync(lessonPath, `${JSON.stringify(merged, null, 2)}\n`, "utf8");
+
+  if (savePatchForRound !== null) {
+    savePatchRecordForRound(courseDir, lessonId, savePatchForRound, beforePatch, merged);
+  }
+  if (
+    JSON.stringify(beforePatch.verification_plan ?? null) !==
+    JSON.stringify(merged.verification_plan ?? null)
+  ) {
+    stripTier2Section(verPath);
+  }
+
+  return patchRes;
+}
+
+async function runLessonVerifyAndReviewLoop(params: {
+  repoRoot: string;
+  slug: string;
+  courseDir: string;
+  profile: AgentProfile;
+  opts: RunOptions;
+  lessonId: string;
+  lessonType: string;
+  lessonPath: string;
+  verPath: string;
+  initialCycles: number;
+  initialStatus: string;
+  traces: StepTrace[];
+}): Promise<{
+  cycles: number;
+  finalStatus: string;
+  needsCoordinator: boolean;
+  coordinatorReason: string | null;
+}> {
+  const {
+    repoRoot,
+    slug,
+    courseDir,
+    profile,
+    opts,
+    lessonId,
+    lessonType,
+    lessonPath,
+    verPath,
+    traces,
+  } = params;
+  let cycles = params.initialCycles;
+  let finalStatus = params.initialStatus;
+  let needsCoordinator = false;
+  let coordinatorReason: string | null = null;
+
+  while (cycles < opts.max_cycles) {
+    let vRep = verifyLesson(repoRoot, slug, lessonId, true);
+    let machineErrors = [
+      ...vRep.lint_problems,
+      ...vRep.diagram_problems,
+      ...vRep.checks.filter((c) => c.status === "fail").map((c) => `${c.id}: ${c.detail}`),
+    ];
+    traces.push({
+      phase: "verify",
+      provider: "local_ts",
+      model: "0-token",
+      result: vRep.passed ? "pass" : "fail",
+      detail: vRep.passed ? "Tầng 1 & lint đạt" : machineErrors.join(" | "),
+    });
+
+    if (!vRep.passed) {
+      const targetRound = countReviewRounds(courseDir, lessonId) + 1;
+      for (let attempt = 1; attempt <= 2; attempt++) {
+        const res = await applyLessonPatchStep({
+          repoRoot,
+          slug,
+          courseDir,
+          profile,
+          opts,
+          lessonId,
+          lessonType,
+          lessonPath,
+          verPath,
+          patchNotes: machineErrors,
+          savePatchForRound: targetRound >= 2 ? targetRound : null,
+        });
+
+        vRep = verifyLesson(repoRoot, slug, lessonId, true);
+        machineErrors = [
+          ...vRep.lint_problems,
+          ...vRep.diagram_problems,
+          ...vRep.checks.filter((c) => c.status === "fail").map((c) => `${c.id}: ${c.detail}`),
+        ];
+        appendRunLog(
+          courseDir,
+          5,
+          lessonId,
+          "lesson-patch",
+          `${res.provider}:${res.model}`,
+          "end",
+          vRep.passed ? "ok" : "needs_fix",
+          res.tokens,
+          res.duration_ms,
+          res.permission_denials,
+        );
+        traces.push({
+          phase: `patch_lint_retry_${attempt}`,
+          provider: res.provider,
+          model: res.model,
+          result: vRep.passed ? "ok" : "fail",
+          detail: vRep.passed
+            ? "Đã merge patch sửa lỗi lint/verify"
+            : `Vẫn fail sau patch (${attempt}/2): ${machineErrors.join(" | ")}`,
+          ...(res.permission_denials && res.permission_denials.length > 0
+            ? { permission_denials: res.permission_denials }
+            : {}),
+        });
+        if (vRep.passed) break;
+      }
+
+      if (!vRep.passed) {
+        finalStatus = "cần_sửa";
+        break;
+      }
+    }
+
+    const latestLesson = JSON.parse(fs.readFileSync(lessonPath, "utf8")) as Record<string, unknown>;
+    const pendingTier2 = findPendingTier2Steps(latestLesson);
+    if (pendingTier2.length > 0 && !hasTier2Section(verPath)) {
+      needsCoordinator = true;
+      coordinatorReason = `Cần child kiểm chứng Tầng 2 cho các bước: ${pendingTier2.join(", ")} (ghi kết quả vào mục "${TIER2_HEADING}" của verification/${lessonId}.md rồi chạy lại run-lesson).`;
+      finalStatus = "chờ_kiểm_chứng";
+      traces.push({
+        phase: "tier2_gate",
+        provider: "-",
+        model: "-",
+        result: "needs_coordinator",
+        detail: coordinatorReason,
+      });
+      break;
+    }
+
+    const nextReviewRound = countReviewRounds(courseDir, lessonId) + 1;
+    const revBundle = buildPromptBundle(repoRoot, slug, lessonId, "review", [], {
+      reviewRound: nextReviewRound,
+    });
+    const revRes = await executeLoggedAttempt(
+      opts,
+      profile,
+      courseDir,
+      repoRoot,
+      6,
+      lessonId,
+      "lesson-review",
+      "lesson-review",
+      revBundle.prompt,
+    );
+    writeReviewWithHistory(courseDir, lessonId, revRes.parsed_json);
+
+    const revObj = revRes.parsed_json as Record<string, unknown>;
+    const verdict = typeof revObj.verdict === "string" ? revObj.verdict : "needs_fix";
+    const revLint = runScriptAndCollect(repoRoot, "review-lint.mjs", [courseDir, lessonId]);
+    const effectiveOk = verdict === "pass" && revLint.length === 0;
+    appendRunLog(
+      courseDir,
+      6,
+      lessonId,
+      "lesson-review",
+      `${revRes.provider}:${revRes.model}`,
+      "end",
+      effectiveOk ? "ok" : "needs_fix",
+      revRes.tokens,
+      revRes.duration_ms,
+      revRes.permission_denials,
+    );
+    cycles += 1;
+    traces.push({
+      phase: `review_cycle_${cycles}`,
+      provider: revRes.provider,
+      model: revRes.model,
+      result: effectiveOk ? "pass" : "needs_fix",
+      detail:
+        revLint.length === 0
+          ? `verdict=${verdict}`
+          : `verdict=${verdict}; review-lint: ${revLint.join(" | ")}`,
+      ...(revRes.permission_denials && revRes.permission_denials.length > 0
+        ? { permission_denials: revRes.permission_denials }
+        : {}),
+    });
+
+    if (effectiveOk) {
+      finalStatus = "đạt";
+      break;
+    }
+
+    const coord = detectCoordinatorException(revObj);
+    if (coord) {
+      needsCoordinator = true;
+      coordinatorReason = coord;
+      finalStatus = "cần_sửa";
+      break;
+    }
+
+    if (cycles >= opts.max_cycles) {
+      finalStatus = "quá_trần";
+      break;
+    }
+
+    const upcomingRound = countReviewRounds(courseDir, lessonId) + 1;
+    const patchRes = await applyLessonPatchStep({
+      repoRoot,
+      slug,
+      courseDir,
+      profile,
+      opts,
+      lessonId,
+      lessonType,
+      lessonPath,
+      verPath,
+      patchNotes: revLint,
+      savePatchForRound: upcomingRound,
+    });
+    appendRunLog(
+      courseDir,
+      5,
+      lessonId,
+      "lesson-patch",
+      `${patchRes.provider}:${patchRes.model}`,
+      "end",
+      "ok",
+      patchRes.tokens,
+      patchRes.duration_ms,
+      patchRes.permission_denials,
+    );
+    traces.push({
+      phase: `patch_cycle_${cycles}`,
+      provider: patchRes.provider,
+      model: patchRes.model,
+      result: "ok",
+      detail: "Đã merge patch sửa theo review",
+      ...(patchRes.permission_denials && patchRes.permission_denials.length > 0
+        ? { permission_denials: patchRes.permission_denials }
+        : {}),
+    });
+  }
+
+  return { cycles, finalStatus, needsCoordinator, coordinatorReason };
+}
+
+function collectValidCourseLessonIds(courseDir: string): Map<string, string> {
+  const currPath = path.join(courseDir, "curriculum.json");
+  const out = new Map<string, string>();
+  if (!fs.existsSync(currPath)) return out;
+  try {
+    const curr = JSON.parse(fs.readFileSync(currPath, "utf8")) as {
+      modules?: Array<{ lessons?: Array<{ lesson_id?: string; type?: string }> }>;
+    };
+    for (const m of curr.modules ?? []) {
+      for (const l of m.lessons ?? []) {
+        if (typeof l.lesson_id === "string" && l.lesson_id.trim()) {
+          out.set(l.lesson_id.trim(), typeof l.type === "string" ? l.type : "article");
+        }
+      }
+    }
+  } catch {
+    // ignore malformed curriculum.json
+  }
+  return out;
+}
+
+async function handleCourseReviewBlocking(
+  repoRoot: string,
+  slug: string,
+  courseDir: string,
+  profile: AgentProfile,
+  opts: RunOptions,
+  revJson: Record<string, unknown>,
+  lintProblems: readonly string[],
+  writtenFiles: string[],
+  phaseId: string | null,
+): Promise<{
+  needsCoordinator: boolean;
+  coordinatorReason: string | null;
+  patchedLessons: string[];
+}> {
+  const validLessons = collectValidCourseLessonIds(courseDir);
+  const currentPhaseLessons = phaseId ? getPhaseLessonIds(courseDir, phaseId) : null;
+  const issues = Array.isArray(revJson.issues) ? revJson.issues : [];
+  const coordinatorReasons: string[] = [];
+  const lessonIssues = new Map<string, string[]>();
+
+  for (const item of issues) {
+    if (!item || typeof item !== "object") continue;
+    const rec = item as {
+      severity?: unknown;
+      upstream?: unknown;
+      location?: unknown;
+      criterion?: unknown;
+      problem?: unknown;
+      fix?: unknown;
+      rule_ref?: unknown;
+    };
+    if (rec.severity !== "blocking") continue;
+
+    const prob =
+      typeof rec.problem === "string" && rec.problem.trim()
+        ? rec.problem.trim()
+        : "issue blocking từ course-review";
+
+    if (typeof rec.upstream === "string" && VALID_UPSTREAMS.has(rec.upstream)) {
+      coordinatorReasons.push(`[upstream=${rec.upstream}] ${prob}`);
+      continue;
+    }
+
+    const rawLocs = Array.isArray(rec.location)
+      ? rec.location.filter((x): x is string => typeof x === "string").map((s) => s.trim()).filter(Boolean)
+      : typeof rec.location === "string" && rec.location.trim()
+        ? [rec.location.trim()]
+        : [];
+
+    if (rawLocs.length === 0) {
+      coordinatorReasons.push(`[course-review] (không rõ vị trí) ${prob}`);
+      continue;
+    }
+
+    const patchableIds: string[] = [];
+    for (const loc of rawLocs) {
+      if (currentPhaseLessons && validLessons.has(loc) && !currentPhaseLessons.has(loc)) {
+        coordinatorReasons.push(
+          `Bài ${loc} thuộc phase đã chốt trước đó, không tự sửa ở phase "${phaseId}": ${prob}`,
+        );
+      } else if (validLessons.has(loc) && fs.existsSync(path.join(courseDir, "lessons", `${loc}.json`))) {
+        patchableIds.push(loc);
+      } else {
+        coordinatorReasons.push(`[course-review] (${loc}) không trỏ tới lesson hợp lệ: ${prob}`);
+      }
+    }
+
+    if (patchableIds.length === 0) continue;
+
+    const criterion = typeof rec.criterion === "string" && rec.criterion.trim() ? rec.criterion.trim() : "course-review";
+    const fix = typeof rec.fix === "string" && rec.fix.trim() ? ` | Hướng sửa: ${rec.fix.trim()}` : "";
+    const ruleRef = typeof rec.rule_ref === "string" && rec.rule_ref.trim() ? ` | Rule: ${rec.rule_ref.trim()}` : "";
+    const note = `[course-review] (${criterion}) ${prob}${fix}${ruleRef}`;
+
+    for (const lid of patchableIds) {
+      const list = lessonIssues.get(lid) ?? [];
+      list.push(note);
+      lessonIssues.set(lid, list);
+    }
+  }
+
+  const patchedLessons: string[] = [];
+  for (const [lid, notes] of lessonIssues) {
+    const existingCycles = countReviewRounds(courseDir, lid);
+    if (existingCycles >= opts.max_cycles) {
+      coordinatorReasons.push(
+        `Bài ${lid} đã chạm trần ${opts.max_cycles} vòng review, cần coordinator xử lý issue course-review`,
+      );
+      continue;
+    }
+
+    const lessonType = validLessons.get(lid) ?? "article";
+    const lessonPath = path.join(courseDir, "lessons", `${lid}.json`);
+    const verPath = path.join(courseDir, "verification", `${lid}.md`);
+    const upcomingRound = existingCycles + 1;
+
+    const patchRes = await applyLessonPatchStep({
+      repoRoot,
+      slug,
+      courseDir,
+      profile,
+      opts,
+      lessonId: lid,
+      lessonType,
+      lessonPath,
+      verPath,
+      patchNotes: notes,
+      savePatchForRound: upcomingRound >= 2 ? upcomingRound : null,
+    });
+    appendRunLog(
+      courseDir,
+      5,
+      lid,
+      "lesson-patch",
+      `${patchRes.provider}:${patchRes.model}`,
+      "end",
+      "ok",
+      patchRes.tokens,
+      patchRes.duration_ms,
+      patchRes.permission_denials,
+    );
+    writtenFiles.push(lessonPath);
+    patchedLessons.push(lid);
+
+    const traces: StepTrace[] = [];
+    const loopRes = await runLessonVerifyAndReviewLoop({
+      repoRoot,
+      slug,
+      courseDir,
+      profile,
+      opts,
+      lessonId: lid,
+      lessonType,
+      lessonPath,
+      verPath,
+      initialCycles: existingCycles,
+      initialStatus: "chờ_review",
+      traces,
+    });
+    writtenFiles.push(path.join(courseDir, "reviews", `${lid}.json`));
+
+    if (loopRes.needsCoordinator && loopRes.coordinatorReason) {
+      coordinatorReasons.push(`${lid}: ${loopRes.coordinatorReason}`);
+    } else if (loopRes.finalStatus === "quá_trần") {
+      coordinatorReasons.push(
+        `Bài ${lid} vượt trần ${opts.max_cycles} vòng sau khi sửa từ course-review`,
+      );
+    } else if (loopRes.finalStatus !== "đạt") {
+      coordinatorReasons.push(`Bài ${lid} chưa đạt sau khi sửa từ course-review (${loopRes.finalStatus})`);
+    }
+  }
+
+  if (coordinatorReasons.length === 0 && lessonIssues.size === 0) {
+    const lintMsg =
+      lintProblems.length > 0
+        ? `review-lint lỗi: ${lintProblems.join("; ")}`
+        : "course-review chưa đạt nhưng không có issue blocking trỏ tới lesson";
+    coordinatorReasons.push(lintMsg);
+  }
+
+  return {
+    needsCoordinator: coordinatorReasons.length > 0,
+    coordinatorReason: coordinatorReasons.length > 0 ? coordinatorReasons.join(" | ") : null,
+    patchedLessons,
   };
 }
 
@@ -561,226 +1118,20 @@ export async function runLesson(
     });
   }
 
-  let cycles = current.cycles;
-  let finalStatus = current.status;
-  let needsCoordinator = false;
-  let coordinatorReason: string | null = null;
-
-  while (cycles < opts.max_cycles) {
-    let vRep = verifyLesson(repoRoot, slug, lessonId, true);
-    let machineErrors = [
-      ...vRep.lint_problems,
-      ...vRep.diagram_problems,
-      ...vRep.checks.filter((c) => c.status === "fail").map((c) => `${c.id}: ${c.detail}`),
-    ];
-    traces.push({
-      phase: "verify",
-      provider: "local_ts",
-      model: "0-token",
-      result: vRep.passed ? "pass" : "fail",
-      detail: vRep.passed ? "Tầng 1 & lint đạt" : machineErrors.join(" | "),
-    });
-
-    if (!vRep.passed) {
-      const targetRound = countReviewRounds(courseDir, lessonId) + 1;
-      for (let attempt = 1; attempt <= 2; attempt++) {
-        const beforePatch = JSON.parse(fs.readFileSync(lessonPath, "utf8")) as Record<string, unknown>;
-        const bundle = buildPromptBundle(repoRoot, slug, lessonId, "patch", machineErrors);
-        const res = await executeLoggedAttempt(
-          opts,
-          profile,
-          courseDir,
-          repoRoot,
-          5,
-          lessonId,
-          "lesson-patch",
-          "lesson",
-          bundle.prompt,
-          lessonType,
-        );
-        const merged = mergeJsonPatch(beforePatch, res.parsed_json) as Record<string, unknown>;
-        fs.writeFileSync(lessonPath, `${JSON.stringify(merged, null, 2)}\n`, "utf8");
-
-        if (targetRound >= 2) {
-          savePatchRecordForRound(courseDir, lessonId, targetRound, beforePatch, merged);
-        }
-        if (
-          JSON.stringify(beforePatch.verification_plan ?? null) !==
-          JSON.stringify(merged.verification_plan ?? null)
-        ) {
-          stripTier2Section(verPath);
-        }
-
-        vRep = verifyLesson(repoRoot, slug, lessonId, true);
-        machineErrors = [
-          ...vRep.lint_problems,
-          ...vRep.diagram_problems,
-          ...vRep.checks.filter((c) => c.status === "fail").map((c) => `${c.id}: ${c.detail}`),
-        ];
-        appendRunLog(
-          courseDir,
-          5,
-          lessonId,
-          "lesson-patch",
-          `${res.provider}:${res.model}`,
-          "end",
-          vRep.passed ? "ok" : "needs_fix",
-          res.tokens,
-          res.duration_ms,
-          res.permission_denials,
-        );
-        traces.push({
-          phase: `patch_lint_retry_${attempt}`,
-          provider: res.provider,
-          model: res.model,
-          result: vRep.passed ? "ok" : "fail",
-          detail: vRep.passed
-            ? "Đã merge patch sửa lỗi lint/verify"
-            : `Vẫn fail sau patch (${attempt}/2): ${machineErrors.join(" | ")}`,
-          ...(res.permission_denials && res.permission_denials.length > 0
-            ? { permission_denials: res.permission_denials }
-            : {}),
-        });
-        if (vRep.passed) break;
-      }
-
-      if (!vRep.passed) {
-        finalStatus = "cần_sửa";
-        break;
-      }
-    }
-
-    const latestLesson = JSON.parse(fs.readFileSync(lessonPath, "utf8")) as Record<string, unknown>;
-    const pendingTier2 = findPendingTier2Steps(latestLesson);
-    if (pendingTier2.length > 0 && !hasTier2Section(verPath)) {
-      needsCoordinator = true;
-      coordinatorReason = `Cần child kiểm chứng Tầng 2 cho các bước: ${pendingTier2.join(", ")} (ghi kết quả vào mục "${TIER2_HEADING}" của verification/${lessonId}.md rồi chạy lại run-lesson).`;
-      finalStatus = "chờ_kiểm_chứng";
-      traces.push({
-        phase: "tier2_gate",
-        provider: "-",
-        model: "-",
-        result: "needs_coordinator",
-        detail: coordinatorReason,
-      });
-      break;
-    }
-
-    const nextReviewRound = countReviewRounds(courseDir, lessonId) + 1;
-    const revBundle = buildPromptBundle(repoRoot, slug, lessonId, "review", [], {
-      reviewRound: nextReviewRound,
-    });
-    const revRes = await executeLoggedAttempt(
-      opts,
-      profile,
-      courseDir,
-      repoRoot,
-      6,
-      lessonId,
-      "lesson-review",
-      "lesson-review",
-      revBundle.prompt,
-    );
-    writeReviewWithHistory(courseDir, lessonId, revRes.parsed_json);
-
-    const revObj = revRes.parsed_json as Record<string, unknown>;
-    const verdict = typeof revObj.verdict === "string" ? revObj.verdict : "needs_fix";
-    const revLint = runScriptAndCollect(repoRoot, "review-lint.mjs", [courseDir, lessonId]);
-    const effectiveOk = verdict === "pass" && revLint.length === 0;
-    appendRunLog(
-      courseDir,
-      6,
-      lessonId,
-      "lesson-review",
-      `${revRes.provider}:${revRes.model}`,
-      "end",
-      effectiveOk ? "ok" : "needs_fix",
-      revRes.tokens,
-      revRes.duration_ms,
-      revRes.permission_denials,
-    );
-    cycles += 1;
-    traces.push({
-      phase: `review_cycle_${cycles}`,
-      provider: revRes.provider,
-      model: revRes.model,
-      result: effectiveOk ? "pass" : "needs_fix",
-      detail:
-        revLint.length === 0
-          ? `verdict=${verdict}`
-          : `verdict=${verdict}; review-lint: ${revLint.join(" | ")}`,
-      ...(revRes.permission_denials && revRes.permission_denials.length > 0
-        ? { permission_denials: revRes.permission_denials }
-        : {}),
-    });
-
-    if (effectiveOk) {
-      finalStatus = "đạt";
-      break;
-    }
-
-    const coord = detectCoordinatorException(revObj);
-    if (coord) {
-      needsCoordinator = true;
-      coordinatorReason = coord;
-      finalStatus = "cần_sửa";
-      break;
-    }
-
-    if (cycles >= opts.max_cycles) {
-      finalStatus = "quá_trần";
-      break;
-    }
-
-    const beforePatch = JSON.parse(fs.readFileSync(lessonPath, "utf8")) as Record<string, unknown>;
-    const patchBundle = buildPromptBundle(repoRoot, slug, lessonId, "patch", revLint);
-    const patchRes = await executeLoggedAttempt(
-      opts,
-      profile,
-      courseDir,
-      repoRoot,
-      5,
-      lessonId,
-      "lesson-patch",
-      "lesson",
-      patchBundle.prompt,
-      lessonType,
-    );
-    const merged = mergeJsonPatch(beforePatch, patchRes.parsed_json) as Record<string, unknown>;
-    fs.writeFileSync(lessonPath, `${JSON.stringify(merged, null, 2)}\n`, "utf8");
-
-    const upcomingRound = countReviewRounds(courseDir, lessonId) + 1;
-    savePatchRecordForRound(courseDir, lessonId, upcomingRound, beforePatch, merged);
-    if (
-      JSON.stringify(beforePatch.verification_plan ?? null) !==
-      JSON.stringify(merged.verification_plan ?? null)
-    ) {
-      stripTier2Section(verPath);
-    }
-
-    appendRunLog(
-      courseDir,
-      5,
-      lessonId,
-      "lesson-patch",
-      `${patchRes.provider}:${patchRes.model}`,
-      "end",
-      "ok",
-      patchRes.tokens,
-      patchRes.duration_ms,
-      patchRes.permission_denials,
-    );
-    traces.push({
-      phase: `patch_cycle_${cycles}`,
-      provider: patchRes.provider,
-      model: patchRes.model,
-      result: "ok",
-      detail: "Đã merge patch sửa theo review",
-      ...(patchRes.permission_denials && patchRes.permission_denials.length > 0
-        ? { permission_denials: patchRes.permission_denials }
-        : {}),
-    });
-  }
+  const loopRes = await runLessonVerifyAndReviewLoop({
+    repoRoot,
+    slug,
+    courseDir,
+    profile,
+    opts,
+    lessonId,
+    lessonType,
+    lessonPath,
+    verPath,
+    initialCycles: current.cycles,
+    initialStatus: current.status,
+    traces,
+  });
 
   const allDenials = Array.from(
     new Set(traces.flatMap((t) => t.permission_denials ?? [])),
@@ -788,11 +1139,11 @@ export async function runLesson(
 
   return {
     lesson_id: lessonId,
-    final_status: finalStatus,
+    final_status: loopRes.finalStatus,
     dry_run: false,
-    cycles_used: cycles,
-    needs_coordinator: needsCoordinator,
-    coordinator_reason: coordinatorReason,
+    cycles_used: loopRes.cycles,
+    needs_coordinator: loopRes.needsCoordinator,
+    coordinator_reason: loopRes.coordinatorReason,
     traces,
     ...(allDenials.length > 0 ? { permission_denials: allDenials } : {}),
   };
