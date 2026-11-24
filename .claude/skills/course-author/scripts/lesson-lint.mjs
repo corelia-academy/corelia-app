@@ -2,7 +2,27 @@
 // Không có lesson_id thì kiểm mọi lesson trong lessons/. Thoát mã 1 và in từng dòng "id: luật: chi tiết" khi có lỗi.
 import fs from "node:fs";
 import path from "node:path";
-import { computeLessonNeedsRun } from "./code-blocks.mjs";
+import {
+  computeLessonNeedsRun,
+  extractMarkdownCodeBlocks,
+  extractVisibleMarkdownFields,
+} from "./code-blocks.mjs";
+
+const UNMARKED_OUTPUT_LANGS = new Set(["text", "console", "plaintext", "output", "shell-session"]);
+
+function isValidTier2NotRunReason(reason) {
+  const r = reason.trim().toLowerCase();
+  if (!r) return false;
+  if (/(?:cần|thiếu|phải)\s*cài\s*(?:package|gói|thư viện|npm|crate|dependency)/i.test(r)) {
+    return false;
+  }
+  return (
+    /\bapi[\s_-]*key\b|khóa api|key trả phí|tài khoản trả phí|tài khoản thật|dịch vụ trả phí|trả phí/i.test(r) ||
+    /ví\s*(?:thật|testnet|mainnet)|tiền\s*thật|private\s*key|khóa\s*riêng|seed\s*phrase|recovery\s*phrase|mainnet/i.test(r) ||
+    /\bgui\b|giao diện(?:\s*(?:đồ họa|người dùng|trình duyệt))?|trình duyệt|\bide\b|\bbrowser\b/i.test(r) ||
+    /\bdb\b\s*(?:server\s*)?ngoài|database\s*ngoài|máy chủ\s*db\s*ngoài|cơ sở dữ liệu ngoài|postgres(?:ql)?\s*ngoài|remote\s*db/i.test(r)
+  );
+}
 
 const WORDS_PER_MINUTE = 200;
 const LENGTH_TOLERANCE = 1.3;
@@ -302,6 +322,68 @@ for (const id of ids) {
           if (step.tier !== 1 && step.tier !== 2) {
             add(id, "verification_plan", `bước ${step.id || i + 1}: tier phải là 1 hoặc 2 (nhận ${JSON.stringify(step.tier)})`);
           }
+        }
+      });
+    }
+  }
+
+  const outputBlockLocations = [];
+  for (const { fieldKey, text } of extractVisibleMarkdownFields(rec)) {
+    const fieldLines = text.split(/\r?\n/);
+    const blocks = extractMarkdownCodeBlocks(text);
+    for (let i = 0; i < blocks.length; i++) {
+      const b = blocks[i];
+      if (b.hasOutputMeta) {
+        outputBlockLocations.push(`${fieldKey} dòng ${b.startLine}`);
+      }
+      if (i > 0) {
+        const prev = blocks[i - 1];
+        const adjacent = fieldLines.slice(prev.closeLineIdx + 1, b.openLineIdx).every((l) => l.trim() === "");
+        if (adjacent) {
+          if (UNMARKED_OUTPUT_LANGS.has(b.lang) && !b.hasOutputMeta) {
+            add(
+              id,
+              "khối-output",
+              `${fieldKey} dòng ${b.startLine}: khối \`${b.lang}\` đứng ngay sau fenced block khác nhưng thiếu meta \`output\` (gắn \`\`\`${b.lang} output hoặc đổi cách trình bày)`,
+            );
+          }
+          if (b.hasOutputMeta && prev.isIllustrative) {
+            add(
+              id,
+              "output-sau-illustrative",
+              `${fieldKey} dòng ${b.startLine}: khối \`output\` không được đứng ngay sau khối \`illustrative\` (dòng ${prev.startLine})`,
+            );
+          }
+        }
+      }
+    }
+  }
+
+  if (outputBlockLocations.length > 0) {
+    const plan = Array.isArray(rec.verification_plan) ? rec.verification_plan : [];
+    const tier2Steps = plan.filter(
+      (step) => step && typeof step === "object" && (step.tier === undefined || step.tier === 2),
+    );
+    if (tier2Steps.length === 0) {
+      add(
+        id,
+        "kiểm-chứng-tầng-2",
+        `bài có khối kết quả chạy (${outputBlockLocations[0]}) nhưng verification_plan thiếu bước tier: 2`,
+      );
+    } else {
+      tier2Steps.forEach((step, idx) => {
+        const sid = typeof step.id === "string" && step.id.trim() ? step.id.trim() : `v${idx + 1}`;
+        const reason = step.not_run_reason;
+        if (reason !== null && reason !== undefined && typeof reason !== "string") {
+          add(id, "kiểm-chứng-tầng-2", `bước ${sid}: not_run_reason phải là null hoặc chuỗi lý do hợp lệ`);
+          return;
+        }
+        if (typeof reason === "string" && reason.trim() !== "" && !isValidTier2NotRunReason(reason)) {
+          add(
+            id,
+            "kiểm-chứng-tầng-2",
+            `bước ${sid}: not_run_reason "${reason.trim()}" không thuộc danh sách hợp lệ ở Tầng 2 (API key trả phí, ví/tiền thật, GUI, DB ngoài)`,
+          );
         }
       });
     }

@@ -236,3 +236,176 @@ test("review-lint kiểm tra reviews/course.json", () => {
 
   fs.rmSync(tmpDir, { recursive: true, force: true });
 });
+
+test("V-14: lesson-lint checks output meta, adjacent unmarked output, output after illustrative, and tier 2 verification_plan", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "v14-lesson-lint-"));
+  try {
+    fs.mkdirSync(path.join(tmpDir, "lessons"), { recursive: true });
+    fs.mkdirSync(path.join(tmpDir, "verification"), { recursive: true });
+    fs.writeFileSync(path.join(tmpDir, "verification", "L1-1.md"), "# Verification\n\n- ok\n", "utf8");
+
+    const baseLesson = (md, verificationPlan, extra = {}) => ({
+      lesson_id: "L1-1",
+      title: "Kiem thu output",
+      short_description: extra.short_description ?? "Mo ta ngan",
+      summary: "Tom tat",
+      article: { description_markdown: md },
+      ...(verificationPlan !== undefined ? { verification_plan: verificationPlan } : {}),
+    });
+
+    // 1a. text output without tier: 2 -> fail
+    fs.writeFileSync(
+      path.join(tmpDir, "lessons", "L1-1.json"),
+      JSON.stringify(
+        baseLesson("```ts\nconsole.log(1);\n```\n\n```text output\n1\n```", [
+          { id: "v1", kind: "shell", tier: 1, action: "tsc", expected: "0", not_run_reason: null },
+        ]),
+      ),
+    );
+    const noTier2 = run(`node ${path.join(scriptsDir, "lesson-lint.mjs")} ${tmpDir} L1-1`);
+    assert.equal(noTier2.status, 1);
+    assert.match(noTier2.stdout, /kiểm-chứng-tầng-2.*tier: 2/);
+
+    // 1b. text output with tier: 2 and not_run_reason: null -> pass
+    fs.writeFileSync(
+      path.join(tmpDir, "lessons", "L1-1.json"),
+      JSON.stringify(
+        baseLesson("```ts\nconsole.log(1);\n```\n\n```text output\n1\n```", [
+          { id: "v1", kind: "shell", tier: 2, action: "node run", expected: "1", not_run_reason: null },
+        ]),
+      ),
+    );
+    const okTier2 = run(`node ${path.join(scriptsDir, "lesson-lint.mjs")} ${tmpDir} L1-1`);
+    assert.equal(okTier2.status, 0);
+
+    // 1c. text output with tier: 2 and invalid reason "Cần cài package" -> fail
+    fs.writeFileSync(
+      path.join(tmpDir, "lessons", "L1-1.json"),
+      JSON.stringify(
+        baseLesson("```ts\nconsole.log(1);\n```\n\n```text output\n1\n```", [
+          { id: "v1", kind: "shell", tier: 2, action: "node run", expected: "1", not_run_reason: "Cần cài package" },
+        ]),
+      ),
+    );
+    const badReason = run(`node ${path.join(scriptsDir, "lesson-lint.mjs")} ${tmpDir} L1-1`);
+    assert.equal(badReason.status, 1);
+    assert.match(badReason.stdout, /kiểm-chứng-tầng-2/);
+
+    // 1d. text output with valid API key reason -> pass
+    fs.writeFileSync(
+      path.join(tmpDir, "lessons", "L1-1.json"),
+      JSON.stringify(
+        baseLesson("```ts\nconsole.log(1);\n```\n\n```text output\n1\n```", [
+          { id: "v1", kind: "shell", tier: 2, action: "node run", expected: "1", not_run_reason: "Cần API key trả phí" },
+        ]),
+      ),
+    );
+    const validReason = run(`node ${path.join(scriptsDir, "lesson-lint.mjs")} ${tmpDir} L1-1`);
+    assert.equal(validReason.status, 0);
+
+    // 2a. ```ts immediately followed by ```text without output meta -> fail
+    fs.writeFileSync(
+      path.join(tmpDir, "lessons", "L1-1.json"),
+      JSON.stringify(baseLesson("```ts\nconsole.log(1);\n```\n\n```text\n1\n```", undefined)),
+    );
+    const unmarkedOutput = run(`node ${path.join(scriptsDir, "lesson-lint.mjs")} ${tmpDir} L1-1`);
+    assert.equal(unmarkedOutput.status, 1);
+    assert.match(unmarkedOutput.stdout, /khối-output.*thiếu meta `output`/);
+
+    // 2b. other visible markdown field (short_description) with unmarked adjacent shell-session -> fail
+    fs.writeFileSync(
+      path.join(tmpDir, "lessons", "L1-1.json"),
+      JSON.stringify(
+        baseLesson("Bai ngan", undefined, {
+          short_description: "```bash\nls\n```\n```shell-session\nok\n```",
+        }),
+      ),
+    );
+    const unmarkedOtherField = run(`node ${path.join(scriptsDir, "lesson-lint.mjs")} ${tmpDir} L1-1`);
+    assert.equal(unmarkedOtherField.status, 1);
+    assert.match(unmarkedOtherField.stdout, /khối-output.*short_description/);
+
+    // 2c. output block immediately after illustrative block -> fail
+    fs.writeFileSync(
+      path.join(tmpDir, "lessons", "L1-1.json"),
+      JSON.stringify(
+        baseLesson("```ts illustrative\nlet x = 1\n```\n\n```text output\n1\n```", [
+          { id: "v1", kind: "shell", tier: 2, action: "node run", expected: "1", not_run_reason: null },
+        ]),
+      ),
+    );
+    const afterIllustrative = run(`node ${path.join(scriptsDir, "lesson-lint.mjs")} ${tmpDir} L1-1`);
+    assert.equal(afterIllustrative.status, 1);
+    assert.match(afterIllustrative.stdout, /output-sau-illustrative/);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("V-15: review-lint rejects illustrative-only not_run for verification: unverified and accepts substantive not_run", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "v15-review-notrun-"));
+  try {
+    fs.mkdirSync(path.join(tmpDir, "lessons"), { recursive: true });
+    fs.mkdirSync(path.join(tmpDir, "reviews"), { recursive: true });
+    fs.mkdirSync(path.join(tmpDir, "verification"), { recursive: true });
+
+    fs.writeFileSync(
+      path.join(tmpDir, "lessons", "L1-1.json"),
+      JSON.stringify({
+        lesson_id: "L1-1",
+        title: "Minh hoa",
+        article: { description_markdown: "```ts illustrative\nconst x = 1;\n```" },
+      }),
+    );
+
+    const passWithUnverified = {
+      verdict: "pass",
+      checks: [
+        "factual_accuracy",
+        "tool_versions",
+        "outcome_and_level",
+        "lesson_flow",
+        "learnability",
+        "verification",
+        "diagrams",
+        "language",
+        "tone_and_flow",
+      ].map((criterion) => ({
+        criterion,
+        result: criterion === "verification" ? "unverified" : "ok",
+        basis: criterion === "verification" ? "Chua chay" : "Dat",
+        refs: ["article.description_markdown"],
+        verified_by: "reasoning",
+      })),
+      issues: [],
+    };
+    fs.writeFileSync(path.join(tmpDir, "reviews", "L1-1.json"), JSON.stringify(passWithUnverified));
+
+    // Only illustrative not_run line -> rejected
+    fs.writeFileSync(
+      path.join(tmpDir, "verification", "L1-1.md"),
+      "# Verification Report: L1-1\n\n## Tier-1 Checks\n\n- `md_article_1_ts` [kiểm tĩnh: ts] — not_run: Dòng 1: minh họa (illustrative)\n",
+    );
+    const resOnlyIllustrative = run(`node ${path.join(scriptsDir, "review-lint.mjs")} ${tmpDir} L1-1`);
+    assert.equal(resOnlyIllustrative.status, 1);
+    assert.match(resOnlyIllustrative.stdout, /L1-1: unverified: check "verification" ghi unverified/);
+
+    // Illustrative + bare not_run without separated reason -> still rejected
+    fs.writeFileSync(
+      path.join(tmpDir, "verification", "L1-1.md"),
+      "# Verification Report: L1-1\n\n- `md_article_1_ts` [kiểm tĩnh: ts] — not_run: Dòng 1: minh họa (illustrative)\n- `v1` — not_run\n",
+    );
+    const resBareNotRun = run(`node ${path.join(scriptsDir, "review-lint.mjs")} ${tmpDir} L1-1`);
+    assert.equal(resBareNotRun.status, 1);
+
+    // Substantive not_run with separated reason -> accepted
+    fs.writeFileSync(
+      path.join(tmpDir, "verification", "L1-1.md"),
+      "# Verification Report: L1-1\n\n- `md_article_1_ts` [kiểm tĩnh: ts] — not_run: Dòng 1: minh họa (illustrative)\n- `plan_v1` [Tầng 2] — not_run: Cần API key trả phí OpenAI\n",
+    );
+    const resSubstantive = run(`node ${path.join(scriptsDir, "review-lint.mjs")} ${tmpDir} L1-1`);
+    assert.equal(resSubstantive.status, 0);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

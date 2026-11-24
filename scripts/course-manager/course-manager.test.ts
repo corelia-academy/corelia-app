@@ -337,16 +337,22 @@ test("verify: classifies TS2307-only as not_run and mixed TS2307+error as fail",
       fs.symlinkSync(repoNm, path.join(tmp, "node_modules"), "junction");
     }
 
-    const r1 = verifyLesson(tmp, "demo", "L2-1", false);
+    const offlineInstaller = () => ({ ok: false, error: "network disabled in unit test" });
+    const r1 = verifyLesson(tmp, "demo", "L2-1", false, { installNpmDeps: offlineInstaller });
     assert.equal(r1.passed, true);
     assert.equal(r1.checks.find((c) => c.id === "tier1_reference_compile")?.status, "not_run");
     assert.equal(r1.checks.find((c) => c.id === "fill_combinations_compile")?.status, "not_run");
     assert.equal(r1.not_run.length, 2);
 
-    const r2 = verifyLesson(tmp, "demo", "L2-2", false);
+    const r2 = verifyLesson(tmp, "demo", "L2-2", false, { installNpmDeps: offlineInstaller });
     assert.equal(r2.passed, false);
     assert.equal(r2.checks.find((c) => c.id === "tier1_reference_compile")?.status, "fail");
   } finally {
+    try {
+      fs.unlinkSync(path.join(tmp, "node_modules"));
+    } catch {
+      // ignore if absent
+    }
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
@@ -3874,3 +3880,416 @@ test("V-12 & V-13: runLesson write/patch guards reject invalid shapes without mo
     fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }
 });
+
+test("V-14 & V-15: verifyLesson resolves npm packages into pinned verify-deps cache, rejects unsafe names, handles install errors, and isolates fill batches", () => {
+  const { tmp, courseDir } = setupCourseFixture([
+    {
+      id: "L1-1",
+      type: "article",
+      data: {
+        lesson_id: "L1-1",
+        title: "OpenAI SDK",
+        article: {
+          description_markdown: [
+            "```ts",
+            'import OpenAI from "openai";',
+            "const client = new OpenAI();",
+            'client.responses.create({ model: "gpt-4o", input: "hi" });',
+            "```",
+            "",
+            "```text output",
+            "ok",
+            "```",
+          ].join("\n"),
+        },
+        verification_plan: [
+          { id: "v1", kind: "shell", tier: 2, action: "node run", expected: "ok", not_run_reason: null },
+        ],
+      },
+    },
+    {
+      id: "L1-2",
+      type: "article",
+      data: {
+        lesson_id: "L1-2",
+        title: "Bad OpenAI method",
+        article: {
+          description_markdown: [
+            "```ts",
+            'import OpenAI from "openai";',
+            "const client = new OpenAI();",
+            "client.nonExistentMethod();",
+            "```",
+          ].join("\n"),
+        },
+      },
+    },
+    {
+      id: "L1-3",
+      type: "code_exercise",
+      data: {
+        lesson_id: "L1-3",
+        title: "Fill with SDK",
+        code: {
+          mode: "fill",
+          language: "typescript",
+          starter_source: [
+            'import OpenAI from "openai";',
+            "const client = new OpenAI();",
+            "{{blank:b1}}",
+          ].join("\n"),
+          reference_solution: [
+            'import OpenAI from "openai";',
+            "const client = new OpenAI();",
+            'client.responses.create({ model: "gpt-4o", input: "hi" });',
+          ].join("\n"),
+          blanks: [
+            {
+              id: "b1",
+              accepted_answers: [
+                'client.responses.create({ model: "gpt-4o", input: "hi" });',
+                "client.responses.create({ model: 'gpt-4o-mini', input: 'yo' });",
+              ],
+            },
+          ],
+        },
+      },
+    },
+    {
+      id: "L1-4",
+      type: "article",
+      data: {
+        lesson_id: "L1-4",
+        title: "Invalid package specifiers",
+        article: {
+          description_markdown: [
+            "```ts",
+            'import bad1 from "pkg&whoami";',
+            "```",
+            "```ts",
+            'import bad2 from "pkg|ls";',
+            "```",
+            "```ts",
+            'import bad3 from "UpperPkg";',
+            "```",
+            "```ts",
+            'import bad4 from "bad name";',
+            "```",
+            "```ts",
+            'import bad5 from "bad\\"quote";',
+            "```",
+          ].join("\n"),
+        },
+      },
+    },
+    {
+      id: "L1-5",
+      type: "article",
+      data: {
+        lesson_id: "L1-5",
+        title: "Failed installer",
+        article: {
+          description_markdown: '```ts\nimport missing from "missing-offline-pkg";\nconsole.log(missing);\n```',
+        },
+      },
+    },
+  ]);
+
+  try {
+    const repoNm = path.join(REPO_ROOT, "node_modules");
+    if (fs.existsSync(repoNm)) {
+      fs.symlinkSync(repoNm, path.join(tmp, "node_modules"), "junction");
+    }
+
+    // Acceptance 1: findPendingTier2Steps returns v1 for L1-1
+    const l1 = JSON.parse(fs.readFileSync(path.join(courseDir, "lessons", "L1-1.json"), "utf8")) as Record<
+      string,
+      unknown
+    >;
+    assert.deepEqual(findPendingTier2Steps(l1), ["v1"]);
+
+    const installedLog: string[][] = [];
+    const fakeInstaller = (verifyDepsDir: string, packages: readonly { name: string; spec: string }[]) => {
+      installedLog.push(packages.map((p) => p.spec));
+      const versions: Record<string, string> = {};
+      for (const pkg of packages) {
+        if (pkg.name === "openai") {
+          const pkgDir = path.join(verifyDepsDir, "node_modules", "openai");
+          fs.mkdirSync(pkgDir, { recursive: true });
+          fs.writeFileSync(
+            path.join(pkgDir, "package.json"),
+            JSON.stringify({ name: "openai", version: "4.99.0", types: "./index.d.ts" }),
+          );
+          fs.writeFileSync(
+            path.join(pkgDir, "index.d.ts"),
+            "export default class OpenAI { responses: { create(opts: { model: string; input: string }): Promise<unknown> }; }\n",
+          );
+          versions.openai = "4.99.0";
+        } else {
+          return { ok: false, error: `404 Not Found: ${pkg.name}` };
+        }
+      }
+      return { ok: true, installed: versions };
+    };
+
+    // Acceptance 3a: valid OpenAI usage -> pass with openai@4.99.0 in detail; installs once
+    const repOk = verifyLesson(tmp, "demo", "L1-1", true, { installNpmDeps: fakeInstaller });
+    assert.equal(repOk.passed, true);
+    const mdCheckOk = repOk.checks.find((c) => c.id === "md_article_1_ts");
+    assert.equal(mdCheckOk?.status, "pass");
+    assert.match(mdCheckOk?.detail ?? "", /openai@4\.99\.0/);
+    assert.equal(installedLog.length, 1);
+
+    // Acceptance 5b: second run uses pinned cache, 0 installer calls, detail still records openai@4.99.0
+    const repCached = verifyLesson(tmp, "demo", "L1-1", false, { installNpmDeps: fakeInstaller });
+    assert.equal(repCached.passed, true);
+    assert.equal(installedLog.length, 1);
+    assert.match(repCached.checks.find((c) => c.id === "md_article_1_ts")?.detail ?? "", /openai@4\.99\.0/);
+    const manifest = JSON.parse(
+      fs.readFileSync(path.join(courseDir, ".cm-cache", "verify-deps", "package.json"), "utf8"),
+    ) as { dependencies: Record<string, string> };
+    assert.equal(manifest.dependencies.openai, "4.99.0");
+
+    // Acceptance 3b: wrong OpenAI method -> fail (not not_run!)
+    const repBad = verifyLesson(tmp, "demo", "L1-2", false, { installNpmDeps: fakeInstaller });
+    assert.equal(repBad.passed, false);
+    assert.equal(repBad.checks.find((c) => c.id === "md_article_1_ts")?.status, "fail");
+    assert.match(repBad.checks.find((c) => c.id === "md_article_1_ts")?.detail ?? "", /TS2339/);
+    assert.equal(installedLog.length, 1);
+
+    // Fill batch uses shared cache (0 new install calls) and passes all combos
+    const repFill = verifyLesson(tmp, "demo", "L1-3", false, { installNpmDeps: fakeInstaller });
+    assert.equal(repFill.passed, true);
+    assert.equal(repFill.checks.find((c) => c.id === "fill_combinations_compile")?.status, "pass");
+    assert.match(repFill.checks.find((c) => c.id === "fill_combinations_compile")?.detail ?? "", /openai@4\.99\.0/);
+    assert.equal(installedLog.length, 1);
+
+    // Acceptance 4: invalid / metachar / uppercase package names -> not_run, installer never called
+    let rejectedInstallerCalls = 0;
+    const repUnsafe = verifyLesson(tmp, "demo", "L1-4", false, {
+      installNpmDeps: () => {
+        rejectedInstallerCalls += 1;
+        return { ok: false, error: "should not be called" };
+      },
+    });
+    assert.equal(rejectedInstallerCalls, 0);
+    assert.equal(repUnsafe.checks.length, 5);
+    for (const chk of repUnsafe.checks) {
+      assert.equal(chk.status, "not_run");
+      assert.match(chk.detail, /không hợp lệ/i);
+    }
+
+    // Acceptance 5a: installer failure -> not_run with reason, not fail
+    const repInstallErr = verifyLesson(tmp, "demo", "L1-5", false, { installNpmDeps: fakeInstaller });
+    assert.equal(repInstallErr.passed, true);
+    const errChk = repInstallErr.checks.find((c) => c.id === "md_article_1_ts");
+    assert.equal(errChk?.status, "not_run");
+    assert.match(errChk?.detail ?? "", /missing-offline-pkg.*404 Not Found/);
+  } finally {
+    try {
+      fs.unlinkSync(path.join(tmp, "node_modules"));
+    } catch {
+      // ignore
+    }
+    fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+  }
+});
+
+test("V-16: compileSource installs npm deps when TS2307 appears alongside TS7006/errors and maps TS7016 to not_run", () => {
+  const { tmp, courseDir } = setupCourseFixture([
+    {
+      id: "L1-1",
+      type: "article",
+      data: {
+        lesson_id: "L1-1",
+        title: "TS2307 + TS7006 callback",
+        article: {
+          description_markdown: [
+            "```ts",
+            'import OpenAI from "openai";',
+            "const client = new OpenAI();",
+            'client.responses.stream({ model: "gpt-4o", input: "hi" }).on("event", (ev) => console.log(ev));',
+            "```",
+          ].join("\n"),
+        },
+      },
+    },
+    {
+      id: "L1-2",
+      type: "article",
+      data: {
+        lesson_id: "L1-2",
+        title: "TS2307 + real type error",
+        article: {
+          description_markdown: [
+            "```ts",
+            'import OpenAI from "openai";',
+            "const client = new OpenAI();",
+            'const n: number = "x";',
+            "void client;",
+            "void n;",
+            "```",
+          ].join("\n"),
+        },
+      },
+    },
+    {
+      id: "L1-3",
+      type: "article",
+      data: {
+        lesson_id: "L1-3",
+        title: "Untyped package TS7016",
+        article: {
+          description_markdown: [
+            "```ts",
+            'import untyped from "untyped-js-lib";',
+            "console.log(untyped);",
+            "```",
+          ].join("\n"),
+        },
+      },
+    },
+  ]);
+
+  try {
+    const repoNm = path.join(REPO_ROOT, "node_modules");
+    if (fs.existsSync(repoNm)) {
+      fs.symlinkSync(repoNm, path.join(tmp, "node_modules"), "junction");
+    }
+
+    // Acceptance 2: TS2307 + TS7006 when installer fails -> not_run with install reason, not fail
+    let failCalls = 0;
+    const repFailInst = verifyLesson(tmp, "demo", "L1-1", false, {
+      installNpmDeps: () => {
+        failCalls += 1;
+        return { ok: false, error: "offline" };
+      },
+    });
+    assert.equal(failCalls, 1);
+    assert.equal(repFailInst.passed, true);
+    const chkFailInst = repFailInst.checks.find((c) => c.id === "md_article_1_ts");
+    assert.equal(chkFailInst?.status, "not_run");
+    assert.match(chkFailInst?.detail ?? "", /openai.*offline/);
+
+    // Acceptance 1: TS2307 + TS7006 -> installer called once, tsc retries and passes
+    let okCalls = 0;
+    const stubInstaller = (verifyDepsDir: string, packages: readonly { name: string; spec: string }[]) => {
+      okCalls += 1;
+      const installed: Record<string, string> = {};
+      for (const p of packages) {
+        if (p.name === "openai") {
+          const pkgDir = path.join(verifyDepsDir, "node_modules", "openai");
+          fs.mkdirSync(pkgDir, { recursive: true });
+          fs.writeFileSync(
+            path.join(pkgDir, "package.json"),
+            JSON.stringify({ name: "openai", version: "4.99.0", types: "./index.d.ts" }),
+          );
+          fs.writeFileSync(
+            path.join(pkgDir, "index.d.ts"),
+            'export default class OpenAI { responses: { stream(opts: { model: string; input: string }): { on(evName: "event", cb: (ev: { type: string }) => void): void } }; }\n',
+          );
+          installed.openai = "4.99.0";
+        } else if (p.name === "untyped-js-lib") {
+          const pkgDir = path.join(verifyDepsDir, "node_modules", "untyped-js-lib");
+          fs.mkdirSync(pkgDir, { recursive: true });
+          fs.writeFileSync(
+            path.join(pkgDir, "package.json"),
+            JSON.stringify({ name: "untyped-js-lib", version: "1.2.3", main: "./index.js" }),
+          );
+          fs.writeFileSync(path.join(pkgDir, "index.js"), "module.exports = {};\n");
+          installed["untyped-js-lib"] = "1.2.3";
+        }
+      }
+      return { ok: true, installed };
+    };
+
+    const repPass = verifyLesson(tmp, "demo", "L1-1", false, { installNpmDeps: stubInstaller });
+    assert.equal(okCalls, 1);
+    assert.equal(repPass.passed, true);
+    const chkPass = repPass.checks.find((c) => c.id === "md_article_1_ts");
+    assert.equal(chkPass?.status, "pass");
+    assert.match(chkPass?.detail ?? "", /openai@4\.99\.0/);
+
+    // Acceptance 3: TS2307 + real type error remaining after install -> fail
+    const repRealErr = verifyLesson(tmp, "demo", "L1-2", false, { installNpmDeps: stubInstaller });
+    assert.equal(repRealErr.passed, false);
+    const chkRealErr = repRealErr.checks.find((c) => c.id === "md_article_1_ts");
+    assert.equal(chkRealErr?.status, "fail");
+    assert.match(chkRealErr?.detail ?? "", /TS2322/);
+
+    // Acceptance 4: installed package without types -> TS7016 mapped to not_run mentioning package name
+    const repUntyped = verifyLesson(tmp, "demo", "L1-3", false, { installNpmDeps: stubInstaller });
+    assert.equal(repUntyped.passed, true);
+    const chkUntyped = repUntyped.checks.find((c) => c.id === "md_article_1_ts");
+    assert.equal(chkUntyped?.status, "not_run");
+    assert.match(chkUntyped?.detail ?? "", /untyped-js-lib/);
+    assert.ok(fs.existsSync(path.join(courseDir, ".cm-cache", "verify-deps", "node_modules", "untyped-js-lib")));
+  } finally {
+    try {
+      fs.unlinkSync(path.join(tmp, "node_modules"));
+    } catch {
+      // ignore
+    }
+    fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+  }
+});
+
+test(
+  "V-15 (online integration): installs real npm openai into verify-deps and catches bad SDK method",
+  { skip: process.env.CM_RUN_ONLINE_TESTS !== "1" },
+  () => {
+    const { tmp, courseDir } = setupCourseFixture([
+      {
+        id: "L1-1",
+        type: "article",
+        data: {
+          lesson_id: "L1-1",
+          title: "Real OpenAI SDK",
+          article: {
+            description_markdown: [
+              "```ts",
+              'import OpenAI from "openai";',
+              "const client = new OpenAI({ apiKey: 'sk-test' });",
+              "void client.responses.create;",
+              "```",
+              "```ts",
+              'import OpenAI from "openai";',
+              "const client = new OpenAI({ apiKey: 'sk-test' });",
+              "client.nonExistentMethod();",
+              "```",
+              "```ts",
+              'import OpenAI from "openai";',
+              "const client = new OpenAI({ apiKey: 'sk-test' });",
+              'client.responses.stream({ model: "gpt-4o", input: "hi" }).on("event", (ev) => console.log(ev));',
+              "```",
+            ].join("\n"),
+          },
+        },
+      },
+    ]);
+    try {
+      const repoNm = path.join(REPO_ROOT, "node_modules");
+      if (fs.existsSync(repoNm)) {
+        fs.symlinkSync(repoNm, path.join(tmp, "node_modules"), "junction");
+      }
+      const rep = verifyLesson(tmp, "demo", "L1-1", false);
+      const okCheck = rep.checks.find((c) => c.id === "md_article_1_ts");
+      const badCheck = rep.checks.find((c) => c.id === "md_article_2_ts");
+      const callbackCheck = rep.checks.find((c) => c.id === "md_article_3_ts");
+      assert.equal(okCheck?.status, "pass");
+      assert.match(okCheck?.detail ?? "", /openai@\d+\.\d+\.\d+/);
+      assert.equal(badCheck?.status, "fail");
+      assert.match(badCheck?.detail ?? "", /TS2339/);
+      assert.equal(callbackCheck?.status, "pass");
+      assert.match(callbackCheck?.detail ?? "", /openai@\d+\.\d+\.\d+/);
+      assert.ok(fs.existsSync(path.join(courseDir, ".cm-cache", "verify-deps", "package-lock.json")));
+    } finally {
+      try {
+        fs.unlinkSync(path.join(tmp, "node_modules"));
+      } catch {
+        // ignore
+      }
+      fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+    }
+  },
+);

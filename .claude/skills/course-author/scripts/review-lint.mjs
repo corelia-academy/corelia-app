@@ -175,17 +175,20 @@ function hasValidNotRun(id) {
     return false;
   }
   const lines = content.split("\n");
-  let hasNotRunReason = false;
+  let substantiveNotRunCount = 0;
   for (const line of lines) {
+    const trimmed = line.trim();
     // Nếu có bước fail rõ ràng trong verification thì không hợp lệ để pass qua ngoại lệ not_run
-    if (/(?:status\s*:\s*`?fail`?|\|\s*`?fail`?\s*\|)/i.test(line)) {
+    if (/(?:status\s*:\s*`?fail`?|\|\s*`?fail`?\s*\|)/i.test(line) || /^-\s*status:\s*fail\b/i.test(trimmed)) {
       return false;
     }
-    if (!/not_run/i.test(line)) continue;
-    if (/không có bước not_run/i.test(line)) continue;
+    if (!/\bnot_run\b/i.test(line)) continue;
+    if (/không có bước not_run/i.test(line) || /^#/.test(trimmed)) continue;
+
+    let hasReason = false;
     // Dòng not_run có lý do tách bạch: sau dấu hai chấm hoặc trong ngoặc
-    if (/not_run\s*:\s*\S+/i.test(line)) hasNotRunReason = true;
-    if (/not_run\s*\([^)]+\)/i.test(line)) hasNotRunReason = true;
+    if (/not_run\s*:\s*\S+/i.test(line)) hasReason = true;
+    if (/not_run\s*\([^)]+\)/i.test(line)) hasReason = true;
     // Ô bảng riêng có ô mô tả kèm theo
     if (/\|/.test(line)) {
       const cells = line.split("|").map((c) => c.trim()).filter(Boolean);
@@ -193,12 +196,21 @@ function hasValidNotRun(id) {
       if (notRunIdx !== -1) {
         const otherCells = cells.filter((_, i) => i !== notRunIdx);
         if (otherCells.some((c) => c.length > 3 && !/^(pass|fail|shell|gui|v\d+)$/i.test(c))) {
-          hasNotRunReason = true;
+          hasReason = true;
         }
       }
     }
+
+    if (!hasReason) {
+      return false;
+    }
+    // Khối illustrative theo định dạng của verify.ts ("minh họa (illustrative)") không được tính là căn cứ cho verification: unverified
+    if (/minh họa\s*\(illustrative\)/i.test(line)) {
+      continue;
+    }
+    substantiveNotRunCount += 1;
   }
-  return hasNotRunReason;
+  return substantiveNotRunCount > 0;
 }
 
 const problems = [];

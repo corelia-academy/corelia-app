@@ -27,13 +27,15 @@ export function classifyInfoString(rawInfo) {
   const lang = (tokens[0] ?? "").toLowerCase();
   const metaTokens = tokens.slice(1);
   const meta = metaTokens.join(" ");
-  const isOutput = OUTPUT_LANGUAGES.has(lang);
+  const hasOutputMeta = metaTokens.some((t) => t.toLowerCase() === "output");
+  const isOutput = OUTPUT_LANGUAGES.has(lang) || hasOutputMeta;
   const isIllustrative = metaTokens.some((t) => t.toLowerCase() === "illustrative");
   const normalizedStaticLang = STATIC_LANG_ALIAS_MAP.get(lang) ?? null;
   return {
     infoString,
     lang,
     meta,
+    hasOutputMeta,
     isOutput,
     isIllustrative,
     normalizedStaticLang,
@@ -49,6 +51,7 @@ export function extractMarkdownCodeBlocks(markdownText) {
   let inFence = false;
   let fenceLen = 0;
   let startLine = 0;
+  let openLineIdx = 0;
   let infoRaw = "";
   let buf = [];
   let blockIndex = 0;
@@ -62,6 +65,7 @@ export function extractMarkdownCodeBlocks(markdownText) {
         inFence = true;
         fenceLen = openMatch[1].length;
         infoRaw = openMatch[2] ?? "";
+        openLineIdx = i;
         startLine = i + 1;
         buf = [];
       }
@@ -74,6 +78,8 @@ export function extractMarkdownCodeBlocks(markdownText) {
         blocks.push({
           index: blockIndex,
           startLine,
+          openLineIdx,
+          closeLineIdx: i,
           ...meta,
           code: buf.join("\n"),
         });

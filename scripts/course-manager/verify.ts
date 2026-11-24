@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import { isBuiltin } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import {
@@ -7,6 +8,29 @@ import {
 } from "../../.claude/skills/course-author/scripts/code-blocks.mjs";
 import { findExecutable, runCmd } from "./exec.ts";
 import type { VerifyCheck, VerifyReport } from "./types.ts";
+
+export interface VerifyDepsInstallResult {
+  ok: boolean;
+  error?: string;
+  installed?: Record<string, string>;
+}
+
+export type NpmDepsInstaller = (
+  verifyDepsDir: string,
+  packages: readonly { name: string; spec: string }[],
+) => VerifyDepsInstallResult;
+
+export interface VerifyLessonOptions {
+  installNpmDeps?: NpmDepsInstaller;
+}
+
+interface VerifyDepsContext {
+  verifyDepsDir: string;
+  installer: NpmDepsInstaller;
+}
+
+const VALID_NPM_PKG_RE = /^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*$/;
+const SPECIFIER_UNSAFE_RE = /[\s;&|$<>()"`'\\]/;
 
 const MAX_FILL_COMBOS = 2000;
 export const TIER2_HEADING = "## Tầng 2";
@@ -82,16 +106,49 @@ export function classifyRustcOutput(
   };
 }
 
+const TS2307_MODULE_RE =
+  /TS2307:\s*Cannot find module (?:'([^\r\n]+?)'(?=\s+or its corresponding type declarations|\s*$|\.)|"([^\r\n]+?)"(?=\s+or its corresponding type declarations|\s*$|\.))/g;
+
+const TS7016_MODULE_RE =
+  /TS7016:\s*Could not find a declaration file for module (?:'([^\r\n]+?)'|"([^\r\n]+?)")(?=\.|;|\s|$)/g;
+
+const TS_UNRESOLVED_CASCADE_CODES = new Set([
+  "TS7006",
+  "TS7018",
+  "TS7019",
+  "TS7031",
+  "TS7034",
+  "TS7053",
+]);
+
+function extractModulesByRegex(output: string, re: RegExp): string[] {
+  const modules = new Set<string>();
+  const globalRe = new RegExp(re.source, re.flags.includes("g") ? re.flags : `${re.flags}g`);
+  for (const m of output.matchAll(globalRe)) {
+    const mod = m[1] ?? m[2];
+    if (mod) modules.add(mod);
+  }
+  return [...modules];
+}
+
+export function extractTs2307Modules(output: string): string[] {
+  return extractModulesByRegex(output, TS2307_MODULE_RE);
+}
+
+export function extractTs7016Modules(output: string): string[] {
+  return extractModulesByRegex(output, TS7016_MODULE_RE);
+}
+
+function collectTscErrorCodes(output: string): string[] {
+  return [...output.matchAll(/\berror\s+(TS\d+)\s*:/g)].map((m) => m[1]);
+}
+
 export function classifyTscOutput(
   output: string,
 ): { kind: "not_run_ts2307"; modules: string[] } | { kind: "fail"; detail: string } {
-  const codeMatches = [...output.matchAll(/\berror\s+(TS\d+)\s*:/g)].map((m) => m[1]);
+  const codeMatches = collectTscErrorCodes(output);
   if (codeMatches.length > 0 && codeMatches.every((code) => code === "TS2307")) {
-    const modules = new Set<string>();
-    for (const m of output.matchAll(/TS2307:\s*Cannot find module ['"]([^'"]+)['"]/g)) {
-      modules.add(m[1]);
-    }
-    return { kind: "not_run_ts2307", modules: [...modules] };
+    return { kind: "not_run_ts2307", modules: extractTs2307Modules(output) };
   }
   return {
     kind: "fail",
@@ -109,11 +166,351 @@ function findTscExecutable(repoRoot: string): string | null {
   return fs.existsSync(tscLocal) ? tscLocal : findExecutable(["tsc.cmd", "tsc"]);
 }
 
+export function classifyNpmSpecifier(
+  specifier: string,
+):
+  | { kind: "relative"; raw: string }
+  | { kind: "invalid"; raw: string }
+  | { kind: "npm"; pkgName: string } {
+  const raw = specifier.trim();
+  if (!raw) return { kind: "invalid", raw: specifier };
+  if (raw.startsWith(".") || raw.startsWith("/")) {
+    return { kind: "relative", raw };
+  }
+  if (SPECIFIER_UNSAFE_RE.test(raw)) {
+    return { kind: "invalid", raw };
+  }
+  if (isBuiltin(raw)) {
+    return { kind: "npm", pkgName: "@types/node" };
+  }
+  if (raw.startsWith("node:")) {
+    return { kind: "invalid", raw };
+  }
+  let pkgName: string;
+  if (raw.startsWith("@")) {
+    const parts = raw.split("/");
+    if (parts.length < 2 || !parts[0] || !parts[1]) {
+      return { kind: "invalid", raw };
+    }
+    pkgName = `${parts[0]}/${parts[1]}`;
+  } else {
+    pkgName = raw.split("/")[0];
+  }
+  if (pkgName.length > 214 || pkgName.includes("..") || !VALID_NPM_PKG_RE.test(pkgName)) {
+    return { kind: "invalid", raw };
+  }
+  return { kind: "npm", pkgName };
+}
+
+function readVerifyDepsManifest(verifyDepsDir: string): {
+  name?: string;
+  private?: boolean;
+  dependencies: Record<string, string>;
+} {
+  const pkgPath = path.join(verifyDepsDir, "package.json");
+  if (!fs.existsSync(pkgPath)) {
+    return { name: "cm-verify-deps", private: true, dependencies: {} };
+  }
+  try {
+    const parsed = JSON.parse(fs.readFileSync(pkgPath, "utf8")) as {
+      name?: string;
+      private?: boolean;
+      dependencies?: Record<string, unknown>;
+    };
+    const deps: Record<string, string> = {};
+    if (parsed.dependencies && typeof parsed.dependencies === "object") {
+      for (const [k, v] of Object.entries(parsed.dependencies)) {
+        if (typeof v === "string" && v.trim()) {
+          deps[k] = v.trim();
+        }
+      }
+    }
+    return {
+      name: typeof parsed.name === "string" ? parsed.name : "cm-verify-deps",
+      private: parsed.private ?? true,
+      dependencies: deps,
+    };
+  } catch {
+    return { name: "cm-verify-deps", private: true, dependencies: {} };
+  }
+}
+
+function getInstalledPackageVersion(verifyDepsDir: string, pkgName: string): string | null {
+  const pkgJsonPath = path.join(verifyDepsDir, "node_modules", ...pkgName.split("/"), "package.json");
+  if (!fs.existsSync(pkgJsonPath)) return null;
+  try {
+    const parsed = JSON.parse(fs.readFileSync(pkgJsonPath, "utf8")) as { version?: unknown };
+    return typeof parsed.version === "string" && parsed.version.trim() ? parsed.version.trim() : null;
+  } catch {
+    return null;
+  }
+}
+
+function pinPackageVersions(verifyDepsDir: string, versions: Record<string, string>): void {
+  if (Object.keys(versions).length === 0) return;
+  fs.mkdirSync(verifyDepsDir, { recursive: true });
+  const manifest = readVerifyDepsManifest(verifyDepsDir);
+  for (const [name, ver] of Object.entries(versions)) {
+    manifest.dependencies[name] = ver.replace(/^[~^]/, "");
+  }
+  fs.writeFileSync(
+    path.join(verifyDepsDir, "package.json"),
+    `${JSON.stringify(manifest, null, 2)}\n`,
+    "utf8",
+  );
+}
+
+export function defaultNpmDepsInstaller(
+  verifyDepsDir: string,
+  packages: readonly { name: string; spec: string }[],
+): VerifyDepsInstallResult {
+  const npmExe = findExecutable(["npm.cmd", "npm"]);
+  if (!npmExe) {
+    return { ok: false, error: "Không tìm thấy `npm` trong PATH." };
+  }
+  for (const pkg of packages) {
+    const baseName = pkg.name;
+    if (!VALID_NPM_PKG_RE.test(baseName) || SPECIFIER_UNSAFE_RE.test(pkg.spec)) {
+      return { ok: false, error: `Tên package không hợp lệ: '${pkg.spec}'` };
+    }
+  }
+  fs.mkdirSync(verifyDepsDir, { recursive: true });
+  const pkgJsonPath = path.join(verifyDepsDir, "package.json");
+  if (!fs.existsSync(pkgJsonPath)) {
+    fs.writeFileSync(
+      pkgJsonPath,
+      `${JSON.stringify({ name: "cm-verify-deps", private: true, dependencies: {} }, null, 2)}\n`,
+      "utf8",
+    );
+  }
+  const out = runCmd(
+    npmExe,
+    [
+      "install",
+      "--save-exact",
+      "--ignore-scripts",
+      "--no-audit",
+      "--no-fund",
+      "--prefix",
+      verifyDepsDir,
+      ...packages.map((p) => p.spec),
+    ],
+    verifyDepsDir,
+    undefined,
+    90_000,
+  );
+  if (out.timedOut) {
+    return { ok: false, error: "npm install vượt quá timeout" };
+  }
+  if (!out.exitOk) {
+    const msg = (out.stderr || out.stdout).trim().replace(/\s+/g, " ").slice(0, 300);
+    return { ok: false, error: msg || `npm install thoát mã ${out.exitCode ?? -1}` };
+  }
+  const manifest = readVerifyDepsManifest(verifyDepsDir);
+  const installed: Record<string, string> = {};
+  for (const pkg of packages) {
+    const ver =
+      getInstalledPackageVersion(verifyDepsDir, pkg.name) ??
+      manifest.dependencies[pkg.name]?.replace(/^[~^]/, "");
+    if (ver) installed[pkg.name] = ver;
+  }
+  return { ok: true, installed };
+}
+
+function ensurePackagesInstalled(
+  verifyDepsDir: string,
+  specifiers: readonly string[],
+  installer: NpmDepsInstaller,
+): { ok: true; resolved: Record<string, string> } | { ok: false; reason: string } {
+  const relativeSpecs: string[] = [];
+  const invalidSpecs: string[] = [];
+  const pkgNames = new Set<string>();
+
+  for (const spec of specifiers) {
+    const cls = classifyNpmSpecifier(spec);
+    if (cls.kind === "relative") relativeSpecs.push(cls.raw);
+    else if (cls.kind === "invalid") invalidSpecs.push(cls.raw);
+    else pkgNames.add(cls.pkgName);
+  }
+
+  if (invalidSpecs.length > 0) {
+    return {
+      ok: false,
+      reason: `Tên package npm không hợp lệ (${invalidSpecs.join(", ")})`,
+    };
+  }
+  if (relativeSpecs.length > 0) {
+    return {
+      ok: false,
+      reason: `Không resolve được module tương đối ngoài môi trường cô lập (TS2307: ${relativeSpecs.join(", ")})`,
+    };
+  }
+
+  const manifest = readVerifyDepsManifest(verifyDepsDir);
+  const resolved: Record<string, string> = {};
+  const toInstall: Array<{ name: string; spec: string }> = [];
+  const newlyPinned: Record<string, string> = {};
+
+  for (const pkgName of pkgNames) {
+    const pinned = manifest.dependencies[pkgName]?.replace(/^[~^]/, "");
+    const diskVer = getInstalledPackageVersion(verifyDepsDir, pkgName);
+    if (diskVer) {
+      const ver = pinned || diskVer;
+      resolved[pkgName] = ver;
+      if (!pinned) newlyPinned[pkgName] = diskVer;
+    } else {
+      toInstall.push({ name: pkgName, spec: pinned ? `${pkgName}@${pinned}` : pkgName });
+    }
+  }
+  if (Object.keys(newlyPinned).length > 0) {
+    pinPackageVersions(verifyDepsDir, newlyPinned);
+  }
+
+  if (toInstall.length > 0) {
+    const res = installer(verifyDepsDir, toInstall);
+    if (!res.ok) {
+      return {
+        ok: false,
+        reason: `Không cài được package verify (${toInstall.map((p) => p.name).join(", ")}): ${res.error || "lỗi không xác định"}`,
+      };
+    }
+    const postManifest = readVerifyDepsManifest(verifyDepsDir);
+    const toPin: Record<string, string> = {};
+    for (const pkg of toInstall) {
+      const ver =
+        res.installed?.[pkg.name] ??
+        getInstalledPackageVersion(verifyDepsDir, pkg.name) ??
+        postManifest.dependencies[pkg.name]?.replace(/^[~^]/, "");
+      if (ver) {
+        const clean = ver.replace(/^[~^]/, "");
+        resolved[pkg.name] = clean;
+        toPin[pkg.name] = clean;
+      }
+    }
+    if (Object.keys(toPin).length > 0) {
+      pinPackageVersions(verifyDepsDir, toPin);
+    }
+  }
+
+  return { ok: true, resolved };
+}
+
+function linkVerifyDepsNodeModules(tmpDir: string, verifyDepsDir: string | undefined): void {
+  if (!verifyDepsDir) return;
+  const depsNm = path.join(verifyDepsDir, "node_modules");
+  if (!fs.existsSync(depsNm)) return;
+  const linkPath = path.join(tmpDir, "node_modules");
+  if (fs.existsSync(linkPath)) return;
+  fs.symlinkSync(depsNm, linkPath, process.platform === "win32" ? "junction" : "dir");
+}
+
+function unlinkVerifyDepsNodeModules(tmpDir: string): void {
+  const linkPath = path.join(tmpDir, "node_modules");
+  try {
+    const st = fs.lstatSync(linkPath);
+    if (st.isSymbolicLink()) {
+      fs.unlinkSync(linkPath);
+    }
+  } catch {
+    // link absent or already removed
+  }
+}
+
+function collectUsedPinnedDeps(sources: readonly string[], verifyDepsDir: string | undefined): string[] {
+  if (!verifyDepsDir) return [];
+  const manifest = readVerifyDepsManifest(verifyDepsDir);
+  const found = new Map<string, string>();
+  const importRe = /\b(?:from|import)\s+['"]([^'"]+)['"]|\brequire\(\s*['"]([^'"]+)['"]\s*\)/g;
+  for (const src of sources) {
+    for (const m of src.matchAll(importRe)) {
+      const spec = m[1] || m[2];
+      if (!spec) continue;
+      const cls = classifyNpmSpecifier(spec);
+      if (cls.kind !== "npm") continue;
+      const ver =
+        manifest.dependencies[cls.pkgName] ??
+        getInstalledPackageVersion(verifyDepsDir, cls.pkgName);
+      if (ver) {
+        found.set(cls.pkgName, ver.replace(/^[~^]/, ""));
+      }
+    }
+  }
+  return [...found.entries()].map(([name, ver]) => `${name}@${ver}`);
+}
+
+function classifyUntypedInstalledModules(
+  output: string,
+  verifyDepsDir: string | undefined,
+): string[] {
+  if (!verifyDepsDir) return [];
+  const codes = collectTscErrorCodes(output);
+  if (
+    codes.length === 0 ||
+    !codes.every(
+      (c) => c === "TS7016" || c === "TS2307" || TS_UNRESOLVED_CASCADE_CODES.has(c),
+    )
+  ) {
+    return [];
+  }
+  const ts7016Mods = extractTs7016Modules(output);
+  if (ts7016Mods.length === 0) return [];
+  const manifest = readVerifyDepsManifest(verifyDepsDir);
+  const untypedPkgs: string[] = [];
+  for (const mod of ts7016Mods) {
+    const cls = classifyNpmSpecifier(mod);
+    if (cls.kind !== "npm") continue;
+    if (manifest.dependencies[cls.pkgName] || getInstalledPackageVersion(verifyDepsDir, cls.pkgName)) {
+      if (!untypedPkgs.includes(cls.pkgName)) untypedPkgs.push(cls.pkgName);
+    }
+  }
+  return untypedPkgs;
+}
+
+function formatTscNotRunOrFail(
+  label: string,
+  lang: string,
+  output: string,
+  verifyDepsDir: string | undefined,
+): VerifyCheck {
+  const untypedPkgs = classifyUntypedInstalledModules(output, verifyDepsDir);
+  if (untypedPkgs.length > 0) {
+    return {
+      id: label,
+      status: "not_run",
+      kind: "static",
+      language: lang,
+      detail: `package không có khai báo kiểu: ${untypedPkgs.join(", ")}`,
+    };
+  }
+  const classified = classifyTscOutput(output);
+  if (classified.kind === "not_run_ts2307") {
+    const modList =
+      classified.modules.length > 0
+        ? `: ${classified.modules.join(", ")}`
+        : "";
+    return {
+      id: label,
+      status: "not_run",
+      kind: "static",
+      language: lang,
+      detail: `Không resolve được module ngoài môi trường cô lập (TS2307${modList})`,
+    };
+  }
+  return {
+    id: label,
+    status: "fail",
+    kind: "static",
+    language: lang,
+    detail: classified.detail,
+  };
+}
+
 function compileSource(
   repoRoot: string,
   lang: string,
   code: string,
   label: string,
+  depsCtx?: VerifyDepsContext,
 ): VerifyCheck {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cm-verify-"));
   const l = lang.trim().toLowerCase();
@@ -125,38 +522,73 @@ function compileSource(
       if (!exe) {
         return { id: label, status: "not_run", kind: "static", language: l, detail: "Không tìm thấy `tsc`." };
       }
-      const out = runCmd(
-        exe,
-        ["--noEmit", "--strict", "--target", "ES2022", "--moduleResolution", "bundler", file],
-        repoRoot,
-        undefined,
-        20_000,
-      );
+      const tscArgs = ["--noEmit", "--strict", "--target", "ES2022", "--moduleResolution", "bundler", file];
+      linkVerifyDepsNodeModules(tmpDir, depsCtx?.verifyDepsDir);
+      let out = runCmd(exe, tscArgs, repoRoot, undefined, 20_000);
       if (out.exitOk) {
-        return { id: label, status: "pass", kind: "static", language: l, detail: "tsc --noEmit --strict: exit 0" };
-      }
-      const combined = `${out.stderr}\n${out.stdout}`;
-      const classified = classifyTscOutput(combined);
-      if (classified.kind === "not_run_ts2307") {
-        const modList =
-          classified.modules.length > 0
-            ? `: ${classified.modules.join(", ")}`
-            : "";
+        const usedDeps = collectUsedPinnedDeps([code], depsCtx?.verifyDepsDir);
+        const depsTag = usedDeps.length > 0 ? ` (deps: ${usedDeps.join(", ")})` : "";
         return {
           id: label,
-          status: "not_run",
+          status: "pass",
           kind: "static",
           language: l,
-          detail: `Không resolve được module ngoài môi trường cô lập (TS2307${modList})`,
+          detail: `tsc --noEmit --strict: exit 0${depsTag}`,
         };
       }
-      return {
-        id: label,
-        status: "fail",
-        kind: "static",
-        language: l,
-        detail: classified.detail,
-      };
+      let combined = `${out.stderr}\n${out.stdout}`;
+      const rawTs2307 = extractTs2307Modules(combined);
+      const npmSpecs = rawTs2307.filter((s) => classifyNpmSpecifier(s).kind === "npm");
+      if (npmSpecs.length > 0 && depsCtx) {
+        const inst = ensurePackagesInstalled(depsCtx.verifyDepsDir, npmSpecs, depsCtx.installer);
+        if (!inst.ok) {
+          const codes = collectTscErrorCodes(combined);
+          const allUnresolvedOrCascade =
+            codes.length > 0 &&
+            codes.every((c) => c === "TS2307" || TS_UNRESOLVED_CASCADE_CODES.has(c));
+          if (allUnresolvedOrCascade) {
+            return {
+              id: label,
+              status: "not_run",
+              kind: "static",
+              language: l,
+              detail: inst.reason,
+            };
+          }
+          return formatTscNotRunOrFail(label, l, combined, depsCtx.verifyDepsDir);
+        }
+        linkVerifyDepsNodeModules(tmpDir, depsCtx.verifyDepsDir);
+        out = runCmd(exe, tscArgs, repoRoot, undefined, 20_000);
+        if (out.exitOk) {
+          const usedDeps = collectUsedPinnedDeps([code], depsCtx.verifyDepsDir);
+          const depsTag = usedDeps.length > 0 ? ` (deps: ${usedDeps.join(", ")})` : "";
+          return {
+            id: label,
+            status: "pass",
+            kind: "static",
+            language: l,
+            detail: `tsc --noEmit --strict: exit 0${depsTag}`,
+          };
+        }
+        combined = `${out.stderr}\n${out.stdout}`;
+        return formatTscNotRunOrFail(label, l, combined, depsCtx.verifyDepsDir);
+      }
+      if (rawTs2307.length > 0 && depsCtx) {
+        const classified = classifyTscOutput(combined);
+        if (classified.kind === "not_run_ts2307") {
+          const inst = ensurePackagesInstalled(depsCtx.verifyDepsDir, classified.modules, depsCtx.installer);
+          if (!inst.ok) {
+            return {
+              id: label,
+              status: "not_run",
+              kind: "static",
+              language: l,
+              detail: inst.reason,
+            };
+          }
+        }
+      }
+      return formatTscNotRunOrFail(label, l, combined, depsCtx?.verifyDepsDir);
     }
     if (l === "js" || l === "javascript") {
       const file = path.join(tmpDir, "check.mjs");
@@ -241,6 +673,7 @@ function compileSource(
       detail: `Chưa hỗ trợ kiểm chứng tĩnh cho ngôn ngữ '${lang}'.`,
     };
   } finally {
+    unlinkVerifyDepsNodeModules(tmpDir);
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 }
@@ -284,8 +717,9 @@ export function classifyBatchTscOutput(
     }
 
     if (code === "TS2307") {
-      const modMatch = message.match(/Cannot find module ['"]([^'"]+)['"]/);
-      if (modMatch) ts2307Modules.add(modMatch[1]);
+      for (const mod of extractTs2307Modules(line)) {
+        ts2307Modules.add(mod);
+      }
     }
 
     const existing = perFileErrors.get(idx) ?? [];
@@ -308,6 +742,7 @@ function compileFillCombos(
   repoRoot: string,
   lang: string,
   sources: readonly string[],
+  depsCtx?: VerifyDepsContext,
 ): VerifyCheck {
   const l = lang.trim().toLowerCase();
   if (l === "ts" || l === "typescript" || l === "tsx") {
@@ -345,18 +780,44 @@ function compileFillCombos(
           }),
           "utf8",
         );
-        const out = runCmd(exe, ["-p", tsconfigPath], repoRoot, undefined, 60_000);
+        linkVerifyDepsNodeModules(tmpDir, depsCtx?.verifyDepsDir);
+        let out = runCmd(exe, ["-p", tsconfigPath], repoRoot, undefined, 60_000);
         if (out.exitOk) {
+          const usedDeps = collectUsedPinnedDeps(sources, depsCtx?.verifyDepsDir);
+          const depsTag = usedDeps.length > 0 ? ` (deps: ${usedDeps.join(", ")})` : "";
           return {
             id: "fill_combinations_compile",
             status: "pass",
             kind: "static",
             language: l,
-            detail: `${sources.length}/${sources.length} tổ hợp thoát mã 0`,
+            detail: `${sources.length}/${sources.length} tổ hợp thoát mã 0${depsTag}`,
           };
         }
-        const combined = `${out.stderr}\n${out.stdout}`;
-        const batch = classifyBatchTscOutput(combined, sources.length);
+        let combined = `${out.stderr}\n${out.stdout}`;
+        let batch = classifyBatchTscOutput(combined, sources.length);
+        let installFailureReason: string | null = null;
+        if (!batch.needsIsolatedFallback && batch.ts2307Modules.length > 0 && depsCtx) {
+          const inst = ensurePackagesInstalled(depsCtx.verifyDepsDir, batch.ts2307Modules, depsCtx.installer);
+          if (!inst.ok) {
+            installFailureReason = inst.reason;
+          } else {
+            linkVerifyDepsNodeModules(tmpDir, depsCtx.verifyDepsDir);
+            out = runCmd(exe, ["-p", tsconfigPath], repoRoot, undefined, 60_000);
+            if (out.exitOk) {
+              const usedDeps = collectUsedPinnedDeps(sources, depsCtx.verifyDepsDir);
+              const depsTag = usedDeps.length > 0 ? ` (deps: ${usedDeps.join(", ")})` : "";
+              return {
+                id: "fill_combinations_compile",
+                status: "pass",
+                kind: "static",
+                language: l,
+                detail: `${sources.length}/${sources.length} tổ hợp thoát mã 0${depsTag}`,
+              };
+            }
+            combined = `${out.stderr}\n${out.stdout}`;
+            batch = classifyBatchTscOutput(combined, sources.length);
+          }
+        }
         if (!batch.needsIsolatedFallback) {
           let passCount = 0;
           let failCount = 0;
@@ -377,12 +838,14 @@ function compileFillCombos(
             }
           }
           if (passCount === sources.length) {
+            const usedDeps = collectUsedPinnedDeps(sources, depsCtx?.verifyDepsDir);
+            const depsTag = usedDeps.length > 0 ? ` (deps: ${usedDeps.join(", ")})` : "";
             return {
               id: "fill_combinations_compile",
               status: "pass",
               kind: "static",
               language: l,
-              detail: `${passCount}/${sources.length} tổ hợp thoát mã 0`,
+              detail: `${passCount}/${sources.length} tổ hợp thoát mã 0${depsTag}`,
             };
           }
           if (notRunCount === sources.length) {
@@ -393,7 +856,9 @@ function compileFillCombos(
               status: "not_run",
               kind: "static",
               language: l,
-              detail: `Không resolve được module ngoài môi trường cô lập (TS2307${modList}) (${sources.length} tổ hợp)`,
+              detail:
+                installFailureReason ??
+                `Không resolve được module ngoài môi trường cô lập (TS2307${modList}) (${sources.length} tổ hợp)`,
             };
           }
           return {
@@ -406,6 +871,7 @@ function compileFillCombos(
         }
         // Fallback to isolated per-combo checks when errors cannot be mapped cleanly per file (e.g. script-mode global conflicts)
       } finally {
+        unlinkVerifyDepsNodeModules(tmpDir);
         fs.rmSync(tmpDir, { recursive: true, force: true });
       }
     }
@@ -418,7 +884,7 @@ function compileFillCombos(
   let firstNotRunDetail = "";
 
   for (let i = 0; i < sources.length; i++) {
-    const res = compileSource(repoRoot, lang, sources[i], `combo_${i}`);
+    const res = compileSource(repoRoot, lang, sources[i], `combo_${i}`, depsCtx);
     if (res.status === "pass") {
       passCount += 1;
     } else if (res.status === "not_run") {
@@ -793,8 +1259,13 @@ export function verifyLesson(
   slug: string,
   lessonId: string,
   write: boolean,
+  options?: VerifyLessonOptions,
 ): VerifyReport {
   const courseDir = path.join(repoRoot, ".course-runs", slug);
+  const depsCtx: VerifyDepsContext = {
+    verifyDepsDir: path.join(courseDir, ".cm-cache", "verify-deps"),
+    installer: options?.installNpmDeps ?? defaultNpmDepsInstaller,
+  };
   const lessonPath = path.join(courseDir, "lessons", `${lessonId}.json`);
   if (!fs.existsSync(lessonPath)) {
     throw new Error(`Không tìm thấy bài học: ${lessonPath}`);
@@ -835,7 +1306,7 @@ export function verifyLesson(
           detail: "Thiếu code.reference_solution.",
         });
       } else {
-        checks.push(compileSource(repoRoot, lang, refCode, "tier1_reference_compile"));
+        checks.push(compileSource(repoRoot, lang, refCode, "tier1_reference_compile", depsCtx));
       }
 
       if (mode === "fill") {
@@ -929,7 +1400,7 @@ export function verifyLesson(
               }
               return code;
             });
-            checks.push(compileFillCombos(repoRoot, lang, sources));
+            checks.push(compileFillCombos(repoRoot, lang, sources, depsCtx));
           }
         }
       } else if (mode === "edit") {
@@ -957,7 +1428,7 @@ export function verifyLesson(
         });
         continue;
       }
-      checks.push(compileSource(repoRoot, lang, code, `practice_${stepId}_snippet`));
+      checks.push(compileSource(repoRoot, lang, code, `practice_${stepId}_snippet`, depsCtx));
     }
   }
 
@@ -979,7 +1450,7 @@ export function verifyLesson(
         continue;
       }
       if (block.normalizedStaticLang) {
-        const res = compileSource(repoRoot, block.normalizedStaticLang, block.code, checkId);
+        const res = compileSource(repoRoot, block.normalizedStaticLang, block.code, checkId, depsCtx);
         checks.push({
           ...res,
           kind: "static",
