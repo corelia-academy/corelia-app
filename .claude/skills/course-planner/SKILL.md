@@ -120,7 +120,10 @@ Xử lý kết quả:
    ```bash
    pnpm cm phase-done <slug>
    ```
-   Lệnh kiểm đủ 3 gate của phase hiện tại rồi gọi `markPhaseDone` (đúng thứ tự `map.phases[]`); khi xong phase cuối, tự đặt `status: "produced"` và `decided_on`.
+   Lệnh kiểm đủ 3 gate của phase hiện tại rồi gọi `markPhaseDone` (đúng thứ tự `map.phases[]`); khi xong phase cuối, tự đặt `status: "produced"` và `decided_on`. Sau khi `cm phase-done` thành công, import phase vừa chốt vào Supabase local:
+   ```bash
+   deno run -A --no-config .claude/skills/course-author/scripts/import-local.ts .course-runs/<slug>
+   ```
 4. Sau khi `course-author` hoàn tất hoặc dừng, ghi báo cáo `.course-runs/<slug>/run-report.md`. Nếu khóa bị loại hẳn sau review, cập nhật `plan-update.mjs status <slug> rejected --reason "<lý do>"`.
 
 ---

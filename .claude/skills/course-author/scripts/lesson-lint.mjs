@@ -129,23 +129,23 @@ for (const id of ids) {
     const pron = t.match(/(?<![\p{L}\p{N}])(?:Mình|mình (?:sẽ|thử|cùng|đã)|tôi|chúng tôi|các em)(?![\p{L}\p{N}])/u);
     if (pron) add(id, "xưng-hô", `${where}: "${pron[0].trim()}" (dùng bạn/chúng ta/ta/hãy)`);
 
-    // W-14: Mọi "Bài N" trong chữ người học thấy phải thuộc một trong hai dạng chuẩn:
-    // Dạng 1: "Part X, Bài N"
+    // W-14: Mọi "Bài N" trong chữ người học thấy phải thuộc một trong hai dạng chuẩn (chữ cái Part viết hoa thật):
+    // Dạng 1: "Part X, Bài N" (X có thể nhiều ký tự: A..Z, AA, AB...)
     // Dạng 2: "Part X (Bài N, Bài M...)"
     const groupRanges = [];
-    const groupRegex = /Part\s+[A-Z]\s*\([^)]+\)/gi;
+    const groupRegex = /\b[Pp]art\s+[A-Z]+\s*\([^)]+\)/g;
     let gMatch;
     while ((gMatch = groupRegex.exec(t)) !== null) {
       groupRanges.push([gMatch.index, gMatch.index + gMatch[0].length]);
     }
 
-    const lessonRegex = /\bBài\s+\d+\b/gi;
+    const lessonRegex = /\b[Bb]ài\s+\d+\b/g;
     let lMatch;
     while ((lMatch = lessonRegex.exec(t)) !== null) {
       const mIndex = lMatch.index;
       const mLen = lMatch[0].length;
       const prefix = t.slice(0, mIndex);
-      const isSingleFormat = /Part\s+[A-Z]\s*,\s*$/i.test(prefix);
+      const isSingleFormat = /\b[Pp]art\s+[A-Z]+\s*,\s*$/.test(prefix);
       const isGroupFormat = groupRanges.some(([start, end]) => mIndex >= start && mIndex + mLen <= end);
 
       if (!isSingleFormat && !isGroupFormat) {
@@ -153,7 +153,7 @@ for (const id of ids) {
       }
     }
 
-    if (validLabels) for (const m of t.matchAll(/Part [A-Z], Bài \d+/g)) if (!validLabels.has(m[0])) add(id, "nhãn-bài", `${where}: "${m[0]}" không có trong labels.json`);
+    if (validLabels) for (const m of t.matchAll(/Part [A-Z]+, Bài \d+/g)) if (!validLabels.has(m[0])) add(id, "nhãn-bài", `${where}: "${m[0]}" không có trong labels.json`);
   }
 
   const md = rec.article?.description_markdown ?? "";

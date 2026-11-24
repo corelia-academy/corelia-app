@@ -1,7 +1,15 @@
 // .claude/skills/course-author/scripts/labels-lib.mjs
 // Module dùng chung tính toán nhãn Part/Bài, phát hiện tham chiếu đến bài kẹt và cập nhật nhãn hiển thị.
 
-export const MAX_PARTS = 26;
+export function formatPartLetter(index) {
+  let n = index;
+  let label = "";
+  do {
+    label = String.fromCharCode(65 + (n % 26)) + label;
+    n = Math.floor(n / 26) - 1;
+  } while (n >= 0);
+  return label;
+}
 
 export function computeLabels(curriculum, options = {}) {
   const filterLessonId = options.filterLessonId || (() => true);
@@ -22,11 +30,7 @@ export function computeLabels(curriculum, options = {}) {
       continue;
     }
 
-    if (activePartIdx >= MAX_PARTS) {
-      throw new Error(`Số phần vượt giới hạn ${MAX_PARTS} (Part A–Z)`);
-    }
-
-    const partLetter = String.fromCharCode(65 + activePartIdx); // A–Z
+    const partLetter = formatPartLetter(activePartIdx);
     const partLabel = `Part ${partLetter}`;
     if (mod.module_id) {
       labels.modules[mod.module_id] = partLabel;
@@ -63,14 +67,15 @@ export function extractVisibleText(lessonRec) {
 }
 
 export function referencesLesson(text, partLetter, lessonNum) {
-  if (!text || typeof text !== "string") return false;
+  if (!text || typeof text !== "string" || !/^[A-Z]+$/.test(partLetter)) return false;
 
-  // Dạng đơn: Part B, Bài 2
-  const singleRegex = new RegExp(`\\bPart\\s+${partLetter}\\s*,\\s*Bài\\s+${lessonNum}\\b`, "i");
+  // Phần chữ cái (partLetter) bắt buộc viết hoa đúng nguyên văn; chỉ cho phép p/P và b/B linh hoạt.
+  // Dạng đơn: Part B, Bài 2 hoặc Part AB, Bài 2
+  const singleRegex = new RegExp(`\\b[Pp]art\\s+${partLetter}\\s*,\\s*[Bb]ài\\s+${lessonNum}\\b`);
   if (singleRegex.test(text)) return true;
 
-  // Dạng gộp: Part B (Bài 1, Bài 2) hoặc Part B (Bài 1, 2)
-  const groupRegex = new RegExp(`\\bPart\\s+${partLetter}\\s*\\([^)]*\\b(?:Bài\\s+)?${lessonNum}\\b[^)]*\\)`, "i");
+  // Dạng gộp: Part B (Bài 1, Bài 2) hoặc Part AB (Bài 1, 2)
+  const groupRegex = new RegExp(`\\b[Pp]art\\s+${partLetter}\\s*\\([^)]*\\b(?:[Bb]ài\\s+)?${lessonNum}\\b[^)]*\\)`);
   if (groupRegex.test(text)) return true;
 
   return false;
@@ -84,10 +89,10 @@ export function resolveCascadingStuckLessons(curriculum, initialStuckSet, rawLes
   const lessonInfoMap = new Map();
   for (const mod of curriculum.modules ?? []) {
     const rawLessons = mod.lessons ?? [];
-    rawLessons.forEach((l, idx) => {
+    rawLessons.forEach((l) => {
       const fullLabel = originalLabels.lessons[l.lesson_id];
       if (fullLabel) {
-        const match = fullLabel.match(/^Part\s+([A-Z]),\s*Bài\s+(\d+)$/);
+        const match = fullLabel.match(/^Part\s+([A-Z]+),\s*Bài\s+(\d+)$/);
         if (match) {
           lessonInfoMap.set(l.lesson_id, {
             partLetter: match[1],
@@ -143,10 +148,10 @@ export function buildRelabeler(curriculum, stuckSet) {
     const origModuleLabel = originalLabels.modules[mod.module_id];
     const newModuleLabel = newLabels.modules[mod.module_id];
 
-    const origLetterMatch = origModuleLabel?.match(/^Part\s+([A-Z])$/);
+    const origLetterMatch = origModuleLabel?.match(/^Part\s+([A-Z]+)$/);
     const origLetter = origLetterMatch ? origLetterMatch[1] : null;
 
-    const newLetterMatch = newModuleLabel?.match(/^Part\s+([A-Z])$/);
+    const newLetterMatch = newModuleLabel?.match(/^Part\s+([A-Z]+)$/);
     const newLetter = newLetterMatch ? newLetterMatch[1] : null;
 
     const lessonNumMap = new Map();
@@ -154,7 +159,7 @@ export function buildRelabeler(curriculum, stuckSet) {
       const origNum = origIdx + 1;
       const newLabel = newLabels.lessons[l.lesson_id];
       if (newLabel) {
-        const nMatch = newLabel.match(/^Part\s+[A-Z],\s*Bài\s+(\d+)$/);
+        const nMatch = newLabel.match(/^Part\s+[A-Z]+,\s*Bài\s+(\d+)$/);
         if (nMatch) {
           lessonNumMap.set(origNum, parseInt(nMatch[1], 10));
         }
@@ -173,20 +178,19 @@ export function buildRelabeler(curriculum, stuckSet) {
     }
   }
 
-  // Hàm thay thế văn bản 1-pass bảo vệ collision
+  // Hàm thay thế văn bản 1-pass bảo vệ collision; chữ cái Part bắt buộc viết hoa thật
   return function relabelText(text) {
     if (!text || typeof text !== "string") return text;
     let result = text;
 
-    // 1. Dạng gộp: Part X (Bài 1, Bài 3) hoặc Part X (1, 3)
-    result = result.replace(/\bPart\s+([A-Z])\s*\(([^)]+)\)/gi, (match, letter, innerList) => {
-      const upperLetter = letter.toUpperCase();
-      const m = moduleByOrigLetter.get(upperLetter);
+    // 1. Dạng gộp: Part X (Bài 1, Bài 3) hoặc Part AB (1, 3)
+    result = result.replace(/\b[Pp]art\s+([A-Z]+)\s*\(([^)]+)\)/g, (match, letter, innerList) => {
+      const m = moduleByOrigLetter.get(letter);
       if (!m) return match;
 
       const targetLetter = m.newLetter || m.origLetter;
 
-      const updatedInner = innerList.replace(/(\bBài\s*)?(\d+)\b/gi, (subMatch, prefix, numStr) => {
+      const updatedInner = innerList.replace(/(\b[Bb]ài\s*)?(\d+)\b/g, (subMatch, prefix, numStr) => {
         const oldNum = parseInt(numStr, 10);
         const newNum = m.lessonNumMap.get(oldNum);
         if (newNum !== undefined) {
@@ -199,9 +203,8 @@ export function buildRelabeler(curriculum, stuckSet) {
     });
 
     // 2. Dạng đơn: Part X, Bài N
-    result = result.replace(/\bPart\s+([A-Z])\s*,\s*Bài\s+(\d+)\b/gi, (match, letter, numStr) => {
-      const upperLetter = letter.toUpperCase();
-      const m = moduleByOrigLetter.get(upperLetter);
+    result = result.replace(/\b[Pp]art\s+([A-Z]+)\s*,\s*[Bb]ài\s+(\d+)\b/g, (match, letter, numStr) => {
+      const m = moduleByOrigLetter.get(letter);
       if (!m) return match;
 
       const targetLetter = m.newLetter || m.origLetter;
@@ -213,17 +216,16 @@ export function buildRelabeler(curriculum, stuckSet) {
     });
 
     // 3. Dạng Part độc lập: Part X đổi thành Part Y khi module trước bị kẹt toàn bộ
-    result = result.replace(/\bPart\s+([A-Z])\b/g, (match, letter) => {
-      const upperLetter = letter.toUpperCase();
-      const m = moduleByOrigLetter.get(upperLetter);
+    result = result.replace(/\bPart\s+([A-Z]+)\b/g, (match, letter) => {
+      const m = moduleByOrigLetter.get(letter);
       if (!m || !m.newLetter || m.newLetter === m.origLetter) return match;
       return `__CORELIA_PART_STANDALONE__${m.newLetter}__END__`;
     });
 
     // 4. Khôi phục placeholder về chuỗi hoàn chỉnh
-    result = result.replace(/__CORELIA_PART_GROUP__([A-Z])__START__\(([^)]+)\)__CORELIA_PART_GROUP__END__/g, "Part $1 ($2)");
-    result = result.replace(/__CORELIA_PART_SINGLE__([A-Z])__NUM__(\d+)__END__/g, "Part $1, Bài $2");
-    result = result.replace(/__CORELIA_PART_STANDALONE__([A-Z])__END__/g, "Part $1");
+    result = result.replace(/__CORELIA_PART_GROUP__([A-Z]+)__START__\(([^)]+)\)__CORELIA_PART_GROUP__END__/g, "Part $1 ($2)");
+    result = result.replace(/__CORELIA_PART_SINGLE__([A-Z]+)__NUM__(\d+)__END__/g, "Part $1, Bài $2");
+    result = result.replace(/__CORELIA_PART_STANDALONE__([A-Z]+)__END__/g, "Part $1");
 
     return result;
   };

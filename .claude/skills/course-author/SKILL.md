@@ -207,10 +207,10 @@ Khi có handoff và khóa đủ điều kiện nhập ở trên, coordinator t�
 - Lấy `SERVICE_KEY` tự động từ lệnh `supabase status` của stack local (chỉ nhắm `127.0.0.1:54321`, không đọc từ file `.env`, tuyệt đối không in key ra log hay báo cáo).
 - Nếu stack local không chạy hoặc không lấy được key: không tự ý khởi động stack; DỪNG, báo cáo ghi rõ lệnh nhập thủ công để Human chạy.
 - Chạy script import: `deno run -A --no-config .claude/skills/course-author/scripts/import-local.ts .course-runs/<slug>`.
-  - Script tự động xác định các bài bị kẹt bằng logic chung với `course-status.mjs` (mọi bài không ở trạng thái `đạt`); các bài đó được nhập với `published = false`.
-  - Nếu có ít nhất một bài bị kẹt, khóa được gán `data.is_updating = true`.
-  - Nếu mọi bài đều bị kẹt, khóa được lưu với `courses.published = false`.
-  - Không có bài nào bị kẹt: khóa và toàn bộ bài học được publish bình thường.
-  - Script mặc định dừng nếu khóa đã tồn tại trong DB local.
+  - Với khóa **chế độ theo phase** (`handoff.json` có `phases[]`): chạy import sau mỗi lần `pnpm cm phase-done <slug>` thành công (bằng chính lệnh trên). Khóa giữ `courses.published = false` cho tới khi import phase cuối; mỗi lần import sau chỉ chèn section, lesson, question và ảnh của phase mới chốt, giữ nguyên nhãn và trạng thái bài kẹt của các phase đã import trong DB.
+  - Với khóa **legacy** (không có `phases[]`): nhập một lần khi xong toàn khóa; script mặc định dừng nếu khóa đã tồn tại trong DB local.
+  - Script tự động xác định các bài bị kẹt bằng logic chung với `course-status.mjs` (mọi bài không ở trạng thái `đạt`; ở chế độ theo phase lấy trạng thái DB cho bài đã import và file cho bài mới); các bài đó được nhập với `published = false`.
+  - Nếu còn bài bị kẹt ở phase cuối hoặc chưa tới phase cuối, khóa mang `data.is_updating = true`; tới phase cuối không còn bài kẹt thì ghi `false`.
+  - Ở phase cuối (hoặc khóa legacy): nếu mọi bài đều bị kẹt, khóa được lưu với `courses.published = false`; không có bài nào bị kẹt thì khóa và toàn bộ bài học được publish bình thường.
 - Đối với khóa có `kind: complete_existing`: không nhập DB, báo cáo nêu rõ lý do (pipeline chỉ tạo khóa mới; import dừng khi khóa tồn tại).
 - Cuối cùng, coordinator xuất file báo cáo tổng kết `.course-runs/<slug>/run-report.md` và in cùng nội dung ra màn hình. Khi KHÔNG có handoff, không tự import mà chờ lệnh từ user.

@@ -7,6 +7,10 @@ import os from "node:os";
 import { execFileSync } from "node:child_process";
 import { generateRunReport, sanitizeReport } from "../scripts/run-report.mjs";
 import { getCourseStatus } from "../scripts/course-status-lib.mjs";
+import {
+  filterCurriculumByProducedPhases,
+  planPhasedImport,
+} from "../scripts/import-plan-lib.mjs";
 
 const IMPORT_SCRIPT = path.resolve(".claude/skills/course-author/scripts/import-local.ts");
 
@@ -853,4 +857,356 @@ test("T4-E1 & D3: run-report tách riêng Code chưa kiểm chứng tĩnh, Bư�
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+});
+
+test("T7: planPhasedImport & filterCurriculumByProducedPhases xử lý đủ các edge case phased import", () => {
+  const handoffPhases = [
+    { id: "p1", title: "Phase 1" },
+    { id: "p2", title: "Phase 2" },
+    { id: "p3", title: "Phase 3" },
+  ];
+  const brief = { slug: "phased-course", title: "Phased" };
+  const courseId = "22222222-2222-4222-8222-222222222222";
+
+  const fullCurriculumWithDraftP3 = {
+    outcomes: [
+      { outcome_id: "O1", text: "Out 1", check_lesson_ids: ["L1-1"] },
+      { outcome_id: "O2", text: "Out 2", check_lesson_ids: ["L2-1"] },
+      { outcome_id: "O3", text: "Out 3", check_lesson_ids: ["L3-1"] },
+      { outcome_id: "O4", text: "Out 4", check_lesson_ids: ["L4-1"] },
+    ],
+    modules: [
+      {
+        module_id: "M1",
+        phase_id: "p1",
+        title: "Part A: Nhập môn",
+        description: "Mô tả Part A",
+        lessons: [{ lesson_id: "L1-1", title: "L1-1", type: "article" }],
+      },
+      {
+        module_id: "M2",
+        phase_id: "p1",
+        title: "Part B: Cốt lõi",
+        description: "Mô tả Part B",
+        lessons: [
+          { lesson_id: "L2-1", title: "L2-1", type: "article" },
+          { lesson_id: "L2-2", title: "L2-2", type: "article" },
+        ],
+      },
+      {
+        module_id: "M3",
+        phase_id: "p2",
+        title: "Part C: Thực chiến",
+        description: "Mô tả Part C",
+        lessons: [{ lesson_id: "L3-1", title: "L3-1", type: "article" }],
+      },
+      {
+        module_id: "M4",
+        phase_id: "p3",
+        title: "Part D: Đang làm dở",
+        description: "Chưa chốt",
+        lessons: [{ lesson_id: "L4-1", title: "L4-1", type: "article" }],
+      },
+    ],
+  };
+
+  const outcomesByPhase = {
+    p1: [{ outcome_id: "O1", text: "Out 1", check_lesson_ids: ["L1-1"] }],
+    p2: [{ outcome_id: "O2", text: "Out 2", check_lesson_ids: ["L3-1"] }],
+    p3: [{ outcome_id: "O3", text: "Out 3", check_lesson_ids: ["L4-1"] }],
+  };
+
+  const rawLessons = new Map([
+    ["L1-1", { lesson_id: "L1-1", article: { description_markdown: "Nội dung kẹt ở M1." } }],
+    ["L2-1", { lesson_id: "L2-1", article: { description_markdown: "Chào mừng đến Part B." } }],
+    ["L2-2", { lesson_id: "L2-2", article: { description_markdown: "Kẹt riêng bài L2-2." } }],
+    ["L3-1", { lesson_id: "L3-1", article: { description_markdown: "Ôn lại Part B, Bài 1 và cả Part C." } }],
+    ["L4-1", { lesson_id: "L4-1", article: { description_markdown: "Bài phase 3 đang làm dở." } }],
+  ]);
+
+  // 1. Lọc curriculum khi mới chốt p1 (loại bỏ M3 của p2 và M4 của p3)
+  const filteredP1 = filterCurriculumByProducedPhases({
+    curriculum: fullCurriculumWithDraftP3,
+    handoffPhases,
+    producedPhases: ["p1"],
+    outcomesByPhase,
+  });
+  assert.equal(filteredP1.isLastPhase, false);
+  assert.deepEqual(
+    filteredP1.committedCurriculum.modules.map((m) => m.module_id),
+    ["M1", "M2"],
+  );
+  assert.deepEqual(
+    filteredP1.committedCurriculum.outcomes.map((o) => o.outcome_id),
+    ["O1"],
+  );
+
+  // Import lần đầu cho p1: M1 kẹt toàn bộ (L1-1 kẹt) + L2-2 kẹt + L4-1 từ fileStuckIds (phải bị loại vì thuộc p3)
+  const plan1 = planPhasedImport({
+    committedCurriculum: filteredP1.committedCurriculum,
+    committedPhaseIds: filteredP1.committedPhaseIds,
+    isLastPhase: false,
+    brief,
+    courseId,
+    hasCourseIdFile: false,
+    dbState: { courseBySlug: null, courseById: null, sections: [], lessons: [] },
+    fileStuckIds: ["L1-1", "L2-2", "L4-1"],
+    rawLessonsMap: rawLessons,
+    hasFinalAssignment: false,
+  });
+  assert.equal(plan1.isFirstImport, true);
+  assert.equal(plan1.coursePublished, false);
+  assert.equal(plan1.isUpdating, true);
+  assert.deepEqual(plan1.importedPhaseIds, []);
+  assert.deepEqual(plan1.pendingPhaseIds, ["p1"]);
+  assert.equal(plan1.sectionsToInsert.map((s) => s.module_id).join(","), "M1,M2");
+  assert.equal(plan1.lessonsToInsert.map((l) => l.lesson_id).join(","), "L1-1,L2-1,L2-2");
+  assert.equal(plan1.effectiveStuckSet.has("L4-1"), false);
+  assert.equal(plan1.relabelText("Part B"), "Part A"); // M1 kẹt hết -> M2 (Part B) dồn thành Part A
+
+  // 2. Sau khi import p1 xong: DB có M1 (0), M2 (1); L1-1=false, L2-1=true, L2-2=false.
+  const dbAfterP1 = {
+    courseBySlug: { id: courseId, slug: brief.slug, published: false, data: {} },
+    courseById: { id: courseId, slug: brief.slug, published: false, data: {} },
+    sections: [
+      { id: "M1", sort_order: 0, data: {} },
+      { id: "M2", sort_order: 1, data: {} },
+    ],
+    lessons: [
+      { id: "L1-1", section_id: "M1", sort_order: 0, published: false, data: {} },
+      { id: "L2-1", section_id: "M2", sort_order: 1, published: true, data: {} },
+      { id: "L2-2", section_id: "M2", sort_order: 2, published: false, data: {} },
+    ],
+  };
+
+  // Chạy lại ngay (chưa chốt p2) -> No-op, kể cả khi file L1-1, L2-2 giờ đã "đạt" (db vẫn false -> vẫn coi là kẹt)
+  const noopPlan = planPhasedImport({
+    committedCurriculum: filteredP1.committedCurriculum,
+    committedPhaseIds: filteredP1.committedPhaseIds,
+    isLastPhase: false,
+    brief,
+    courseId,
+    hasCourseIdFile: true,
+    dbState: dbAfterP1,
+    fileStuckIds: [], // file sạch hoàn toàn nhưng DB vẫn false
+    rawLessonsMap: rawLessons,
+    hasFinalAssignment: false,
+  });
+  assert.equal(noopPlan.isNoop, true);
+  assert.equal(noopPlan.stuckCount, 2);
+  assert.ok(noopPlan.effectiveStuckSet.has("L1-1"));
+  assert.ok(noopPlan.effectiveStuckSet.has("L2-2"));
+
+  // 3. Chốt p2 (còn p3 làm dở) -> M4 vẫn bị loại; M3 tiếp nối thành Part B sau Part A của M2
+  const filteredP2 = filterCurriculumByProducedPhases({
+    curriculum: fullCurriculumWithDraftP3,
+    handoffPhases,
+    producedPhases: ["p1", "p2"],
+    outcomesByPhase,
+  });
+  const plan2 = planPhasedImport({
+    committedCurriculum: filteredP2.committedCurriculum,
+    committedPhaseIds: filteredP2.committedPhaseIds,
+    isLastPhase: false,
+    brief,
+    courseId,
+    hasCourseIdFile: true,
+    dbState: dbAfterP1,
+    fileStuckIds: [],
+    rawLessonsMap: rawLessons,
+    hasFinalAssignment: false,
+  });
+  assert.equal(plan2.isFirstImport, false);
+  assert.equal(plan2.isNoop, false);
+  assert.deepEqual(plan2.importedPhaseIds, ["p1"]);
+  assert.deepEqual(plan2.pendingPhaseIds, ["p2"]);
+  assert.deepEqual(plan2.sectionsToInsert.map((s) => `${s.module_id}:${s.sort_order}`), ["M3:2"]);
+  assert.deepEqual(plan2.lessonsToInsert.map((l) => `${l.lesson_id}:${l.sort_order}`), ["L3-1:3"]);
+  assert.equal(plan2.relabelText("Ôn Part B và sang Part C"), "Ôn Part A và sang Part B");
+
+  // 4. L3-1 ở phase 2 tham chiếu L2-2 (published=false trong DB) -> L3-1 thành kẹt!
+  const refStuckLessons = new Map(rawLessons);
+  refStuckLessons.set("L3-1", {
+    lesson_id: "L3-1",
+    article: { description_markdown: "Nhắc tới Part B, Bài 2 bị kẹt." },
+  });
+  const plan2Cascade = planPhasedImport({
+    committedCurriculum: filteredP2.committedCurriculum,
+    committedPhaseIds: filteredP2.committedPhaseIds,
+    isLastPhase: false,
+    brief,
+    courseId,
+    hasCourseIdFile: true,
+    dbState: dbAfterP1,
+    fileStuckIds: [],
+    rawLessonsMap: refStuckLessons,
+    hasFinalAssignment: false,
+  });
+  assert.equal(plan2Cascade.effectiveStuckSet.has("L3-1"), true);
+
+  // 5. Phase cuối (p3): thiếu final_assignment -> lỗi; đủ final_assignment và có bài kẹt DB -> published=true, is_updating=true
+  const filteredP3 = filterCurriculumByProducedPhases({
+    curriculum: fullCurriculumWithDraftP3,
+    handoffPhases,
+    producedPhases: ["p1", "p2", "p3"],
+    outcomesByPhase,
+  });
+  assert.equal(filteredP3.isLastPhase, true);
+  assert.throws(
+    () =>
+      planPhasedImport({
+        committedCurriculum: filteredP3.committedCurriculum,
+        committedPhaseIds: filteredP3.committedPhaseIds,
+        isLastPhase: true,
+        brief,
+        courseId,
+        hasCourseIdFile: true,
+        dbState: dbAfterP1,
+        fileStuckIds: [],
+        rawLessonsMap: rawLessons,
+        hasFinalAssignment: false,
+      }),
+    /thiếu file final_assignment\.json/,
+  );
+
+  const planLastWithStuck = planPhasedImport({
+    committedCurriculum: filteredP3.committedCurriculum,
+    committedPhaseIds: filteredP3.committedPhaseIds,
+    isLastPhase: true,
+    brief,
+    courseId,
+    hasCourseIdFile: true,
+    dbState: dbAfterP1,
+    fileStuckIds: [],
+    rawLessonsMap: rawLessons,
+    hasFinalAssignment: true,
+  });
+  assert.equal(planLastWithStuck.coursePublished, true);
+  assert.equal(planLastWithStuck.isUpdating, true);
+
+  // Phase cuối khi mọi bài đều đạt (0 bài kẹt trong DB và file) -> published=true, is_updating=false tường minh
+  const cleanDb = {
+    ...dbAfterP1,
+    lessons: dbAfterP1.lessons.map((l) => ({ ...l, published: true })),
+  };
+  const planLastClean = planPhasedImport({
+    committedCurriculum: filteredP3.committedCurriculum,
+    committedPhaseIds: filteredP3.committedPhaseIds,
+    isLastPhase: true,
+    brief,
+    courseId,
+    hasCourseIdFile: true,
+    dbState: cleanDb,
+    fileStuckIds: [],
+    rawLessonsMap: rawLessons,
+    hasFinalAssignment: true,
+  });
+  assert.equal(planLastClean.coursePublished, true);
+  assert.equal(planLastClean.isUpdating, false);
+
+  // 6. Các lỗi an toàn bắt buộc dừng
+  // 6a. Thiếu course_id.txt khi khóa đã tồn tại theo slug
+  assert.throws(
+    () =>
+      planPhasedImport({
+        committedCurriculum: filteredP2.committedCurriculum,
+        committedPhaseIds: filteredP2.committedPhaseIds,
+        isLastPhase: false,
+        brief,
+        courseId: "99999999-9999-4999-8999-999999999999",
+        hasCourseIdFile: false,
+        dbState: { courseBySlug: dbAfterP1.courseBySlug, courseById: null, sections: [], lessons: [] },
+        fileStuckIds: [],
+        rawLessonsMap: rawLessons,
+        hasFinalAssignment: false,
+      }),
+    /thiếu file course_id\.txt/,
+  );
+
+  // 6b. Khóa trùng slug nhưng id khác course_id.txt
+  assert.throws(
+    () =>
+      planPhasedImport({
+        committedCurriculum: filteredP2.committedCurriculum,
+        committedPhaseIds: filteredP2.committedPhaseIds,
+        isLastPhase: false,
+        brief,
+        courseId: "99999999-9999-4999-8999-999999999999",
+        hasCourseIdFile: true,
+        dbState: { courseBySlug: dbAfterP1.courseBySlug, courseById: null, sections: [], lessons: [] },
+        fileStuckIds: [],
+        rawLessonsMap: rawLessons,
+        hasFinalAssignment: false,
+      }),
+    /khác course_id\.txt/,
+  );
+
+  // 6c. Lệch sort_order trên row cũ
+  assert.throws(
+    () =>
+      planPhasedImport({
+        committedCurriculum: filteredP2.committedCurriculum,
+        committedPhaseIds: filteredP2.committedPhaseIds,
+        isLastPhase: false,
+        brief,
+        courseId,
+        hasCourseIdFile: true,
+        dbState: {
+          ...dbAfterP1,
+          lessons: [
+            dbAfterP1.lessons[0],
+            { ...dbAfterP1.lessons[1], sort_order: 99 },
+            dbAfterP1.lessons[2],
+          ],
+        },
+        fileStuckIds: [],
+        rawLessonsMap: rawLessons,
+        hasFinalAssignment: false,
+      }),
+    /L2-1.*lệch sort_order/,
+  );
+
+  // 6d. Một phase chỉ có một phần lesson trong DB
+  assert.throws(
+    () =>
+      planPhasedImport({
+        committedCurriculum: filteredP2.committedCurriculum,
+        committedPhaseIds: filteredP2.committedPhaseIds,
+        isLastPhase: false,
+        brief,
+        courseId,
+        hasCourseIdFile: true,
+        dbState: {
+          ...dbAfterP1,
+          lessons: dbAfterP1.lessons.slice(0, 2), // thiếu L2-2 của p1
+        },
+        fileStuckIds: [],
+        rawLessonsMap: rawLessons,
+        hasFinalAssignment: false,
+      }),
+    /Phase "p1" chỉ mới có 2\/3 lesson/,
+  );
+
+  // 6e. Lan truyền ngược biến bài published=true trong DB sang kẹt -> dừng
+  const reverseCascadeLessons = new Map(rawLessons);
+  reverseCascadeLessons.set("L2-1", {
+    lesson_id: "L2-1",
+    article: { description_markdown: "Tham chiếu tới Part C, Bài 1 bị kẹt ở phase mới." },
+  });
+  assert.throws(
+    () =>
+      planPhasedImport({
+        committedCurriculum: filteredP2.committedCurriculum,
+        committedPhaseIds: filteredP2.committedPhaseIds,
+        isLastPhase: false,
+        brief,
+        courseId,
+        hasCourseIdFile: true,
+        dbState: cleanDb,
+        fileStuckIds: ["L3-1"],
+        rawLessonsMap: reverseCascadeLessons,
+        hasFinalAssignment: false,
+      }),
+    /ảnh hưởng tới lesson đã import với published=true \("L2-1"\)/,
+  );
 });

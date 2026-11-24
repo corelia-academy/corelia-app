@@ -13,7 +13,7 @@ import {
   LABEL_COLON_REGEX,
   loadForbiddenPrefixes,
 } from "../scripts/curriculum-lint.mjs";
-import { computeLabels } from "../scripts/labels-lib.mjs";
+import { computeLabels, formatPartLetter, buildRelabeler, referencesLesson } from "../scripts/labels-lib.mjs";
 
 const rootDir = path.resolve(".");
 const fixtureDir = path.join(rootDir, ".claude/skills/course-author/test/fixtures/naming-negative");
@@ -259,7 +259,14 @@ test("N-01: lesson-lint báo lỗi khi tên lesson trong file lesson không kh�
   }
 });
 
-test("T1: curriculum-lint và labels-lib giới hạn 26 module (Part A–Z), 27 module bị báo", () => {
+test("T7: bỏ giới hạn 26 module; formatPartLetter & computeLabels khớp app (25->Z, 26->AA, 27->AB, 51->AZ, 52->BA)", () => {
+  assert.equal(formatPartLetter(0), "A");
+  assert.equal(formatPartLetter(25), "Z");
+  assert.equal(formatPartLetter(26), "AA");
+  assert.equal(formatPartLetter(27), "AB");
+  assert.equal(formatPartLetter(51), "AZ");
+  assert.equal(formatPartLetter(52), "BA");
+
   const makeModules = (count) =>
     Array.from({ length: count }, (_, idx) => ({
       module_id: `M${idx + 1}`,
@@ -267,15 +274,112 @@ test("T1: curriculum-lint và labels-lib giới hạn 26 module (Part A–Z), 27
       lessons: [{ lesson_id: `L${idx + 1}-1`, title: `Phân tích tình huống số ${idx + 1}`, type: "article" }],
     }));
 
-  const curr26 = { modules: makeModules(26), no_video_reason: "Không cần video" };
-  const probs26 = lintCurriculumData(curr26, { videos: [] });
-  assert.equal(probs26.filter((p) => p.includes("số-module")).length, 0);
-  const labels26 = computeLabels(curr26);
-  assert.equal(labels26.modules.M26, "Part Z");
-  assert.equal(labels26.lessons["L26-1"], "Part Z, Bài 1");
+  const curr53 = { modules: makeModules(53), no_video_reason: "Không cần video" };
+  const probs53 = lintCurriculumData(curr53, { videos: [] });
+  assert.equal(probs53.length, 0, "53 module hợp lệ phải pass: " + probs53.join("; "));
 
-  const curr27 = { modules: makeModules(27), no_video_reason: "Không cần video" };
-  const probs27 = lintCurriculumData(curr27, { videos: [] });
-  assert.ok(probs27.some((p) => p.includes("curriculum: số-module:") && p.includes("26")), probs27.join("; "));
-  assert.throws(() => computeLabels(curr27), /26/);
+  const labels53 = computeLabels(curr53);
+  assert.equal(labels53.modules.M26, "Part Z");
+  assert.equal(labels53.modules.M27, "Part AA");
+  assert.equal(labels53.lessons["L27-1"], "Part AA, Bài 1");
+  assert.equal(labels53.modules.M28, "Part AB");
+  assert.equal(labels53.modules.M52, "Part AZ");
+  assert.equal(labels53.modules.M53, "Part BA");
+  assert.equal(labels53.lessons["L53-1"], "Part BA, Bài 1");
+});
+
+test("T7: relabel & referencesLesson hỗ trợ nhãn nhiều chữ cái, không khớp nhầm Part AB với Part A và không nhận chữ thường", () => {
+  const curr = {
+    modules: [
+      { module_id: "M1", lessons: [{ lesson_id: "L1-1" }] }, // kẹt hết (Part A bị bỏ)
+      ...Array.from({ length: 27 }, (_, idx) => ({
+        module_id: `M${idx + 2}`,
+        lessons: [
+          { lesson_id: `L${idx + 2}-1` },
+          { lesson_id: `L${idx + 2}-2` },
+        ],
+      })),
+    ],
+  };
+  // M1 (idx 0 = Part A) kẹt hết -> M27 (idx 26 = Part AA) dồn về Part Z; M28 (idx 27 = Part AB) dồn về Part AA (riêng bài 1 của M28 kẹt nên bài 2 thành Bài 1).
+  const stuck = new Set(["L1-1", "L28-1"]);
+  const relabel = buildRelabeler(curr, stuck);
+
+  // Dạng đơn, gộp, độc lập với nhãn nhiều chữ cái
+  assert.equal(
+    relabel("Xem lại Part AB, Bài 2 và Part AB (Bài 2) rồi sang Part AB để nối tiếp Part AA, Bài 1."),
+    "Xem lại Part AA, Bài 1 và Part AA (Bài 1) rồi sang Part AA để nối tiếp Part Z, Bài 1.",
+  );
+
+  // Không khớp nhầm Part AB thành Part A, và không nhận chữ thường "Part one (...)" hay "Part of, Bài 1"
+  assert.equal(referencesLesson("Đọc Part AB, Bài 2", "A", 2), false);
+  assert.equal(referencesLesson("Đọc Part AB (Bài 2)", "A", 2), false);
+  assert.equal(referencesLesson("Đọc Part AB, Bài 2", "AB", 2), true);
+  assert.equal(referencesLesson("Đọc Part aa, Bài 2", "AA", 2), false);
+  assert.equal(
+    relabel("Part one (1, 2) và Part of, Bài 1 vẫn giữ nguyên."),
+    "Part one (1, 2) và Part of, Bài 1 vẫn giữ nguyên.",
+  );
+});
+
+test("T7: lesson-lint nhận Part AA, Bài 1 hợp lệ trong labels.json và chặn nhãn sai / chữ thường", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "t7-lesson-lint-aa-"));
+  try {
+    fs.mkdirSync(path.join(tmpDir, "lessons"), { recursive: true });
+    fs.writeFileSync(
+      path.join(tmpDir, "labels.json"),
+      JSON.stringify({
+        modules: { M27: "Part AA" },
+        lessons: { "L27-1": "Part AA, Bài 1", "L27-2": "Part AA, Bài 2" },
+      }),
+    );
+    fs.writeFileSync(
+      path.join(tmpDir, "curriculum.json"),
+      JSON.stringify({
+        modules: [
+          {
+            module_id: "M27",
+            lessons: [
+              { lesson_id: "L27-1", title: "Bài một", type: "article" },
+              { lesson_id: "L27-2", title: "Bài hai", type: "article" },
+            ],
+          },
+        ],
+      }),
+    );
+    fs.writeFileSync(
+      path.join(tmpDir, "lessons", "L27-1.json"),
+      JSON.stringify({
+        lesson_id: "L27-1",
+        title: "Bài một",
+        article: { description_markdown: "Bạn mở Part AA, Bài 1 và ôn Part AA (Bài 1, Bài 2)." },
+      }),
+    );
+    fs.writeFileSync(
+      path.join(tmpDir, "lessons", "L27-2.json"),
+      JSON.stringify({
+        lesson_id: "L27-2",
+        title: "Bài hai",
+        article: { description_markdown: "Sai nhãn Part AA, Bài 9 và sai chữ thường Part of, Bài 1 và Part aa, Bài 1." },
+      }),
+    );
+
+    const lintScript = path.join(rootDir, ".claude/skills/course-author/scripts/lesson-lint.mjs");
+    const okOut = execSync(`node "${lintScript}" "${tmpDir}" L27-1`, { encoding: "utf8" });
+    assert.match(okOut, /^ok/m);
+
+    let errOut = "";
+    let exitCode = 0;
+    try {
+      execSync(`node "${lintScript}" "${tmpDir}" L27-2`, { encoding: "utf8" });
+    } catch (e) {
+      exitCode = e.status ?? 1;
+      errOut = e.stdout?.toString() ?? "";
+    }
+    assert.equal(exitCode, 1);
+    assert.match(errOut, /"Part AA, Bài 9" không có trong labels\.json/);
+    assert.match(errOut, /"Bài 1" tham chiếu bài ngoài dạng chuẩn/);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });
