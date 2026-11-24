@@ -21,6 +21,7 @@ export interface ExecutionError {
   is_rate_limit: boolean;
   permission_denials?: string[];
   is_transient_startup?: boolean;
+  raw_output?: string;
 }
 
 export interface StepCapability {
@@ -360,21 +361,32 @@ export function isTransientStartupError(err: unknown): boolean {
   return err.is_transient_startup === true;
 }
 
+export function isPlainObject(v: unknown): v is Record<string, unknown> {
+  return typeof v === "object" && v !== null && !Array.isArray(v);
+}
+
+function parsePlainObject(text: string): Record<string, unknown> | null {
+  try {
+    const parsed = JSON.parse(text);
+    return isPlainObject(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
 /**
- * Extracts a JSON object/array from raw CLI text, fenced code block, or prose with balanced braces.
+ * Extracts a root JSON plain object from raw CLI text, fenced code block, or top-level balanced braces.
  */
-export function extractJson(raw: string): unknown {
+export function extractJson(raw: string): Record<string, unknown> {
   const trimmed = raw.trim();
   if (!trimmed) {
     throw new Error("Model trả về chuỗi rỗng.");
   }
 
-  try {
-    return JSON.parse(trimmed);
-  } catch {
-    // try fenced blocks or balanced extraction
-  }
+  const direct = parsePlainObject(trimmed);
+  if (direct) return direct;
 
+  // Try closing fences from farthest to nearest so nested code fences inside JSON strings do not truncate the object.
   let searchStart = 0;
   while (searchStart < trimmed.length) {
     const startIdx = trimmed.indexOf("```", searchStart);
@@ -382,24 +394,32 @@ export function extractJson(raw: string): unknown {
     const afterStart = trimmed.slice(startIdx + 3);
     const nl = afterStart.indexOf("\n");
     if (nl < 0) break;
-    const body = afterStart.slice(nl + 1);
-    const endIdx = body.indexOf("```");
-    if (endIdx < 0) break;
-    const candidate = body.slice(0, endIdx).trim();
-    try {
-      return JSON.parse(candidate);
-    } catch {
-      searchStart = startIdx + 3 + nl + 1 + endIdx + 3;
+    const bodyStart = startIdx + 3 + nl + 1;
+    const firstClose = trimmed.indexOf("```", bodyStart);
+    if (firstClose < 0) break;
+
+    const closePositions: number[] = [];
+    let scan = firstClose;
+    while (scan >= 0) {
+      closePositions.push(scan);
+      scan = trimmed.indexOf("```", scan + 3);
     }
+    for (let i = closePositions.length - 1; i >= 0; i--) {
+      const candidate = trimmed.slice(bodyStart, closePositions[i]).trim();
+      const obj = parsePlainObject(candidate);
+      if (obj) return obj;
+    }
+
+    searchStart = firstClose + 3;
   }
 
+  // Only inspect top-level `{...}` spans; if a span fails to parse, skip past its closing `}` rather than descending into nested fragments.
   for (let idx = 0; idx < trimmed.length; idx++) {
-    const ch = trimmed[idx];
-    if (ch !== "{" && ch !== "[") continue;
-    const closeCh = ch === "{" ? "}" : "]";
+    if (trimmed[idx] !== "{") continue;
     let depth = 0;
     let inStr = false;
     let escaped = false;
+    let closedAt = -1;
 
     for (let pos = idx; pos < trimmed.length; pos++) {
       const c = trimmed[pos];
@@ -415,27 +435,27 @@ export function extractJson(raw: string): unknown {
       }
       if (c === '"') {
         inStr = true;
-      } else if (c === ch) {
+      } else if (c === "{") {
         depth += 1;
-      } else if (c === closeCh) {
+      } else if (c === "}") {
         depth -= 1;
         if (depth === 0) {
-          const slice = trimmed.slice(idx, pos + 1);
-          try {
-            return JSON.parse(slice);
-          } catch {
-            break;
-          }
+          closedAt = pos;
+          break;
         }
       }
     }
+
+    if (closedAt < 0) {
+      break;
+    }
+    const slice = trimmed.slice(idx, closedAt + 1);
+    const obj = parsePlainObject(slice);
+    if (obj) return obj;
+    idx = closedAt;
   }
 
-  throw new Error("Không trích xuất được JSON hợp lệ từ output của model.");
-}
-
-function isPlainObject(v: unknown): v is Record<string, unknown> {
-  return typeof v === "object" && v !== null && !Array.isArray(v);
+  throw new Error("Không trích xuất được JSON object hợp lệ từ output của model.");
 }
 
 /**
@@ -548,6 +568,7 @@ function runClaude(
     const execErr: ExecutionError = {
       message: err instanceof Error ? err.message : String(err),
       is_rate_limit: false,
+      raw_output: parsedOuter.rawText,
       ...(deniedTools.length > 0 ? { permission_denials: deniedTools } : {}),
     };
     throw execErr;
@@ -618,6 +639,7 @@ function runCodex(
     throw {
       message: err instanceof Error ? err.message : String(err),
       is_rate_limit: false,
+      raw_output: rawText,
     };
   }
 
@@ -901,6 +923,7 @@ function runAgy(
     const execErr: ExecutionError = {
       message: err instanceof Error ? err.message : String(err),
       is_rate_limit: false,
+      raw_output: parsedOuter.rawText,
       ...(deniedTools.length > 0 ? { permission_denials: deniedTools } : {}),
     };
     throw execErr;
@@ -969,6 +992,7 @@ async function runLiteLlm(
     throw {
       message: err instanceof Error ? err.message : String(err),
       is_rate_limit: false,
+      raw_output: content,
     };
   }
 

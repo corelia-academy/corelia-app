@@ -3645,3 +3645,232 @@ test("V-10: phased course-review never patches committed phase lessons, handles 
     fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }
 });
+
+test("V-11: extractJson rejects non-objects, handles nested fences inside strings, and skips broken outer objects", () => {
+  // Acceptance 1: ```json fence wrapping object containing ```ts ... ``` inside string -> returns outer object
+  const nestedFence = [
+    "Output:",
+    "```json",
+    JSON.stringify({
+      lesson_id: "L1-1",
+      title: "Nested Fence",
+      article: {
+        description_markdown: "Vi du:\n```ts\nconst x = 1;\n```\nKet thuc.",
+      },
+    }),
+    "```",
+  ].join("\n");
+  assert.deepEqual(extractJson(nestedFence), {
+    lesson_id: "L1-1",
+    title: "Nested Fence",
+    article: {
+      description_markdown: "Vi du:\n```ts\nconst x = 1;\n```\nKet thuc.",
+    },
+  });
+
+  // Acceptance 2: prose + syntax-error object containing "source_ids": ["S01", "S02"] and nested valid object -> throws
+  const brokenWithSourceIds =
+    'Day la ket qua:\n{"lesson_id": "L1-1", "broken": oops, "nested": {"ok": true}, "source_ids": ["S01", "S02"]}';
+  assert.throws(() => extractJson(brokenWithSourceIds), /JSON object/);
+
+  // Truncated outer object containing closed inner object -> must not return inner object
+  const truncatedOuter = '{"lesson_id": "L1-1", "nested": {"ok": true}, "source_ids": ["S01"';
+  assert.throws(() => extractJson(truncatedOuter), /JSON object/);
+
+  // Acceptance 3: raw array or primitive -> throws
+  assert.throws(() => extractJson('["S01"]'), /JSON object/);
+  assert.throws(() => extractJson('"text"'), /JSON object/);
+  assert.throws(() => extractJson("42"), /JSON object/);
+  assert.throws(() => extractJson('```json\n["S01"]\n```'), /JSON object/);
+
+  // Acceptance 4: valid object after prose containing [S01] -> returns object
+  const proseWithBracket = 'Dựa trên [S01] và [S02], đây là JSON: {"a": 1, "source_ids": ["S01"]}';
+  assert.deepEqual(extractJson(proseWithBracket), { a: 1, source_ids: ["S01"] });
+
+  // Prose containing non-JSON fence and {tag} before valid fenced JSON -> still extracts valid object
+  const proseFenceThenJson = "```bash\nls\n```\nNote {placeholder}\n```json\n{\"ok\": true}\n```";
+  assert.deepEqual(extractJson(proseFenceThenJson), { ok: true });
+});
+
+test("V-12 & V-13: runLesson write/patch guards reject invalid shapes without modifying disk and persist raw output", async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "cm-v11-13-"));
+  try {
+    createMinimalSkillRepo(tmp);
+    const courseDir = path.join(tmp, ".course-runs", "demo");
+    fs.mkdirSync(courseDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(courseDir, "curriculum.json"),
+      JSON.stringify({
+        modules: [
+          {
+            lessons: [
+              { lesson_id: "L1-1", title: "Bai A", type: "article" },
+              { lesson_id: "L1-2", title: "Bai B", type: "article" },
+            ],
+          },
+        ],
+      }),
+    );
+
+    const l1Path = path.join(courseDir, "lessons", "L1-1.json");
+    const l1RawPath = path.join(courseDir, ".cm-cache", "L1-1.lesson.raw.txt");
+
+    // Acceptance 5a: write stub returns array -> no lesson file created, .raw.txt created, no transient retry
+    let calls = 0;
+    await assert.rejects(
+      runLesson(tmp, "demo", "L1-1", {
+        dry_run: false,
+        max_cycles: 3,
+        timeout_secs: 10,
+        force: false,
+        execute: async () => {
+          calls += 1;
+          return {
+            provider: "agy",
+            model: "gemini-4-hydrogen-high",
+            raw_output: '["S01","S02"]',
+            parsed_json: ["S01", "S02"],
+            tokens: 10,
+            duration_ms: 5,
+          };
+        },
+      }),
+      (err: unknown) => {
+        assert.ok(err instanceof Error);
+        assert.match(err.message, /L1-1\.lesson\.raw\.txt/);
+        return true;
+      },
+    );
+    assert.equal(calls, 1);
+    assert.equal(fs.existsSync(l1Path), false);
+    assert.equal(fs.readFileSync(l1RawPath, "utf8"), '["S01","S02"]');
+
+    // Acceptance 5b: write stub returns object with wrong lesson_id -> throws & overwrites .raw.txt
+    await assert.rejects(
+      runLesson(tmp, "demo", "L1-1", {
+        dry_run: false,
+        max_cycles: 3,
+        timeout_secs: 10,
+        force: false,
+        execute: async () => ({
+          provider: "agy",
+          model: "gemini-4-hydrogen-high",
+          raw_output: '{"lesson_id":"L1-2","title":"Wrong ID"}',
+          parsed_json: { lesson_id: "L1-2", title: "Wrong ID" },
+          tokens: 10,
+          duration_ms: 5,
+        }),
+      }),
+      /L1-1\.lesson\.raw\.txt/,
+    );
+    assert.equal(fs.existsSync(l1Path), false);
+    assert.equal(fs.readFileSync(l1RawPath, "utf8"), '{"lesson_id":"L1-2","title":"Wrong ID"}');
+
+    // Acceptance 5c: adapter extractJson ExecutionError with raw_output -> saved, not transient-retried
+    let parseErrCalls = 0;
+    await assert.rejects(
+      runLesson(tmp, "demo", "L1-1", {
+        dry_run: false,
+        max_cycles: 3,
+        timeout_secs: 10,
+        force: false,
+        execute: async () => {
+          parseErrCalls += 1;
+          throw {
+            message: "Không trích xuất được JSON object hợp lệ từ output của model.",
+            is_rate_limit: false,
+            raw_output: "UNPARSEABLE_RAW_TEXT",
+          };
+        },
+      }),
+      /L1-1\.lesson\.raw\.txt/,
+    );
+    assert.equal(parseErrCalls, 1);
+    assert.equal(fs.readFileSync(l1RawPath, "utf8"), "UNPARSEABLE_RAW_TEXT");
+
+    // Success path on L1-2 does NOT create .cm-cache/L1-2.lesson.raw.txt
+    const l2Outcome = await runLesson(tmp, "demo", "L1-2", {
+      dry_run: false,
+      max_cycles: 3,
+      timeout_secs: 10,
+      force: false,
+      execute: async (_profile, stepKey) => {
+        if (stepKey === "lesson") {
+          return {
+            provider: "agy",
+            model: "gemini-4-hydrogen-high",
+            raw_output: "{}",
+            parsed_json: {
+              lesson_id: "L1-2",
+              title: "Bai B",
+              short_description: "Tom tat",
+              summary: "Ket luan",
+              article: { description_markdown: "Ban bat dau bai B." },
+            },
+            tokens: 10,
+            duration_ms: 5,
+          };
+        }
+        return {
+          provider: "agy",
+          model: "gemini-4-hydrogen-high",
+          raw_output: "{}",
+          parsed_json: makePassReview("article"),
+          tokens: 10,
+          duration_ms: 5,
+        };
+      },
+    });
+    assert.equal(l2Outcome.final_status, "đạt");
+    assert.equal(fs.existsSync(path.join(courseDir, ".cm-cache", "L1-2.lesson.raw.txt")), false);
+
+    // Acceptance 6: patch stub returns array -> existing L1-1.json untouched byte-for-byte, patch raw saved
+    fs.mkdirSync(path.dirname(l1Path), { recursive: true });
+    const existingRaw = JSON.stringify(
+      {
+        lesson_id: "L1-1",
+        title: "Bai A",
+        short_description: "Tom tat",
+        summary: "Ket luan",
+        article: {
+          description_markdown: "Code loi cu phap:\n```javascript\nconst broken = ;\n```",
+        },
+      },
+      null,
+      2,
+    );
+    fs.writeFileSync(l1Path, existingRaw, "utf8");
+    const beforeBytes = fs.readFileSync(l1Path);
+
+    let patchCalls = 0;
+    await assert.rejects(
+      runLesson(tmp, "demo", "L1-1", {
+        dry_run: false,
+        max_cycles: 3,
+        timeout_secs: 10,
+        force: false,
+        execute: async (_profile, stepKey) => {
+          patchCalls += 1;
+          assert.equal(stepKey, "lesson");
+          return {
+            provider: "agy",
+            model: "gemini-4-hydrogen-high",
+            raw_output: '["patch"]',
+            parsed_json: ["patch"],
+            tokens: 10,
+            duration_ms: 5,
+          };
+        },
+      }),
+      /L1-1\.lesson-patch\.raw\.txt/,
+    );
+    assert.equal(patchCalls, 1);
+    assert.deepEqual(fs.readFileSync(l1Path), beforeBytes);
+    assert.equal(
+      fs.readFileSync(path.join(courseDir, ".cm-cache", "L1-1.lesson-patch.raw.txt"), "utf8"),
+      '["patch"]',
+    );
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+  }
+});

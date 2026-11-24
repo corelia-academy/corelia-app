@@ -4,6 +4,7 @@ import {
   appendRunLog,
   executeWithProfile,
   formatTargetModel,
+  isPlainObject,
   isTransientStartupError,
   mergeJsonPatch,
 } from "./adapter.ts";
@@ -167,6 +168,20 @@ function clearCurriculumReviewAck(courseDir: string, phaseId: string | null): vo
   }
 }
 
+function saveRawFailureArtifact(
+  courseDir: string,
+  idOrStep: string,
+  role: string,
+  rawText: string,
+): string {
+  const safeId = idOrStep.replace(/[\\/:*?"<>|]/g, "_");
+  const safeRole = role.replace(/[\\/:*?"<>|]/g, "_");
+  const rawPath = path.join(courseDir, ".cm-cache", `${safeId}.${safeRole}.raw.txt`);
+  fs.mkdirSync(path.dirname(rawPath), { recursive: true });
+  fs.writeFileSync(rawPath, rawText, "utf8");
+  return rawPath;
+}
+
 async function executeLoggedAttempt(
   opts: RunOptions,
   profile: AgentProfile,
@@ -178,6 +193,7 @@ async function executeLoggedAttempt(
   stepKey: string,
   prompt: string,
   lessonType?: string,
+  validate?: (parsed: unknown) => string | null,
 ): Promise<{
   provider: string;
   model: string;
@@ -192,7 +208,7 @@ async function executeLoggedAttempt(
   const hasHandoff = fs.existsSync(path.join(courseDir, "handoff.json"));
 
   for (let attempt = 0; attempt < 2; attempt++) {
-    let startedByHook = false;
+    let loggedStart = false;
     let erroredByHook = false;
 
     try {
@@ -200,7 +216,7 @@ async function executeLoggedAttempt(
         lessonType,
         hasHandoff,
         onAttemptStart: (target: AgentTarget) => {
-          startedByHook = true;
+          loggedStart = true;
           appendRunLog(
             courseDir,
             stepNum,
@@ -226,7 +242,8 @@ async function executeLoggedAttempt(
           );
         },
       });
-      if (!startedByHook) {
+      if (!loggedStart) {
+        loggedStart = true;
         appendRunLog(
           courseDir,
           stepNum,
@@ -235,6 +252,21 @@ async function executeLoggedAttempt(
           `${res.provider}:${res.model}`,
           "start",
         );
+      }
+      const shapeErr = validate ? validate(res.parsed_json) : null;
+      if (shapeErr) {
+        const rawText =
+          res.raw_output && res.raw_output.length > 0
+            ? res.raw_output
+            : (JSON.stringify(res.parsed_json, null, 2) ?? String(res.parsed_json));
+        throw {
+          message: shapeErr,
+          is_rate_limit: false,
+          raw_output: rawText,
+          ...(res.permission_denials && res.permission_denials.length > 0
+            ? { permission_denials: res.permission_denials }
+            : {}),
+        };
       }
       return res;
     } catch (err) {
@@ -247,7 +279,7 @@ async function executeLoggedAttempt(
               (x): x is string => typeof x === "string",
             ))
           : undefined;
-      if (!startedByHook) {
+      if (!loggedStart) {
         appendRunLog(
           courseDir,
           stepNum,
@@ -274,10 +306,26 @@ async function executeLoggedAttempt(
       if (attempt === 0 && isTransientStartupError(err)) {
         continue;
       }
-      const msg =
+      let msg =
         typeof err === "object" && err !== null && "message" in err
           ? String((err as { message: unknown }).message)
           : String(err);
+      if (
+        typeof err === "object" &&
+        err !== null &&
+        "raw_output" in err &&
+        typeof (err as { raw_output?: unknown }).raw_output === "string"
+      ) {
+        const rawFile = saveRawFailureArtifact(
+          courseDir,
+          lessonId ?? stepKey,
+          role,
+          (err as { raw_output: string }).raw_output,
+        );
+        if (!msg.includes(rawFile)) {
+          msg = `${msg} (raw output: ${rawFile})`;
+        }
+      }
       throw new Error(msg);
     }
   }
@@ -320,6 +368,9 @@ export async function runCourseStep(
     step,
     step,
     bundle.prompt,
+    undefined,
+    (parsed) =>
+      isPlainObject(parsed) ? null : `Output bước '${step}' phải là JSON object ở cấp root.`,
   );
 
   const writeJson = (filePath: string, val: unknown): string => {
@@ -543,6 +594,10 @@ async function applyLessonPatchStep(params: {
     "lesson",
     patchBundle.prompt,
     lessonType,
+    (parsed) =>
+      isPlainObject(parsed)
+        ? null
+        : `Output patch cho ${lessonId} phải là JSON object ở cấp root.`,
   );
   const merged = mergeJsonPatch(beforePatch, patchRes.parsed_json) as Record<string, unknown>;
   fs.writeFileSync(lessonPath, `${JSON.stringify(merged, null, 2)}\n`, "utf8");
@@ -697,6 +752,11 @@ async function runLessonVerifyAndReviewLoop(params: {
       "lesson-review",
       "lesson-review",
       revBundle.prompt,
+      undefined,
+      (parsed) =>
+        isPlainObject(parsed)
+          ? null
+          : `Output lesson-review cho ${lessonId} phải là JSON object ở cấp root.`,
     );
     writeReviewWithHistory(courseDir, lessonId, revRes.parsed_json);
 
@@ -1091,6 +1151,18 @@ export async function runLesson(
       "lesson",
       bundle.prompt,
       lessonType,
+      (parsed) => {
+        if (!isPlainObject(parsed)) {
+          return `Output lesson cho ${lessonId} phải là JSON object ở cấp root.`;
+        }
+        if (parsed.lesson_id !== lessonId) {
+          return `Output lesson có lesson_id=${String(parsed.lesson_id ?? "(thiếu)")}, không khớp ${lessonId}.`;
+        }
+        if (typeof parsed.title !== "string" || parsed.title.trim().length === 0) {
+          return `Output lesson ${lessonId} thiếu trường title hợp lệ.`;
+        }
+        return null;
+      },
     );
     fs.mkdirSync(path.dirname(lessonPath), { recursive: true });
     fs.writeFileSync(lessonPath, `${JSON.stringify(res.parsed_json, null, 2)}\n`, "utf8");
