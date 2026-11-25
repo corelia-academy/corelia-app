@@ -94,6 +94,15 @@ function parseRunOpts(args: readonly string[]): {
       opts.timeout_secs = Number(args[++i]) || 600;
     } else if (a === "--limit" && args[i + 1]) {
       limit = Number(args[++i]) || undefined;
+    } else if (a === "--notes") {
+      const nextVal = args[i + 1];
+      if (!nextVal) throw new Error("Thiếu đường dẫn file sau --notes");
+      opts.notes_file = nextVal;
+      i += 1;
+    } else if (a.startsWith("--notes=")) {
+      const val = a.slice("--notes=".length);
+      if (!val) throw new Error("Thiếu đường dẫn file sau --notes=");
+      opts.notes_file = val;
     } else if (a === "--mode" && args[i + 1]) {
       const m = args[++i].toLowerCase();
       if (m === "write" || m === "review" || m === "patch") mode = m;
@@ -118,7 +127,7 @@ Lệnh:
   verify <slug> <lesson_id> [--write]    Kiểm chứng Tầng 1 + lesson-lint (0 token)
   context <slug> <lesson_id> [--mode ..] Đóng gói prompt bundle (write|review|patch)
   run-step <slug> <step> [--dry-run]     Chạy Bước 1(brief), 2(research), 3(curriculum), 4(curriculum-review), 7(course-review)
-  run-lesson <slug> <id> [--dry-run]     Chạy vòng Write -> Verify -> Review -> Patch
+  run-lesson <slug> <id> [--notes ...]   Chạy vòng Write -> Verify -> Review -> Patch (hoặc patch theo --notes)
   run-course <slug> [--limit N]          Chạy lần lượt các bài chưa đạt trong khóa
   phase-done <slug>                      Kiểm 3 gate của phase hiện tại và đánh dấu xong trong backlog
   rank                                   Chạy rank.mjs đối chiếu .course-plan & .course-runs
@@ -314,6 +323,7 @@ async function main(): Promise<void> {
 
   if (cmd === "run-step") {
     const parsed = parseRunOpts(subArgs);
+    if (parsed.opts.notes_file) throw new Error("--notes chỉ hỗ trợ cho lệnh run-lesson");
     const [slug, stepRaw] = parsed.positionals;
     if (!slug || !stepRaw) throw new Error("Dùng: run-step <slug> <step> [--dry-run]");
     const step = parseCourseStepKind(stepRaw);
@@ -345,7 +355,9 @@ async function main(): Promise<void> {
   if (cmd === "run-lesson") {
     const parsed = parseRunOpts(subArgs);
     const [slug, lessonId] = parsed.positionals;
-    if (!slug || !lessonId) throw new Error("Dùng: run-lesson <slug> <lesson_id> [--dry-run]");
+    if (!slug || !lessonId) {
+      throw new Error("Dùng: run-lesson <slug> <lesson_id> [--notes <file>] [--dry-run]");
+    }
     const out = await runLesson(repoRoot, slug, lessonId, parsed.opts);
     if (json) {
       console.log(JSON.stringify(out, null, 2));
@@ -367,6 +379,7 @@ async function main(): Promise<void> {
 
   if (cmd === "run-course") {
     const parsed = parseRunOpts(subArgs);
+    if (parsed.opts.notes_file) throw new Error("--notes chỉ hỗ trợ cho lệnh run-lesson");
     const [slug] = parsed.positionals;
     if (!slug) throw new Error("Dùng: run-course <slug> [--limit N] [--dry-run]");
     const out = await runCourse(repoRoot, slug, parsed.limit, parsed.opts);
@@ -499,6 +512,7 @@ async function main(): Promise<void> {
     }
     if (action === "run") {
       const parsed = parseRunOpts(tail);
+      if (parsed.opts.notes_file) throw new Error("--notes chỉ hỗ trợ cho lệnh run-lesson");
       const slugs = queue.items.filter((i) => i.enabled).map((i) => i.slug);
       const summary = await runQueuedCourses(repoRoot, slugs, parsed.limit, parsed.opts);
       if (json) {

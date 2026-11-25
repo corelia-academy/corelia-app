@@ -167,6 +167,7 @@ Lesson có sơ đồ: chạy thêm `deno run -A --no-config scripts/studio/diagr
 Khi bắt đầu một khóa học hoặc tiếp tục sau khi bị gián đoạn:
 1. Chạy `pnpm cm status <slug>` (hoặc `node .claude/skills/course-author/scripts/course-status.mjs .course-runs/<slug>`).
 2. Chạy `pnpm cm run-course <slug>` (hoặc `pnpm cm run-lesson <slug> <lesson_id>`) cho các bài chưa hoàn thành (`chưa_viết`, `chờ_kiểm_chứng`, `chờ_review`, `cần_sửa`), không làm lại các bước đã `đạt`.
+   - Khi Human hoặc review ngoài yêu cầu sửa bài đã `đạt` (kể cả thuộc phase đã chốt), ghi từng ghi chú thành từng dòng vào file tạm rồi chạy `pnpm cm run-lesson <slug> <lesson_id> --notes <file>` (vẫn giữ trần `max_cycles`).
 3. Trần vòng lặp: Mỗi bài học tối đa 3 vòng viết–review (bước 5 → bước 6). Nếu sau 3 vòng bài vẫn ở trạng thái `cần_sửa`, `cm` dừng ở trạng thái `quá_trần`, coordinator tiếp tục các bài khác và báo user ở báo cáo cuối cùng.
 
 Research thiếu nguồn hoặc lỗi từ `curriculum.json`/`frame.md` (review đặt `upstream: "research" | "curriculum" | "frame"` trên issue `blocking`) thì `cm` trả `needs_coordinator`; coordinator quay lại chạy bước 2/3 hoặc sửa `frame.md`, rồi chạy lại các bài bị ảnh hưởng. Không coi `unverified` ở phần cốt lõi là `pass`; giữ nguyên các issue blocking khác khi chạy lại.

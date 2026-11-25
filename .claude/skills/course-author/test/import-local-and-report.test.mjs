@@ -10,6 +10,8 @@ import { getCourseStatus } from "../scripts/course-status-lib.mjs";
 import {
   filterCurriculumByProducedPhases,
   planPhasedImport,
+  resolveLocalSupabaseServiceKey,
+  resolveSupabaseCliCandidates,
 } from "../scripts/import-plan-lib.mjs";
 
 const IMPORT_SCRIPT = path.resolve(".claude/skills/course-author/scripts/import-local.ts");
@@ -1295,4 +1297,91 @@ test("T8b: import-local - V-02 sơ đồ chỉ có gợi ý bố cục không th
   } finally {
     fs.rmSync(tmpErr, { recursive: true, force: true });
   }
+});
+
+test("V-25: resolveSupabaseCliCandidates & resolveLocalSupabaseServiceKey prefer local node_modules binary, fall back to global, and fail closed", async () => {
+  // 1. Windows candidate order with and without project binary
+  const winRepo = "C:\\repo";
+  const winExpected = "C:\\repo\\node_modules\\supabase\\bin\\supabase.exe";
+  assert.deepEqual(
+    resolveSupabaseCliCandidates(winRepo, {
+      platform: "win32",
+      existsSync: (p) => p === winExpected,
+    }),
+    [winExpected, "supabase"],
+  );
+  assert.deepEqual(
+    resolveSupabaseCliCandidates(winRepo, {
+      platform: "win32",
+      existsSync: () => false,
+    }),
+    ["supabase"],
+  );
+
+  // 2. Non-Windows candidate order with and without project binary
+  const nixRepo = "/workspace/repo";
+  const nixExpected = "/workspace/repo/node_modules/supabase/bin/supabase";
+  assert.deepEqual(
+    resolveSupabaseCliCandidates(nixRepo, {
+      platform: "linux",
+      existsSync: (p) => p === nixExpected,
+    }),
+    [nixExpected, "supabase"],
+  );
+  assert.deepEqual(
+    resolveSupabaseCliCandidates(nixRepo, {
+      platform: "darwin",
+      existsSync: () => false,
+    }),
+    ["supabase"],
+  );
+
+  // 3. Env SERVICE_KEY bypasses CLI completely
+  let cliCalls = 0;
+  const fromEnv = await resolveLocalSupabaseServiceKey({
+    repoRoot: nixRepo,
+    envServiceKey: "env-key-123",
+    platform: "linux",
+    existsSync: () => true,
+    targetDir: "/tmp/course",
+    runCommand: async () => {
+      cliCalls += 1;
+      return { ok: true, stdout: "{}" };
+    },
+  });
+  assert.equal(fromEnv, "env-key-123");
+  assert.equal(cliCalls, 0);
+
+  // 4. Uses local binary first when env SERVICE_KEY is absent
+  const invoked = [];
+  const fromLocalCli = await resolveLocalSupabaseServiceKey({
+    repoRoot: winRepo,
+    envServiceKey: undefined,
+    platform: "win32",
+    existsSync: (p) => p === winExpected,
+    targetDir: "C:\\tmp\\course",
+    runCommand: async (cli, args) => {
+      invoked.push([cli, ...args]);
+      if (cli === winExpected && args.includes("json")) {
+        return { ok: true, stdout: JSON.stringify({ SERVICE_ROLE_KEY: "local-role-key" }) };
+      }
+      return { ok: false, stdout: "" };
+    },
+  });
+  assert.equal(fromLocalCli, "local-role-key");
+  assert.deepEqual(invoked, [[winExpected, "status", "-o", "json"]]);
+
+  // 5. Fails closed with clear error when local stack is stopped / no candidate returns a key
+  await assert.rejects(
+    () =>
+      resolveLocalSupabaseServiceKey({
+        repoRoot: winRepo,
+        envServiceKey: undefined,
+        platform: "win32",
+        existsSync: (p) => p === winExpected,
+        targetDir: "C:\\tmp\\course",
+        runCommand: async () => ({ ok: false, stdout: "" }),
+      }),
+    /Không lấy được SERVICE_KEY từ local Supabase stack/,
+  );
 });

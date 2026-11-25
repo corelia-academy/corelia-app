@@ -7,6 +7,7 @@ import { getStuckLessons } from "./course-status-lib.mjs";
 import {
   filterCurriculumByProducedPhases,
   planPhasedImport,
+  resolveLocalSupabaseServiceKey,
 } from "./import-plan-lib.mjs";
 import {
   resolveCascadingStuckLessons,
@@ -59,43 +60,26 @@ if (stuckArg) {
 let serviceKey = Deno.env.get("SERVICE_KEY");
 
 if (!isDryRun && !serviceKey) {
-  // Thử tự động lấy SERVICE_KEY từ supabase status của stack local
-  try {
-    const cmd = new Deno.Command("supabase", {
-      args: ["status", "-o", "json"],
-      stdout: "piped",
-      stderr: "piped",
-    });
-    const output = await cmd.output();
-    if (output.success) {
-      const parsed = JSON.parse(new TextDecoder().decode(output.stdout));
-      serviceKey = parsed.SERVICE_ROLE_KEY || parsed.service_role_key || parsed.service_key;
-    }
-  } catch {}
-
-  if (!serviceKey) {
-    try {
-      const cmd = new Deno.Command("supabase", {
-        args: ["status"],
+  const scriptDir = path.dirname(path.fromFileUrl(import.meta.url));
+  const repoRoot = path.resolve(scriptDir, "..", "..", "..", "..");
+  serviceKey = await resolveLocalSupabaseServiceKey({
+    repoRoot,
+    envServiceKey: serviceKey,
+    platform: Deno.build.os === "windows" ? "win32" : Deno.build.os,
+    targetDir,
+    runCommand: async (cli: string, args: string[]) => {
+      const cmd = new Deno.Command(cli, {
+        args,
         stdout: "piped",
         stderr: "piped",
       });
       const output = await cmd.output();
-      if (output.success) {
-        const text = new TextDecoder().decode(output.stdout);
-        const match = text.match(/service_role\s*key:\s*([^\s\r\n]+)/i);
-        if (match) {
-          serviceKey = match[1];
-        }
-      }
-    } catch {}
-  }
-
-  if (!serviceKey) {
-    throw new Error(
-      `Không lấy được SERVICE_KEY từ local Supabase stack. Vui lòng đảm bảo stack đang chạy hoặc tự chạy lệnh: SERVICE_KEY=<key> deno run -A --no-config .claude/skills/course-author/scripts/import-local.ts "${targetDir}"`
-    );
-  }
+      return {
+        ok: output.success,
+        stdout: output.success ? new TextDecoder().decode(output.stdout) : "",
+      };
+    },
+  });
 }
 
 const read = async (relPath: string) => {

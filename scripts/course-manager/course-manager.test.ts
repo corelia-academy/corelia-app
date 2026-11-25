@@ -5730,3 +5730,232 @@ test("V-23: inspectCourse(..., true) skips lesson-lint without lessons/*.json an
     fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }
 });
+
+test("V-24: runLesson --notes patches a đạt lesson (including finished phase), strips Tier 2 on verification_plan change, retries guard once, and validates errors/cap/dry-run", async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "cm-v24-"));
+  try {
+    createMinimalSkillRepo(tmp);
+    const skillDir = path.join(tmp, ".claude", "skills", "course-author");
+    fs.writeFileSync(path.join(skillDir, "scripts", "lesson-lint.mjs"), "process.exit(0);\n", "utf8");
+    fs.writeFileSync(path.join(skillDir, "scripts", "review-lint.mjs"), "process.exit(0);\n", "utf8");
+
+    // Setup phased course where p1 is already in produced_phases (finished phase)
+    fs.mkdirSync(path.join(tmp, ".course-plan", "paths"), { recursive: true });
+    fs.writeFileSync(
+      path.join(tmp, ".course-plan", "paths", "demo-map.json"),
+      JSON.stringify({
+        map: "demo-map",
+        phases: [
+          { id: "p1", title: "Phase 1" },
+          { id: "p2", title: "Phase 2" },
+        ],
+      }),
+    );
+    fs.writeFileSync(
+      path.join(tmp, ".course-plan", "backlog.json"),
+      JSON.stringify({
+        proposals: [{ slug: "demo", map: "demo-map", status: "chosen", produced_phases: ["p1"] }],
+      }),
+    );
+
+    const courseDir = path.join(tmp, ".course-runs", "demo");
+    fs.mkdirSync(path.join(courseDir, "lessons"), { recursive: true });
+    fs.mkdirSync(path.join(courseDir, "verification"), { recursive: true });
+    fs.mkdirSync(path.join(courseDir, "reviews"), { recursive: true });
+    fs.writeFileSync(
+      path.join(courseDir, "handoff.json"),
+      JSON.stringify({ slug: "demo", map: "demo-map", phases: [{ id: "p1", title: "Phase 1" }, { id: "p2", title: "Phase 2" }] }),
+    );
+    fs.writeFileSync(path.join(courseDir, "brief.json"), JSON.stringify({ slug: "demo", title: "Demo" }));
+    fs.writeFileSync(
+      path.join(courseDir, "curriculum.json"),
+      JSON.stringify({
+        modules: [
+          {
+            module_id: "M1",
+            phase_id: "p1",
+            lessons: [
+              { lesson_id: "L1-1", title: "Bài 1", type: "article" },
+              { lesson_id: "L1-2", title: "Bài chưa viết", type: "article" },
+            ],
+          },
+        ],
+      }),
+    );
+    fs.writeFileSync(
+      path.join(courseDir, "lessons", "L1-1.json"),
+      JSON.stringify({
+        lesson_id: "L1-1",
+        title: "Bài 1",
+        short_description: "D1",
+        article: { description_markdown: "Lời cũ chưa chính xác." },
+        verification_plan: [{ id: "v2", tier: 2, action: "Chạy", expected: "OK", not_run_reason: null }],
+      }),
+    );
+    fs.writeFileSync(
+      path.join(courseDir, "verification", "L1-1.md"),
+      "# Verification Report: L1-1\n\n## Tier-1 Checks\n\n## Tầng 2\n\n- `v2` — status: pass (cũ)\n",
+    );
+    fs.writeFileSync(path.join(courseDir, "reviews", "L1-1.json"), JSON.stringify(makePassReview("article")));
+    fs.writeFileSync(path.join(courseDir, "reviews", "L1-1.r1.json"), JSON.stringify(makePassReview("article")));
+
+    // 1. Missing / empty notes file -> throw
+    await assert.rejects(
+      runLesson(tmp, "demo", "L1-1", {
+        dry_run: false,
+        max_cycles: 3,
+        timeout_secs: 30,
+        force: false,
+        notes_file: path.join(tmp, "missing-notes.txt"),
+      }),
+      /Không tìm thấy file --notes/,
+    );
+    const emptyNotes = path.join(tmp, "empty-notes.txt");
+    fs.writeFileSync(emptyNotes, "\n   \n");
+    await assert.rejects(
+      runLesson(tmp, "demo", "L1-1", {
+        dry_run: false,
+        max_cycles: 3,
+        timeout_secs: 30,
+        force: false,
+        notes_file: emptyNotes,
+      }),
+      /File --notes rỗng/,
+    );
+
+    const notesFile = path.join(tmp, "human-notes.txt");
+    fs.writeFileSync(notesFile, "Note dòng 1\n\nNote dòng 2\n");
+
+    // 2. Lesson file missing -> throw
+    await assert.rejects(
+      runLesson(tmp, "demo", "L1-2", {
+        dry_run: false,
+        max_cycles: 3,
+        timeout_secs: 30,
+        force: false,
+        notes_file: notesFile,
+      }),
+      /chưa có file.*L1-2\.json/,
+    );
+
+    // 3. Dry-run with --notes -> returns planned patch & review with 0 provider calls
+    let calls = 0;
+    const dryRes = await runLesson(tmp, "demo", "L1-1", {
+      dry_run: true,
+      max_cycles: 3,
+      timeout_secs: 30,
+      force: false,
+      notes_file: notesFile,
+      execute: async () => {
+        calls += 1;
+        throw new Error("should not call provider on dry-run");
+      },
+    });
+    assert.equal(calls, 0);
+    assert.ok(dryRes.traces.some((t) => t.phase === "dry_run_patch"));
+    assert.ok(dryRes.traces.some((t) => t.phase === "dry_run_review"));
+    const dryBundle = fs.readFileSync(path.join(courseDir, ".cm-cache", "L1-1.patch.md"), "utf8");
+    assert.match(dryBundle, /\[human-review\] Note dòng 1/);
+    assert.match(dryBundle, /\[human-review\] Note dòng 2/);
+
+    // 4. Cap reached -> stops without calling provider
+    const capRes = await runLesson(tmp, "demo", "L1-1", {
+      dry_run: false,
+      max_cycles: 1,
+      timeout_secs: 30,
+      force: false,
+      notes_file: notesFile,
+      execute: async () => {
+        calls += 1;
+        throw new Error("should not call provider when cap reached");
+      },
+    });
+    assert.equal(calls, 0);
+    assert.equal(capRes.needs_coordinator, true);
+    assert.match(capRes.coordinator_reason ?? "", /chạm trần 1 vòng/);
+
+    // 5. Real run on đạt lesson (in finished phase p1): guard rejection retries once with guard errors,
+    // second attempt patches article + verification_plan -> strips ## Tầng 2 -> stops at tier2_gate
+    let patchCalls = 0;
+    const runRes = await runLesson(tmp, "demo", "L1-1", {
+      dry_run: false,
+      max_cycles: 3,
+      timeout_secs: 30,
+      force: false,
+      notes_file: notesFile,
+      execute: async (_profile, stepKey, _cwd, prompt) => {
+        if (stepKey === "lesson") {
+          patchCalls += 1;
+          assert.match(prompt, /\[human-review\] Note dòng 1/);
+          assert.match(prompt, /\[human-review\] Note dòng 2/);
+          if (patchCalls === 1) {
+            return {
+              provider: "agy",
+              model: "gemini-4-hydrogen-high",
+              raw_output: "{}",
+              parsed_json: {
+                patch: [{ op: "remove", path: "/article" }],
+              },
+              tokens: 10,
+              duration_ms: 5,
+            };
+          }
+          assert.match(prompt, /article/);
+          return {
+            provider: "agy",
+            model: "gemini-4-hydrogen-high",
+            raw_output: "{}",
+            parsed_json: {
+              patch: [
+                { op: "replace", path: "/article/description_markdown", value: "Lời đã sửa chuẩn." },
+                { op: "replace", path: "/verification_plan/0/expected", value: "OK mới" },
+              ],
+            },
+            tokens: 20,
+            duration_ms: 5,
+          };
+        }
+        throw new Error(`Unexpected stepKey: ${stepKey}`);
+      },
+    });
+    assert.equal(patchCalls, 2);
+    assert.equal(runRes.final_status, "chờ_kiểm_chứng");
+    assert.equal(runRes.needs_coordinator, true);
+    assert.match(runRes.coordinator_reason ?? "", /Tầng 2/);
+    assert.equal(
+      fs.readFileSync(path.join(courseDir, "verification", "L1-1.md"), "utf8").includes("## Tầng 2"),
+      false,
+    );
+    assert.ok(fs.existsSync(path.join(courseDir, ".cm-cache", "L1-1.patch.r2.json")));
+
+    // 6. After recording ## Tầng 2, rerunning without --notes finishes lesson-review -> đạt (r2)
+    fs.appendFileSync(
+      path.join(courseDir, "verification", "L1-1.md"),
+      "\n## Tầng 2\n\n- `v2` — status: pass (mới)\n",
+    );
+    const finishRes = await runLesson(tmp, "demo", "L1-1", {
+      dry_run: false,
+      max_cycles: 3,
+      timeout_secs: 30,
+      force: false,
+      execute: async (_profile, stepKey) => {
+        if (stepKey === "lesson-review") {
+          return {
+            provider: "agy",
+            model: "gemini-4-hydrogen-high",
+            raw_output: "{}",
+            parsed_json: makePassReview("article"),
+            tokens: 15,
+            duration_ms: 5,
+          };
+        }
+        throw new Error(`Unexpected stepKey on resume: ${stepKey}`);
+      },
+    });
+    assert.equal(finishRes.final_status, "đạt");
+    assert.equal(finishRes.cycles_used, 2);
+    assert.ok(fs.existsSync(path.join(courseDir, "reviews", "L1-1.r2.json")));
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+  }
+});

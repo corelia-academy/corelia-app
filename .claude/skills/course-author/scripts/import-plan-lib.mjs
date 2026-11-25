@@ -1,6 +1,64 @@
 // .claude/skills/course-author/scripts/import-plan-lib.mjs
 // Logic thuần xác định phạm vi và kế hoạch import theo phase (không phụ thuộc DB, Deno hay Docker).
+import fs from "node:fs";
+import path from "node:path";
 import { buildRelabeler, resolveCascadingStuckLessons } from "./labels-lib.mjs";
+
+/**
+ * Resolves candidate Supabase CLI executables from `<repoRoot>/node_modules/supabase/bin` before global PATH.
+ */
+export function resolveSupabaseCliCandidates(repoRoot, options = {}) {
+  const platform = options.platform ?? (typeof process !== "undefined" ? process.platform : "linux");
+  const existsSync = options.existsSync ?? fs.existsSync;
+  const pathImpl = platform === "win32" ? path.win32 : path.posix;
+  const binName = platform === "win32" ? "supabase.exe" : "supabase";
+  const localBin = pathImpl.join(repoRoot, "node_modules", "supabase", "bin", binName);
+  return existsSync(localBin) ? [localBin, "supabase"] : ["supabase"];
+}
+
+/**
+ * Resolves the local Supabase SERVICE_KEY via env or local/global Supabase CLI status without reading `.env`.
+ */
+export async function resolveLocalSupabaseServiceKey({
+  repoRoot,
+  envServiceKey,
+  platform,
+  existsSync,
+  runCommand,
+  targetDir,
+}) {
+  if (typeof envServiceKey === "string" && envServiceKey.length > 0) {
+    return envServiceKey;
+  }
+
+  const candidates = resolveSupabaseCliCandidates(repoRoot, { platform, existsSync });
+  for (const cli of candidates) {
+    try {
+      const jsonOut = await runCommand(cli, ["status", "-o", "json"]);
+      if (jsonOut?.ok && jsonOut.stdout) {
+        const parsed = JSON.parse(jsonOut.stdout);
+        const key = parsed?.SERVICE_ROLE_KEY || parsed?.service_role_key || parsed?.service_key;
+        if (typeof key === "string" && key.length > 0) {
+          return key;
+        }
+      }
+    } catch {}
+
+    try {
+      const textOut = await runCommand(cli, ["status"]);
+      if (textOut?.ok && textOut.stdout) {
+        const match = textOut.stdout.match(/service_role\s*key:\s*([^\s\r\n]+)/i);
+        if (match?.[1]) {
+          return match[1];
+        }
+      }
+    } catch {}
+  }
+
+  throw new Error(
+    `Không lấy được SERVICE_KEY từ local Supabase stack. Vui lòng đảm bảo stack đang chạy hoặc tự chạy lệnh: SERVICE_KEY=<key> deno run -A --no-config .claude/skills/course-author/scripts/import-local.ts "${targetDir}"`,
+  );
+}
 
 export function filterCurriculumByProducedPhases({
   curriculum,

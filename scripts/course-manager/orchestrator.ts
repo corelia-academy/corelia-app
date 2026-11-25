@@ -1197,6 +1197,225 @@ async function runLessonVerifyAndReviewLoop(params: {
   return { cycles, finalStatus, needsCoordinator, coordinatorReason };
 }
 
+function loadHumanReviewNotes(repoRoot: string, notesFilePath: string): string[] {
+  const resolved = path.isAbsolute(notesFilePath)
+    ? notesFilePath
+    : fs.existsSync(path.resolve(notesFilePath))
+      ? path.resolve(notesFilePath)
+      : path.resolve(repoRoot, notesFilePath);
+  if (!fs.existsSync(resolved)) {
+    throw new Error(`Không tìm thấy file --notes: ${notesFilePath}`);
+  }
+  const lines = fs
+    .readFileSync(resolved, "utf8")
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0);
+  if (lines.length === 0) {
+    throw new Error(`File --notes rỗng (không có dòng ghi chú hợp lệ): ${resolved}`);
+  }
+  return lines.map((line) => `[human-review] ${line}`);
+}
+
+interface NoteDrivenPatchParams {
+  repoRoot: string;
+  slug: string;
+  courseDir: string;
+  profile: AgentProfile;
+  opts: RunOptions;
+  lessonId: string;
+  lessonType: string;
+  lessonPath: string;
+  verPath: string;
+  patchNotes: readonly string[];
+  traces: StepTrace[];
+  maxPatchAttempts: number;
+  sourceLabel: "course-review" | "human-review";
+}
+
+interface NoteDrivenPatchOutcome {
+  capExceeded: boolean;
+  existingCycles: number;
+  patched: boolean;
+  guardBlocked: boolean;
+  guardErrorSummary: string | null;
+  finalStatus: string;
+  cyclesUsed: number;
+  needsCoordinator: boolean;
+  coordinatorReason: string | null;
+}
+
+/**
+ * Shared note-driven lesson fix path: enforces cycle cap, applies RFC 6902 patch (with optional guard retry),
+ * writes run-log entries, and runs the verify/tier-2/review loop.
+ */
+async function runNoteDrivenLessonPatchAndReview(
+  params: NoteDrivenPatchParams,
+): Promise<NoteDrivenPatchOutcome> {
+  const {
+    repoRoot,
+    slug,
+    courseDir,
+    profile,
+    opts,
+    lessonId,
+    lessonType,
+    lessonPath,
+    verPath,
+    patchNotes,
+    traces,
+    maxPatchAttempts,
+    sourceLabel,
+  } = params;
+  const existingCycles = countReviewRounds(courseDir, lessonId);
+  if (existingCycles >= opts.max_cycles) {
+    const reason =
+      sourceLabel === "course-review"
+        ? `Bài ${lessonId} đã chạm trần ${opts.max_cycles} vòng review, cần coordinator xử lý issue course-review`
+        : `Bài ${lessonId} đã chạm trần ${opts.max_cycles} vòng review (${existingCycles}/${opts.max_cycles}), không thể chạy thêm patch theo --notes`;
+    traces.push({
+      phase: "skip",
+      provider: "-",
+      model: "-",
+      result: "stopped",
+      detail: reason,
+    });
+    return {
+      capExceeded: true,
+      existingCycles,
+      patched: false,
+      guardBlocked: false,
+      guardErrorSummary: null,
+      finalStatus: "quá_trần",
+      cyclesUsed: existingCycles,
+      needsCoordinator: true,
+      coordinatorReason: reason,
+    };
+  }
+
+  const upcomingRound = existingCycles + 1;
+  let currentNotes = [...patchNotes];
+  let patchApplied = false;
+  let guardSummary = "";
+
+  for (let attempt = 1; attempt <= maxPatchAttempts; attempt++) {
+    const patchRes = await applyLessonPatchStep({
+      repoRoot,
+      slug,
+      courseDir,
+      profile,
+      opts,
+      lessonId,
+      lessonType,
+      lessonPath,
+      verPath,
+      patchNotes: currentNotes,
+      savePatchForRound: upcomingRound >= 2 ? upcomingRound : null,
+    });
+    const phaseName = attempt === 1 ? "note_patch" : `note_patch_retry_${attempt - 1}`;
+    const numTurnsSuffix = patchRes.num_turns != null ? ` | num_turns=${patchRes.num_turns}` : "";
+    if (!patchRes.applied) {
+      guardSummary = `${patchRes.guardErrors.join(" | ")} (raw: ${patchRes.rawPatchPath})`;
+      currentNotes = Array.from(new Set([...patchRes.guardErrors, ...currentNotes]));
+      appendRunLog(
+        courseDir,
+        5,
+        lessonId,
+        "lesson-patch",
+        `${patchRes.provider}:${patchRes.model}`,
+        "end",
+        "needs_fix",
+        patchRes.tokens,
+        patchRes.duration_ms,
+        patchRes.permission_denials,
+      );
+      traces.push({
+        phase: phaseName,
+        provider: patchRes.provider,
+        model: patchRes.model,
+        result: "fail",
+        detail: `Patch bị chặn bởi guard cấu trúc (${attempt}/${maxPatchAttempts}): ${patchRes.guardErrors.join(" | ")} | raw=${patchRes.rawPatchPath}${numTurnsSuffix}`,
+        ...(patchRes.permission_denials && patchRes.permission_denials.length > 0
+          ? { permission_denials: patchRes.permission_denials }
+          : {}),
+      });
+      continue;
+    }
+
+    appendRunLog(
+      courseDir,
+      5,
+      lessonId,
+      "lesson-patch",
+      `${patchRes.provider}:${patchRes.model}`,
+      "end",
+      "ok",
+      patchRes.tokens,
+      patchRes.duration_ms,
+      patchRes.permission_denials,
+    );
+    // Invalidate current review pointer (`reviews/<id>.json`) while preserving `.r<N>.json` round history
+    // so an interrupted Tầng 2 gate does not leave the newly patched lesson marked as `đạt`.
+    const currentReviewFile = path.join(courseDir, "reviews", `${lessonId}.json`);
+    if (fs.existsSync(currentReviewFile)) {
+      fs.unlinkSync(currentReviewFile);
+    }
+    traces.push({
+      phase: phaseName,
+      provider: patchRes.provider,
+      model: patchRes.model,
+      result: "ok",
+      detail: `Đã áp patch theo ${sourceLabel}${numTurnsSuffix}`,
+      ...(patchRes.permission_denials && patchRes.permission_denials.length > 0
+        ? { permission_denials: patchRes.permission_denials }
+        : {}),
+    });
+    patchApplied = true;
+    break;
+  }
+
+  if (!patchApplied) {
+    return {
+      capExceeded: false,
+      existingCycles,
+      patched: false,
+      guardBlocked: true,
+      guardErrorSummary: guardSummary,
+      finalStatus: "cần_sửa",
+      cyclesUsed: existingCycles,
+      needsCoordinator: true,
+      coordinatorReason: `Bài ${lessonId}: patch ${sourceLabel} bị chặn bởi guard cấu trúc: ${guardSummary}`,
+    };
+  }
+
+  const loopRes = await runLessonVerifyAndReviewLoop({
+    repoRoot,
+    slug,
+    courseDir,
+    profile,
+    opts,
+    lessonId,
+    lessonType,
+    lessonPath,
+    verPath,
+    initialCycles: existingCycles,
+    initialStatus: "chờ_review",
+    traces,
+  });
+
+  return {
+    capExceeded: false,
+    existingCycles,
+    patched: true,
+    guardBlocked: false,
+    guardErrorSummary: null,
+    finalStatus: loopRes.finalStatus,
+    cyclesUsed: loopRes.cycles,
+    needsCoordinator: loopRes.needsCoordinator,
+    coordinatorReason: loopRes.coordinatorReason,
+  };
+}
+
 function collectValidCourseLessonIds(courseDir: string): Map<string, string> {
   const currPath = path.join(courseDir, "curriculum.json");
   const out = new Map<string, string>();
@@ -1302,20 +1521,12 @@ async function handleCourseReviewBlocking(
 
   const patchedLessons: string[] = [];
   for (const [lid, notes] of lessonIssues) {
-    const existingCycles = countReviewRounds(courseDir, lid);
-    if (existingCycles >= opts.max_cycles) {
-      coordinatorReasons.push(
-        `Bài ${lid} đã chạm trần ${opts.max_cycles} vòng review, cần coordinator xử lý issue course-review`,
-      );
-      continue;
-    }
-
     const lessonType = validLessons.get(lid) ?? "article";
     const lessonPath = path.join(courseDir, "lessons", `${lid}.json`);
     const verPath = path.join(courseDir, "verification", `${lid}.md`);
-    const upcomingRound = existingCycles + 1;
+    const traces: StepTrace[] = [];
 
-    const patchRes = await applyLessonPatchStep({
+    const fixRes = await runNoteDrivenLessonPatchAndReview({
       repoRoot,
       slug,
       courseDir,
@@ -1326,66 +1537,27 @@ async function handleCourseReviewBlocking(
       lessonPath,
       verPath,
       patchNotes: notes,
-      savePatchForRound: upcomingRound >= 2 ? upcomingRound : null,
+      traces,
+      maxPatchAttempts: 1,
+      sourceLabel: "course-review",
     });
-    if (!patchRes.applied) {
-      appendRunLog(
-        courseDir,
-        5,
-        lid,
-        "lesson-patch",
-        `${patchRes.provider}:${patchRes.model}`,
-        "end",
-        "needs_fix",
-        patchRes.tokens,
-        patchRes.duration_ms,
-        patchRes.permission_denials,
-      );
-      coordinatorReasons.push(
-        `Bài ${lid}: patch course-review bị chặn bởi guard cấu trúc: ${patchRes.guardErrors.join(" | ")} (raw: ${patchRes.rawPatchPath})`,
-      );
+    if (fixRes.capExceeded || fixRes.guardBlocked) {
+      coordinatorReasons.push(fixRes.coordinatorReason!);
       continue;
     }
-    appendRunLog(
-      courseDir,
-      5,
-      lid,
-      "lesson-patch",
-      `${patchRes.provider}:${patchRes.model}`,
-      "end",
-      "ok",
-      patchRes.tokens,
-      patchRes.duration_ms,
-      patchRes.permission_denials,
-    );
+
     writtenFiles.push(lessonPath);
     patchedLessons.push(lid);
-
-    const traces: StepTrace[] = [];
-    const loopRes = await runLessonVerifyAndReviewLoop({
-      repoRoot,
-      slug,
-      courseDir,
-      profile,
-      opts,
-      lessonId: lid,
-      lessonType,
-      lessonPath,
-      verPath,
-      initialCycles: existingCycles,
-      initialStatus: "chờ_review",
-      traces,
-    });
     writtenFiles.push(path.join(courseDir, "reviews", `${lid}.json`));
 
-    if (loopRes.needsCoordinator && loopRes.coordinatorReason) {
-      coordinatorReasons.push(`${lid}: ${loopRes.coordinatorReason}`);
-    } else if (loopRes.finalStatus === "quá_trần") {
+    if (fixRes.needsCoordinator && fixRes.coordinatorReason) {
+      coordinatorReasons.push(`${lid}: ${fixRes.coordinatorReason}`);
+    } else if (fixRes.finalStatus === "quá_trần") {
       coordinatorReasons.push(
         `Bài ${lid} vượt trần ${opts.max_cycles} vòng sau khi sửa từ course-review`,
       );
-    } else if (loopRes.finalStatus !== "đạt") {
-      coordinatorReasons.push(`Bài ${lid} chưa đạt sau khi sửa từ course-review (${loopRes.finalStatus})`);
+    } else if (fixRes.finalStatus !== "đạt") {
+      coordinatorReasons.push(`Bài ${lid} chưa đạt sau khi sửa từ course-review (${fixRes.finalStatus})`);
     }
   }
 
@@ -1410,6 +1582,7 @@ export async function runLesson(
   lessonId: string,
   opts: RunOptions,
 ): Promise<LessonRunOutcome> {
+  const humanNotes = opts.notes_file ? loadHumanReviewNotes(repoRoot, opts.notes_file) : null;
   const courseDir = path.join(repoRoot, ".course-runs", slug);
   const { profile } = loadProfile(repoRoot, slug);
   const report = inspectCourse(repoRoot, courseDir, false);
@@ -1418,7 +1591,37 @@ export async function runLesson(
     throw new Error(`Không tìm thấy bài ${lessonId} trong curriculum của ${slug}`);
   }
 
-  if (!opts.force && (current.status === "đạt" || current.status === "quá_trần")) {
+  const lessonType = current.lesson_type;
+  const lessonPath = path.join(courseDir, "lessons", `${lessonId}.json`);
+  const verPath = path.join(courseDir, "verification", `${lessonId}.md`);
+  const traces: StepTrace[] = [];
+
+  if (humanNotes) {
+    if (!fs.existsSync(lessonPath)) {
+      throw new Error(`Không thể chạy --notes cho bài ${lessonId}: chưa có file ${lessonPath}`);
+    }
+    const existingCycles = countReviewRounds(courseDir, lessonId);
+    if (existingCycles >= opts.max_cycles) {
+      const reason = `Bài ${lessonId} đã chạm trần ${opts.max_cycles} vòng review (${existingCycles}/${opts.max_cycles}), không thể chạy thêm patch theo --notes`;
+      return {
+        lesson_id: lessonId,
+        final_status: current.status,
+        dry_run: opts.dry_run,
+        cycles_used: current.cycles,
+        needs_coordinator: true,
+        coordinator_reason: reason,
+        traces: [
+          {
+            phase: "skip",
+            provider: "-",
+            model: "-",
+            result: "stopped",
+            detail: reason,
+          },
+        ],
+      };
+    }
+  } else if (!opts.force && (current.status === "đạt" || current.status === "quá_trần")) {
     return {
       lesson_id: lessonId,
       final_status: current.status,
@@ -1438,15 +1641,10 @@ export async function runLesson(
     };
   }
 
-  const lessonType = current.lesson_type;
-  const lessonPath = path.join(courseDir, "lessons", `${lessonId}.json`);
-  const verPath = path.join(courseDir, "verification", `${lessonId}.md`);
-  const traces: StepTrace[] = [];
-
   if (opts.dry_run) {
-    const mode = fs.existsSync(lessonPath) ? "patch" : "write";
+    const mode = humanNotes || fs.existsSync(lessonPath) ? "patch" : "write";
     const reviewRound = countReviewRounds(courseDir, lessonId) + 1;
-    const bundle = buildPromptBundle(repoRoot, slug, lessonId, mode, [], { reviewRound });
+    const bundle = buildPromptBundle(repoRoot, slug, lessonId, mode, humanNotes ?? [], { reviewRound });
     const wt = resolveStepTarget(profile, "lesson", lessonType);
     const rt = resolveStepTarget(profile, "lesson-review");
     traces.push(
@@ -1500,6 +1698,37 @@ export async function runLesson(
       needs_coordinator: dryNeedsCoordinator,
       coordinator_reason: dryCoordReason,
       traces,
+    };
+  }
+
+  if (humanNotes) {
+    const fixRes = await runNoteDrivenLessonPatchAndReview({
+      repoRoot,
+      slug,
+      courseDir,
+      profile,
+      opts,
+      lessonId,
+      lessonType,
+      lessonPath,
+      verPath,
+      patchNotes: humanNotes,
+      traces,
+      maxPatchAttempts: 2,
+      sourceLabel: "human-review",
+    });
+    const allDenials = Array.from(
+      new Set(traces.flatMap((t) => t.permission_denials ?? [])),
+    );
+    return {
+      lesson_id: lessonId,
+      final_status: fixRes.finalStatus,
+      dry_run: false,
+      cycles_used: fixRes.cyclesUsed,
+      needs_coordinator: fixRes.needsCoordinator,
+      coordinator_reason: fixRes.coordinatorReason,
+      traces,
+      ...(allDenials.length > 0 ? { permission_denials: allDenials } : {}),
     };
   }
 

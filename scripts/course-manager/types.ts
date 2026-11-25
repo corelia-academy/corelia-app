@@ -230,6 +230,7 @@ export interface RunOptions {
   max_cycles: number;
   timeout_secs: number;
   force: boolean;
+  notes_file?: string;
   execute?: (
     profile: AgentProfile,
     stepKey: string,
