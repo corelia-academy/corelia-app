@@ -105,7 +105,7 @@ test("E-05: course-status trên fixture dở dang nhận diện đủ 5 trạng 
     );
     fs.writeFileSync(path.join(tmpDir, "verification", "L1-3.md"), "# Verification Report: L1-3\n\n- `lint` — status: pass (ok)\n");
 
-    // L1-4: có review verdict needs_fix, và run-log ghi 3 chu kỳ -> cần_sửa và capped = true
+    // L1-4: có review verdict needs_fix và đủ 3 file reviews/L1-4.r1..r3.json -> cần_sửa và capped = true
     fs.writeFileSync(
       path.join(tmpDir, "lessons", "L1-4.json"),
       JSON.stringify({
@@ -115,10 +115,14 @@ test("E-05: course-status trên fixture dở dang nhận diện đủ 5 trạng 
       })
     );
     fs.writeFileSync(path.join(tmpDir, "verification", "L1-4.md"), "# Verification Report: L1-4\n\n- `lint` — status: pass (ok)\n");
-    fs.writeFileSync(
-      path.join(tmpDir, "reviews", "L1-4.json"),
-      JSON.stringify({ verdict: "needs_fix", issues: [{ category: "factual_accuracy", severity: "blocking", rule_ref: "roles/05-lesson/common.md: đối chiếu nguồn", description: "Sai thông tin" }] })
-    );
+    const l14Review = JSON.stringify({
+      verdict: "needs_fix",
+      issues: [{ category: "factual_accuracy", severity: "blocking", rule_ref: "roles/05-lesson/common.md: đối chiếu nguồn", description: "Sai thông tin" }],
+    });
+    fs.writeFileSync(path.join(tmpDir, "reviews", "L1-4.json"), l14Review);
+    fs.writeFileSync(path.join(tmpDir, "reviews", "L1-4.r1.json"), l14Review);
+    fs.writeFileSync(path.join(tmpDir, "reviews", "L1-4.r2.json"), l14Review);
+    fs.writeFileSync(path.join(tmpDir, "reviews", "L1-4.r3.json"), l14Review);
     const runLogs = [
       JSON.stringify({ step: 6, lesson_id: "L1-4", event: "end" }),
       JSON.stringify({ step: 6, lesson_id: "L1-4", event: "end" }),
@@ -340,7 +344,7 @@ test("E-08: lesson-lint báo lỗi rõ ràng và thoát 1 khi thư mục lessons
   }
 });
 
-test("E-05: course-status đọc action=end từ run-log.mjs, bỏ qua rerun và đòi verify cho quiz có verification_plan", () => {
+test("E-05: course-status đếm cycles duy nhất từ reviews/*.r<N>.json, bỏ qua run-log và đòi verify cho quiz có verification_plan", () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "author-status-action-"));
   try {
     fs.mkdirSync(path.join(tmpDir, "lessons"), { recursive: true });
@@ -355,9 +359,10 @@ test("E-05: course-status đọc action=end từ run-log.mjs, bỏ qua rerun và
             module_id: "M1",
             title: "Module 1",
             lessons: [
-              { lesson_id: "L1-1", title: "Bài kẹt action", type: "article" },
-              { lesson_id: "L1-2", title: "Bài chưa kẹt vì rerun", type: "article" },
+              { lesson_id: "L1-1", title: "Bài kẹt quá trần 3 file r*", type: "article" },
+              { lesson_id: "L1-2", title: "Bài có 2 file r* dù run-log nhiều dòng", type: "article" },
               { lesson_id: "L1-3", title: "Quiz có kiểm chứng", type: "quiz" },
+              { lesson_id: "L1-4", title: "Bài không có file r* dù run-log có step 6", type: "article" },
             ],
           },
         ],
@@ -377,10 +382,19 @@ test("E-05: course-status đọc action=end từ run-log.mjs, bỏ qua rerun và
     fs.writeFileSync(path.join(tmpDir, "lessons", "L1-1.json"), JSON.stringify(makeArticle("L1-1")));
     fs.writeFileSync(path.join(tmpDir, "verification", "L1-1.md"), "# Verification Report: L1-1\n\n- `lint` — status: pass (ok)\n");
     fs.writeFileSync(path.join(tmpDir, "reviews", "L1-1.json"), JSON.stringify(makeNeedsFix()));
+    fs.writeFileSync(path.join(tmpDir, "reviews", "L1-1.r1.json"), JSON.stringify(makeNeedsFix()));
+    fs.writeFileSync(path.join(tmpDir, "reviews", "L1-1.r2.json"), JSON.stringify(makeNeedsFix()));
+    fs.writeFileSync(path.join(tmpDir, "reviews", "L1-1.r3.json"), JSON.stringify(makeNeedsFix()));
 
     fs.writeFileSync(path.join(tmpDir, "lessons", "L1-2.json"), JSON.stringify(makeArticle("L1-2")));
     fs.writeFileSync(path.join(tmpDir, "verification", "L1-2.md"), "# Verification Report: L1-2\n\n- `lint` — status: pass (ok)\n");
     fs.writeFileSync(path.join(tmpDir, "reviews", "L1-2.json"), JSON.stringify(makeNeedsFix()));
+    fs.writeFileSync(path.join(tmpDir, "reviews", "L1-2.r1.json"), JSON.stringify(makeNeedsFix()));
+    fs.writeFileSync(path.join(tmpDir, "reviews", "L1-2.r2.json"), JSON.stringify(makeNeedsFix()));
+
+    fs.writeFileSync(path.join(tmpDir, "lessons", "L1-4.json"), JSON.stringify(makeArticle("L1-4")));
+    fs.writeFileSync(path.join(tmpDir, "verification", "L1-4.md"), "# Verification Report: L1-4\n\n- `lint` — status: pass (ok)\n");
+    fs.writeFileSync(path.join(tmpDir, "reviews", "L1-4.json"), JSON.stringify(makeNeedsFix()));
 
     // Quiz có verification_plan nhưng chưa có verification/L1-3.md -> chờ_kiểm_chứng
     fs.writeFileSync(
@@ -408,15 +422,19 @@ test("E-05: course-status đọc action=end từ run-log.mjs, bỏ qua rerun và
     );
 
     const runLogs = [
-      // L1-1: 3 vòng review thật + 1 rerun -> cycles = 3, capped = true
+      // L1-1: 3 file r* -> cycles = 3, capped = true
       JSON.stringify({ step: 6, lesson_id: "L1-1", action: "end", result: "needs_fix" }),
-      JSON.stringify({ step: 6, lesson_id: "L1-1", action: "end", result: "needs_fix" }),
-      JSON.stringify({ step: 6, lesson_id: "L1-1", action: "end", result: "rerun" }),
-      JSON.stringify({ step: 6, lesson_id: "L1-1", action: "end", result: "needs_fix" }),
-      // L1-2: 2 vòng thật + 1 rerun -> cycles = 2, capped = false
+      // L1-2: có 2 file r* nhưng 5 dòng step 6 trong run-log -> cycles vẫn = 2, capped = false
       JSON.stringify({ step: 6, lesson_id: "L1-2", action: "end", result: "needs_fix" }),
       JSON.stringify({ step: 6, lesson_id: "L1-2", action: "end", result: "needs_fix" }),
+      JSON.stringify({ step: 6, lesson_id: "L1-2", action: "end", result: "error" }),
       JSON.stringify({ step: 6, lesson_id: "L1-2", action: "end", result: "rerun" }),
+      JSON.stringify({ step: 6, lesson_id: "L1-2", action: "end", result: "needs_fix" }),
+      // L1-4: không có file r*, dù run-log có 4 dòng step 6 -> cycles = 0, capped = false
+      JSON.stringify({ step: 6, lesson_id: "L1-4", action: "end", result: "needs_fix" }),
+      JSON.stringify({ step: 6, lesson_id: "L1-4", action: "end", result: "needs_fix" }),
+      JSON.stringify({ step: 6, lesson_id: "L1-4", action: "end", result: "needs_fix" }),
+      JSON.stringify({ step: 6, lesson_id: "L1-4", action: "end", result: "error" }),
     ].join("\n");
     fs.writeFileSync(path.join(tmpDir, "run-log.jsonl"), runLogs);
 
@@ -429,11 +447,14 @@ test("E-05: course-status đọc action=end từ run-log.mjs, bỏ qua rerun và
     const l11 = data.lessons.find((l) => l.lesson_id === "L1-1");
     const l12 = data.lessons.find((l) => l.lesson_id === "L1-2");
     const l13 = data.lessons.find((l) => l.lesson_id === "L1-3");
+    const l14 = data.lessons.find((l) => l.lesson_id === "L1-4");
     assert.equal(l11.cycles, 3);
     assert.equal(l11.capped, true);
     assert.equal(l12.cycles, 2);
     assert.equal(l12.capped, false);
     assert.equal(l13.status, "chờ_kiểm_chứng");
+    assert.equal(l14.cycles, 0);
+    assert.equal(l14.capped, false);
 
     // Khi có verification/L1-3.md -> chuyển sang chờ_review
     fs.writeFileSync(path.join(tmpDir, "verification", "L1-3.md"), "# Verification Report: L1-3\n\n- `lint` — status: pass (ok)\n");

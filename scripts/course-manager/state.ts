@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { computeLessonNeedsRun } from "../../.claude/skills/course-author/scripts/code-blocks.mjs";
+import { countReviewRounds } from "../../.claude/skills/course-author/scripts/course-status-lib.mjs";
 import { findExecutable, runCmd } from "./exec.ts";
 import { getPhaseLessonIds, resolveCoursePhaseState } from "./phase.ts";
 import type {
@@ -60,7 +61,6 @@ function stepLabel(step: unknown): string {
 }
 
 function analyzeRunLog(courseDir: string, nowMs: number) {
-  const cyclesByLesson = new Map<string, number>();
   const costRowsMap = new Map<string, CostRow>();
   const openMap = new Map<string, OpenCall>();
   const costTotals: CostTotals = {
@@ -74,7 +74,7 @@ function analyzeRunLog(courseDir: string, nowMs: number) {
 
   const logPath = path.join(courseDir, "run-log.jsonl");
   if (!fs.existsSync(logPath)) {
-    return { cyclesByLesson, costRows: [], costTotals, openCalls: [] };
+    return { costRows: [], costTotals, openCalls: [] };
   }
 
   const lines = fs.readFileSync(logPath, "utf8").split(/\r?\n/);
@@ -119,10 +119,6 @@ function analyzeRunLog(courseDir: string, nowMs: number) {
       openMap.delete(callKey);
       const result = entry.result ?? "";
 
-      if (step === "6" && lid && result !== "rerun") {
-        cyclesByLesson.set(lid, (cyclesByLesson.get(lid) ?? 0) + 1);
-      }
-
       const rowKey = `${step}|${normRole}|${model}`;
       const existing = costRowsMap.get(rowKey) ?? {
         step,
@@ -161,7 +157,6 @@ function analyzeRunLog(courseDir: string, nowMs: number) {
   }
 
   return {
-    cyclesByLesson,
     costRows: Array.from(costRowsMap.values()).sort(
       (a, b) => a.step.localeCompare(b.step) || a.normalized_role.localeCompare(b.normalized_role),
     ),
@@ -424,7 +419,7 @@ export function inspectCourse(
       const hasLesson = fs.existsSync(lessonFile);
       const hasVerification = fs.existsSync(verFile);
       const revJson = readJsonOptional(revFile);
-      const cycles = logData.cyclesByLesson.get(lessonId) ?? 0;
+      const cycles = countReviewRounds(courseDir, lessonId);
       const lintProblems = lintMap.get(lessonId) ?? [];
       const reviewProblems = revLintMap.get(lessonId) ?? [];
 

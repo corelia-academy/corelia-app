@@ -49,6 +49,18 @@ function collectLintProblems(scriptName, dir, scriptsDir) {
   return map;
 }
 
+export function countReviewRounds(courseDir, id) {
+  const reviewsDir = path.join(courseDir, "reviews");
+  if (!fs.existsSync(reviewsDir)) return 0;
+  const escaped = id.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const re = new RegExp(`^${escaped}\\.r(\\d+)\\.json$`, "i");
+  let count = 0;
+  for (const f of fs.readdirSync(reviewsDir)) {
+    if (re.test(f)) count += 1;
+  }
+  return count;
+}
+
 export function getCourseStatus(courseDir, options = {}) {
   const dir = path.resolve(courseDir ?? ".");
   const scriptsDir = options.scriptsDir ?? __dirname;
@@ -85,34 +97,11 @@ export function getCourseStatus(courseDir, options = {}) {
     throw new Error("curriculum.json không hợp lệ hoặc thiếu modules");
   }
 
-  // 1. Đọc review cycles từ run-log.jsonl nếu có
-  const cyclesMap = new Map();
-  const runLogPath = path.join(dir, "run-log.jsonl");
-  if (fs.existsSync(runLogPath)) {
-    try {
-      const lines = fs.readFileSync(runLogPath, "utf8").split("\n").filter(Boolean);
-      for (const line of lines) {
-        try {
-          const entry = JSON.parse(line);
-          if (
-            entry.step === 6 &&
-            (entry.action === "end" || entry.event === "end") &&
-            entry.result !== "rerun" &&
-            entry.lesson_id &&
-            entry.lesson_id !== "-"
-          ) {
-            cyclesMap.set(entry.lesson_id, (cyclesMap.get(entry.lesson_id) ?? 0) + 1);
-          }
-        } catch {}
-      }
-    } catch {}
-  }
-
-  // 2. Chạy lesson-lint và review-lint để lấy danh sách lỗi theo lesson
+  // 1. Chạy lesson-lint và review-lint để lấy danh sách lỗi theo lesson
   const lessonLintProblems = collectLintProblems("lesson-lint.mjs", dir, scriptsDir);
   const reviewLintProblems = collectLintProblems("review-lint.mjs", dir, scriptsDir);
 
-  // 3. Phân loại trạng thái từng lesson
+  // 2. Phân loại trạng thái từng lesson
   const allLessons = [];
   for (const m of curriculum.modules) {
     for (const l of m.lessons ?? []) {
@@ -128,7 +117,7 @@ export function getCourseStatus(courseDir, options = {}) {
 
       let status = "chưa_viết";
       let nextStep = "Viết bài học (bước 5)";
-      let cycles = cyclesMap.get(id) ?? (hasReview ? 1 : 0);
+      const cycles = countReviewRounds(dir, id);
       let capped = false;
 
       if (!hasLesson) {

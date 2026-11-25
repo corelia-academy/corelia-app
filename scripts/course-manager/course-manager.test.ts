@@ -512,13 +512,12 @@ test("state & orchestrator: counts blocking/minor from issues[], checks lj.code,
       path.join(courseDir, "lessons", "L1-2.json"),
       JSON.stringify({ code: { mode: "fill", language: "typescript" } }),
     );
-    fs.writeFileSync(
-      path.join(courseDir, "reviews", "L1-1.json"),
-      JSON.stringify({
-        verdict: "needs_fix",
-        issues: [{ severity: "blocking", problem: "Sai" }, { severity: "minor", problem: "Nhỏ" }],
-      }),
-    );
+    const revPayload = JSON.stringify({
+      verdict: "needs_fix",
+      issues: [{ severity: "blocking", problem: "Sai" }, { severity: "minor", problem: "Nhỏ" }],
+    });
+    fs.writeFileSync(path.join(courseDir, "reviews", "L1-1.json"), revPayload);
+    fs.writeFileSync(path.join(courseDir, "reviews", "L1-1.r1.json"), revPayload);
     fs.writeFileSync(
       path.join(courseDir, "run-log.jsonl"),
       [
@@ -4959,6 +4958,158 @@ test("V-20: patch bundle includes write rules and array semantics; structural gu
     const retryTrace = lintGuardFailOutcome.traces.find((t) => t.phase === "patch_lint_retry_1");
     assert.ok(retryTrace);
     assert.match(retryTrace.detail, /num_turns=3/);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+  }
+});
+
+test("V-21: cycles đếm duy nhất từ reviews/<id>.r<N>.json, bỏ qua run-log và không tăng khi lượt review lỗi", async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "cm-v21-cycles-"));
+  try {
+    createMinimalSkillRepo(tmp);
+    const repoCourseDir = path.join(tmp, ".course-runs", "demo");
+    fs.mkdirSync(path.join(repoCourseDir, "lessons"), { recursive: true });
+    fs.mkdirSync(path.join(repoCourseDir, "reviews"), { recursive: true });
+
+    fs.writeFileSync(path.join(repoCourseDir, "metadata.json"), JSON.stringify({ slug: "demo", title: "Demo" }));
+    fs.writeFileSync(
+      path.join(repoCourseDir, "brief.json"),
+      JSON.stringify({ target_language: "vi", target_level: "beginner" }),
+    );
+    fs.writeFileSync(path.join(repoCourseDir, "research.json"), JSON.stringify({ status: "ready", sources: [], topics: [] }));
+    fs.writeFileSync(
+      path.join(repoCourseDir, "curriculum.json"),
+      JSON.stringify({
+        modules: [
+          {
+            module_id: "M1",
+            title: "Module 1",
+            lessons: [
+              { lesson_id: "L1-1", title: "Tiêu đề L1-1", type: "article" },
+              { lesson_id: "L1-2", title: "Tiêu đề L1-2", type: "article" },
+              { lesson_id: "L1-3", title: "Tiêu đề L1-3", type: "article" },
+              { lesson_id: "L1-4", title: "Tiêu đề L1-4", type: "article" },
+            ],
+          },
+        ],
+      }),
+    );
+
+    const makeArticle = (id: string) => ({
+      lesson_id: id,
+      title: `Tiêu đề ${id}`,
+      short_description: "Mô tả ngắn",
+      summary: "Tóm tắt",
+      article: { description_markdown: "Bạn hãy học nội dung bài học chuẩn tiếng Việt." },
+    });
+    for (const id of ["L1-1", "L1-2", "L1-3", "L1-4"]) {
+      fs.writeFileSync(path.join(repoCourseDir, "lessons", `${id}.json`), JSON.stringify(makeArticle(id)));
+    }
+
+    const needsFix = JSON.stringify({
+      verdict: "needs_fix",
+      checks: makePassReview("article").checks,
+      issues: [
+        {
+          location: "article.description_markdown",
+          criterion: "factual_accuracy",
+          problem: "Cần sửa",
+          fix: "Sửa lại",
+          category: "factual_accuracy",
+          severity: "blocking",
+          rule_ref: "roles/05-lesson/common.md: đối chiếu nguồn",
+        },
+      ],
+    });
+    const passRev = JSON.stringify(makePassReview("article"));
+
+    // L1-1: 2 file r1, r2 + 5 dòng step 6 trong run-log -> cycles=2, cần_sửa
+    fs.writeFileSync(path.join(repoCourseDir, "reviews", "L1-1.json"), needsFix);
+    fs.writeFileSync(path.join(repoCourseDir, "reviews", "L1-1.r1.json"), needsFix);
+    fs.writeFileSync(path.join(repoCourseDir, "reviews", "L1-1.r2.json"), needsFix);
+
+    // L1-2: không có file r* (kể cả có reviews/L1-2.json) + 4 dòng step 6 -> cycles=0, cần_sửa
+    fs.writeFileSync(path.join(repoCourseDir, "reviews", "L1-2.json"), needsFix);
+
+    // L1-3: 3 file r1..r3 chưa pass -> cycles=3, quá_trần
+    fs.writeFileSync(path.join(repoCourseDir, "reviews", "L1-3.json"), needsFix);
+    fs.writeFileSync(path.join(repoCourseDir, "reviews", "L1-3.r1.json"), needsFix);
+    fs.writeFileSync(path.join(repoCourseDir, "reviews", "L1-3.r2.json"), needsFix);
+    fs.writeFileSync(path.join(repoCourseDir, "reviews", "L1-3.r3.json"), needsFix);
+
+    // L1-4: 3 file r1..r3 nhưng đạt -> cycles=3, đạt (không quá_trần)
+    fs.writeFileSync(path.join(repoCourseDir, "reviews", "L1-4.json"), passRev);
+    fs.writeFileSync(path.join(repoCourseDir, "reviews", "L1-4.r1.json"), needsFix);
+    fs.writeFileSync(path.join(repoCourseDir, "reviews", "L1-4.r2.json"), needsFix);
+    fs.writeFileSync(path.join(repoCourseDir, "reviews", "L1-4.r3.json"), passRev);
+
+    fs.writeFileSync(
+      path.join(repoCourseDir, "run-log.jsonl"),
+      [
+        JSON.stringify({ step: 6, lesson_id: "L1-1", role: "lesson-review", action: "end", result: "needs_fix" }),
+        JSON.stringify({ step: 6, lesson_id: "L1-1", role: "lesson-review", action: "end", result: "error" }),
+        JSON.stringify({ step: 6, lesson_id: "L1-1", role: "lesson-review", action: "end", result: "needs_fix" }),
+        JSON.stringify({ step: 6, lesson_id: "L1-1", role: "lesson-review", action: "end", result: "rerun" }),
+        JSON.stringify({ step: 6, lesson_id: "L1-1", role: "lesson-review", action: "end", result: "error" }),
+        JSON.stringify({ step: 6, lesson_id: "L1-2", role: "lesson-review", action: "end", result: "needs_fix" }),
+        JSON.stringify({ step: 6, lesson_id: "L1-2", role: "lesson-review", action: "end", result: "needs_fix" }),
+        JSON.stringify({ step: 6, lesson_id: "L1-2", role: "lesson-review", action: "end", result: "needs_fix" }),
+        JSON.stringify({ step: 6, lesson_id: "L1-2", role: "lesson-review", action: "end", result: "error" }),
+      ].join("\n"),
+    );
+
+    const rep = inspectCourse(tmp, repoCourseDir, false);
+    const byId = new Map(rep.lessons.map((l) => [l.lesson_id, l]));
+    assert.equal(byId.get("L1-1")?.cycles, 2);
+    assert.equal(byId.get("L1-1")?.status, "cần_sửa");
+    assert.equal(byId.get("L1-1")?.capped, false);
+
+    assert.equal(byId.get("L1-2")?.cycles, 0);
+    assert.equal(byId.get("L1-2")?.status, "cần_sửa");
+    assert.equal(byId.get("L1-2")?.capped, false);
+
+    assert.equal(byId.get("L1-3")?.cycles, 3);
+    assert.equal(byId.get("L1-3")?.status, "quá_trần");
+    assert.equal(byId.get("L1-3")?.capped, true);
+
+    assert.equal(byId.get("L1-4")?.cycles, 3);
+    assert.equal(byId.get("L1-4")?.status, "đạt");
+    assert.equal(byId.get("L1-4")?.capped, false);
+
+    // Lượt review lỗi không ghi file review thì cycles vẫn giữ nguyên là 2
+    await assert.rejects(
+      runLesson(tmp, "demo", "L1-1", {
+        dry_run: false,
+        max_cycles: 3,
+        timeout_secs: 30,
+        force: false,
+        execute: async (_p, stepKey) => {
+          if (stepKey !== "lesson-review") {
+            const p = { patch: { short_description: "Đã sửa" } };
+            return { provider: "agy", model: "gemini-4-hydrogen-high", raw_output: JSON.stringify(p), parsed_json: p, tokens: 5, duration_ms: 2 };
+          }
+          throw new Error("Simulated review failure");
+        },
+      }),
+      /Simulated review failure/,
+    );
+    const repAfterErr = inspectCourse(tmp, repoCourseDir, false);
+    assert.equal(repAfterErr.lessons.find((l) => l.lesson_id === "L1-1")?.cycles, 2);
+
+    // Lượt chạy tiếp dùng cycles=2 < max_cycles(3), hoàn thành r3 -> đạt với cycles_used=3
+    const okOutcome = await runLesson(tmp, "demo", "L1-1", {
+      dry_run: false,
+      max_cycles: 3,
+      timeout_secs: 30,
+      force: false,
+      execute: async () => {
+        const rev = makePassReview("article");
+        return { provider: "agy", model: "gemini-4-hydrogen-high", raw_output: JSON.stringify(rev), parsed_json: rev, tokens: 5, duration_ms: 2 };
+      },
+    });
+    assert.equal(okOutcome.final_status, "đạt");
+    assert.equal(okOutcome.cycles_used, 3);
+    assert.equal(inspectCourse(tmp, repoCourseDir, false).lessons.find((l) => l.lesson_id === "L1-1")?.cycles, 3);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }

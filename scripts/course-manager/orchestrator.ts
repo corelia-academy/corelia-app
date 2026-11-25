@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { countReviewRounds } from "../../.claude/skills/course-author/scripts/course-status-lib.mjs";
 import {
   appendRunLog,
   executeWithProfile,
@@ -82,17 +83,7 @@ export function detectCoordinatorException(revJson: Record<string, unknown>): st
   return reasons.length > 0 ? reasons.join(" | ") : null;
 }
 
-export function countReviewRounds(courseDir: string, id: string): number {
-  const reviewsDir = path.join(courseDir, "reviews");
-  if (!fs.existsSync(reviewsDir)) return 0;
-  const escaped = id.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const re = new RegExp(`^${escaped}\\.r(\\d+)\\.json$`, "i");
-  let count = 0;
-  for (const f of fs.readdirSync(reviewsDir)) {
-    if (re.test(f)) count += 1;
-  }
-  return count;
-}
+export { countReviewRounds };
 
 export function writeReviewWithHistory(
   courseDir: string,
