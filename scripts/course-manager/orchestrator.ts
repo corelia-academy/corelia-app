@@ -201,6 +201,7 @@ async function executeLoggedAttempt(
   parsed_json: unknown;
   tokens: number | null;
   duration_ms: number;
+  num_turns?: number | null;
   permission_denials?: string[];
 }> {
   const executor = opts.execute ?? executeWithProfile;
@@ -215,6 +216,7 @@ async function executeLoggedAttempt(
       const res = await executor(profile, stepKey, repoRoot, prompt, opts.timeout_secs * 1000, {
         lessonType,
         hasHandoff,
+        schemaKey: role,
         onAttemptStart: (target: AgentTarget) => {
           loggedStart = true;
           appendRunLog(
@@ -566,6 +568,7 @@ async function applyLessonPatchStep(params: {
   model: string;
   tokens: number | null;
   duration_ms: number;
+  num_turns?: number | null;
   permission_denials?: string[];
 }> {
   const {
@@ -594,12 +597,22 @@ async function applyLessonPatchStep(params: {
     "lesson",
     patchBundle.prompt,
     lessonType,
-    (parsed) =>
-      isPlainObject(parsed)
-        ? null
-        : `Output patch cho ${lessonId} phải là JSON object ở cấp root.`,
+    (parsed) => {
+      if (!isPlainObject(parsed)) {
+        return `Output patch cho ${lessonId} phải là JSON object dạng {"patch": {...}} ở cấp root.`;
+      }
+      const rootKeys = Object.keys(parsed);
+      if (rootKeys.length !== 1 || rootKeys[0] !== "patch") {
+        return `Output patch cho ${lessonId} chỉ được chứa key "patch" ở cấp root (nhận được: ${rootKeys.join(", ") || "rỗng"}).`;
+      }
+      if (!isPlainObject(parsed.patch) || Object.keys(parsed.patch).length === 0) {
+        return `Output patch cho ${lessonId} phải có "patch" là JSON object chứa ít nhất một field cần sửa.`;
+      }
+      return null;
+    },
   );
-  const merged = mergeJsonPatch(beforePatch, patchRes.parsed_json) as Record<string, unknown>;
+  const patchObj = (patchRes.parsed_json as { patch: Record<string, unknown> }).patch;
+  const merged = mergeJsonPatch(beforePatch, patchObj) as Record<string, unknown>;
   fs.writeFileSync(lessonPath, `${JSON.stringify(merged, null, 2)}\n`, "utf8");
 
   if (savePatchForRound !== null) {
@@ -777,15 +790,16 @@ async function runLessonVerifyAndReviewLoop(params: {
       revRes.permission_denials,
     );
     cycles += 1;
+    const revBaseDetail =
+      revLint.length === 0
+        ? `verdict=${verdict}`
+        : `verdict=${verdict}; review-lint: ${revLint.join(" | ")}`;
     traces.push({
       phase: `review_cycle_${cycles}`,
       provider: revRes.provider,
       model: revRes.model,
       result: effectiveOk ? "pass" : "needs_fix",
-      detail:
-        revLint.length === 0
-          ? `verdict=${verdict}`
-          : `verdict=${verdict}; review-lint: ${revLint.join(" | ")}`,
+      detail: revRes.num_turns != null ? `${revBaseDetail} | num_turns=${revRes.num_turns}` : revBaseDetail,
       ...(revRes.permission_denials && revRes.permission_denials.length > 0
         ? { permission_denials: revRes.permission_denials }
         : {}),
@@ -840,7 +854,10 @@ async function runLessonVerifyAndReviewLoop(params: {
       provider: patchRes.provider,
       model: patchRes.model,
       result: "ok",
-      detail: "Đã merge patch sửa theo review",
+      detail:
+        patchRes.num_turns != null
+          ? `Đã merge patch sửa theo review | num_turns=${patchRes.num_turns}`
+          : "Đã merge patch sửa theo review",
       ...(patchRes.permission_denials && patchRes.permission_denials.length > 0
         ? { permission_denials: patchRes.permission_denials }
         : {}),
@@ -1183,7 +1200,10 @@ export async function runLesson(
       provider: res.provider,
       model: res.model,
       result: "ok",
-      detail: `Đã viết ${lessonPath}`,
+      detail:
+        res.num_turns != null
+          ? `Đã viết ${lessonPath} | num_turns=${res.num_turns}`
+          : `Đã viết ${lessonPath}`,
       ...(res.permission_denials && res.permission_denials.length > 0
         ? { permission_denials: res.permission_denials }
         : {}),

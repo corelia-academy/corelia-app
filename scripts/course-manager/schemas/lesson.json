@@ -1,0 +1,5 @@
+{
+  "type": "object",
+  "required": ["lesson_id", "title"],
+  "additionalProperties": true
+}

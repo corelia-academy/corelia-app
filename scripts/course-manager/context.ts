@@ -942,7 +942,7 @@ export function buildPromptBundle(
     const prevReview = readOptional(path.join(courseDir, "reviews", `${lessonId}.json`));
 
     parts.push(
-      "Bạn đang chạy **PATCH MODE** để sửa lỗi có chủ đích cho MỘT lesson Corelia mà KHÔNG viết lại toàn bộ file. Hãy trả về một **JSON Merge Patch** (chỉ chứa đúng các field bị thay đổi để merge đè vào `lessons/<id>.json`; trường không đổi thì bỏ qua).\nLưu ý hội tụ: kiểm tra lại riêng toàn bộ câu và đoạn vừa thêm hoặc viết lại — bảo đảm không đưa vào thuật ngữ, cú pháp, ký hiệu mới chưa giải thích tại lần xuất hiện đầu và mọi phát biểu mới đều có nguồn trong Lesson Context JSON hoặc kết quả chạy thật.\n\n",
+      "Bạn đang chạy **PATCH MODE** để sửa lỗi có chủ đích cho MỘT lesson Corelia mà KHÔNG viết lại toàn bộ file. Hãy trả về một JSON object có dạng `{\"patch\": <JSON Merge Patch>}`, trong đó trường `patch` phải là JSON object chứa ít nhất một field bị thay đổi để merge đè vào `lessons/<id>.json` (dùng `null` cho field cần xóa; trường không đổi thì bỏ qua, KHÔNG bọc chuỗi JSON vào field khác).\nLưu ý hội tụ: kiểm tra lại riêng toàn bộ câu và đoạn vừa thêm hoặc viết lại — bảo đảm không đưa vào thuật ngữ, cú pháp, ký hiệu mới chưa giải thích tại lần xuất hiện đầu và mọi phát biểu mới đều có nguồn trong Lesson Context JSON hoặc kết quả chạy thật.\n\n",
     );
     if (extraErrors.length > 0) {
       parts.push("# Lỗi máy móc cần sửa ngay\n");

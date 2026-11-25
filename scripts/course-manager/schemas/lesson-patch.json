@@ -1,0 +1,12 @@
+{
+  "type": "object",
+  "required": ["patch"],
+  "properties": {
+    "patch": {
+      "type": "object",
+      "minProperties": 1,
+      "additionalProperties": true
+    }
+  },
+  "additionalProperties": false
+}

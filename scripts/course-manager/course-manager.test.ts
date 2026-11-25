@@ -20,7 +20,9 @@ import {
   mergeJsonPatch,
   parseAgyStreamOutput,
   parseClaudeJsonOutput,
+  resolveAgyJsonResult,
   resolveEffectiveAgyModel,
+  selectAgySchemaFile,
 } from "./adapter.ts";
 import {
   buildCourseStepBundle,
@@ -1367,9 +1369,11 @@ test("T3-F: preserves ## Tầng 2 byte-for-byte, validates tier lint, stops run-
         model: "haiku",
         raw_output: "{}",
         parsed_json: {
-          verification_plan: [
-            { id: "v_new", kind: "shell", tier: 2, action: "run new", expected: "ok", not_run_reason: null },
-          ],
+          patch: {
+            verification_plan: [
+              { id: "v_new", kind: "shell", tier: 2, action: "run new", expected: "ok", not_run_reason: null },
+            ],
+          },
         },
         tokens: 10,
         duration_ms: 5,
@@ -1460,7 +1464,7 @@ test("T3-C & T3-H: retries machine patch max 2 times per cycle and matches run-l
         provider: fb.provider,
         model: fb.model,
         raw_output: "{}",
-        parsed_json: { article: { description_markdown: `Vẫn sai tôi (${patchCalls})` } },
+        parsed_json: { patch: { article: { description_markdown: `Vẫn sai tôi (${patchCalls})` } } },
         tokens: null,
         duration_ms: 15,
       };
@@ -3184,7 +3188,7 @@ test("V-06: course-review blocking patches only pointed lessons + re-reviews the
             provider: "agy",
             model: "gemini-4-hydrogen-high",
             raw_output: "{}",
-            parsed_json: { article: { description_markdown: "Nội dung đã patch theo course-review" } },
+            parsed_json: { patch: { article: { description_markdown: "Nội dung đã patch theo course-review" } } },
             tokens: 20,
             duration_ms: 5,
           };
@@ -3617,7 +3621,7 @@ test("V-10: phased course-review never patches committed phase lessons, handles 
             provider: "agy",
             model: "gemini-4-hydrogen-high",
             raw_output: "{}",
-            parsed_json: { article: { description_markdown: "Bai p2 da dong bo" } },
+            parsed_json: { patch: { article: { description_markdown: "Bai p2 da dong bo" } } },
             tokens: 10,
             duration_ms: 5,
           };
@@ -3876,6 +3880,190 @@ test("V-12 & V-13: runLesson write/patch guards reject invalid shapes without mo
       fs.readFileSync(path.join(courseDir, ".cm-cache", "L1-1.lesson-patch.raw.txt"), "utf8"),
       '["patch"]',
     );
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+  }
+});
+
+test("V-17b: lesson-patch schema requires non-empty patch wrapper, orchestrator merges patch/deletes null fields, and rejects empty or malformed wrappers", async () => {
+  const schemaPath = path.join(REPO_ROOT, "scripts/course-manager/schemas/lesson-patch.json");
+  const schema = JSON.parse(fs.readFileSync(schemaPath, "utf8")) as {
+    type?: string;
+    required?: string[];
+    additionalProperties?: boolean;
+    properties?: {
+      patch?: {
+        type?: string;
+        minProperties?: number;
+        additionalProperties?: boolean;
+      };
+    };
+  };
+  assert.equal(schema.type, "object");
+  assert.deepEqual(schema.required, ["patch"]);
+  assert.equal(schema.additionalProperties, false);
+  assert.equal(schema.properties?.patch?.type, "object");
+  assert.equal(schema.properties?.patch?.minProperties, 1);
+  assert.equal(schema.properties?.patch?.additionalProperties, true);
+
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "cm-v17b-"));
+  try {
+    createMinimalSkillRepo(tmp);
+    const skillDir = path.join(tmp, ".claude", "skills", "course-author");
+    fs.writeFileSync(path.join(skillDir, "roles", "05-lesson.md"), "LESSON_ROLE");
+    fs.writeFileSync(path.join(skillDir, "roles", "06-lesson-review.md"), "REVIEW_ROLE");
+    const courseDir = path.join(tmp, ".course-runs", "demo");
+    fs.mkdirSync(path.join(courseDir, "lessons"), { recursive: true });
+    fs.mkdirSync(path.join(courseDir, "reviews"), { recursive: true });
+    fs.writeFileSync(path.join(courseDir, "metadata.json"), JSON.stringify({ slug: "demo", title: "Demo" }));
+    fs.writeFileSync(path.join(courseDir, "brief.json"), JSON.stringify({ audience: "devs" }));
+    fs.writeFileSync(path.join(courseDir, "research.json"), JSON.stringify({ status: "ready", sources: [], topics: [] }));
+    fs.writeFileSync(
+      path.join(courseDir, "curriculum.json"),
+      JSON.stringify({
+        modules: [{ module_id: "M1", title: "M1", lessons: [{ lesson_id: "L1-1", title: "X", type: "article" }] }],
+      }),
+    );
+
+    const lessonPath = path.join(courseDir, "lessons", "L1-1.json");
+    const patchRawPath = path.join(courseDir, ".cm-cache", "L1-1.lesson-patch.raw.txt");
+    const baseLesson = {
+      lesson_id: "L1-1",
+      title: "X",
+      short_description: "Tom tat",
+      summary: "Ket luan",
+      extra_field: "to-be-deleted",
+      article: { description_markdown: "Noi dung ban dau." },
+    };
+
+    const runLogPath = path.join(courseDir, "run-log.jsonl");
+    const invalidPayloads: unknown[] = [{}, { patch: {} }, { result: '{"title":"X"}' }, { patch: "not-an-object" }];
+    for (const badPayload of invalidPayloads) {
+      fs.rmSync(path.join(courseDir, "reviews"), { recursive: true, force: true });
+      fs.mkdirSync(path.join(courseDir, "reviews"), { recursive: true });
+      if (fs.existsSync(runLogPath)) fs.unlinkSync(runLogPath);
+      fs.writeFileSync(lessonPath, JSON.stringify(baseLesson, null, 2), "utf8");
+      const beforeBytes = fs.readFileSync(lessonPath);
+      if (fs.existsSync(patchRawPath)) fs.unlinkSync(patchRawPath);
+
+      let callNum = 0;
+      await assert.rejects(
+        runLesson(tmp, "demo", "L1-1", {
+          dry_run: false,
+          max_cycles: 3,
+          timeout_secs: 10,
+          force: false,
+          execute: async (_p, stepKey, _cwd, prompt) => {
+            callNum += 1;
+            if (stepKey === "lesson-review") {
+              return {
+                provider: "agy",
+                model: "gemini-4-hydrogen-high",
+                raw_output: "{}",
+                parsed_json: {
+                  verdict: "needs_fix",
+                  checks: makePassReview("article").checks,
+                  issues: [
+                    {
+                      location: "title",
+                      criterion: "clarity",
+                      problem: "Fix title",
+                      fix: "Set title to X",
+                      category: "clarity",
+                      severity: "blocking",
+                      rule_ref: "roles/06-lesson-review.md: clarity",
+                    },
+                  ],
+                },
+                tokens: 10,
+                duration_ms: 5,
+              };
+            }
+            assert.match(prompt, /"patch"/);
+            return {
+              provider: "agy",
+              model: "gemini-4-hydrogen-high",
+              raw_output: JSON.stringify(badPayload),
+              parsed_json: badPayload,
+              tokens: 10,
+              duration_ms: 5,
+            };
+          },
+        }),
+        /L1-1\.lesson-patch\.raw\.txt/,
+      );
+      assert.equal(callNum, 2);
+      assert.deepEqual(fs.readFileSync(lessonPath), beforeBytes);
+      assert.equal(fs.readFileSync(patchRawPath, "utf8"), JSON.stringify(badPayload));
+    }
+
+    // Valid {"patch":{"title":"X","extra_field":null}} merges title and deletes extra_field per RFC 7396
+    fs.rmSync(path.join(courseDir, "reviews"), { recursive: true, force: true });
+    fs.mkdirSync(path.join(courseDir, "reviews"), { recursive: true });
+    if (fs.existsSync(runLogPath)) fs.unlinkSync(runLogPath);
+    fs.writeFileSync(
+      lessonPath,
+      JSON.stringify({ ...baseLesson, title: "Old Title" }, null, 2),
+      "utf8",
+    );
+
+    let reviewCalls = 0;
+    const okRes = await runLesson(tmp, "demo", "L1-1", {
+      dry_run: false,
+      max_cycles: 3,
+      timeout_secs: 10,
+      force: false,
+      execute: async (_p, stepKey) => {
+        if (stepKey === "lesson-review") {
+          reviewCalls += 1;
+          if (reviewCalls === 1) {
+            return {
+              provider: "agy",
+              model: "gemini-4-hydrogen-high",
+              raw_output: "{}",
+              parsed_json: {
+                verdict: "needs_fix",
+                checks: makePassReview("article").checks,
+                issues: [
+                  {
+                    location: "title",
+                    criterion: "clarity",
+                    problem: "Fix title",
+                    fix: "Update title and drop extra_field",
+                    category: "clarity",
+                    severity: "blocking",
+                    rule_ref: "roles/06-lesson-review.md: clarity",
+                  },
+                ],
+              },
+              tokens: 10,
+              duration_ms: 5,
+            };
+          }
+          return {
+            provider: "agy",
+            model: "gemini-4-hydrogen-high",
+            raw_output: "{}",
+            parsed_json: makePassReview("article"),
+            tokens: 10,
+            duration_ms: 5,
+          };
+        }
+        return {
+          provider: "agy",
+          model: "gemini-4-hydrogen-high",
+          raw_output: JSON.stringify({ patch: { title: "X", extra_field: null } }),
+          parsed_json: { patch: { title: "X", extra_field: null } },
+          tokens: 10,
+          duration_ms: 5,
+        };
+      },
+    });
+    assert.equal(okRes.final_status, "đạt");
+    const mergedLesson = JSON.parse(fs.readFileSync(lessonPath, "utf8")) as Record<string, unknown>;
+    assert.equal(mergedLesson.title, "X");
+    assert.equal("extra_field" in mergedLesson, false);
+    assert.equal("patch" in mergedLesson, false);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }
@@ -4293,3 +4481,189 @@ test(
     }
   },
 );
+
+test("V-17: buildAgyArgs passes --json-schema file path for JSON steps/patch and omits it when no schema applies", () => {
+  const stepCases: Array<{ stepKey: string; schemaKey?: string; expectedFile: string }> = [
+    { stepKey: "brief", expectedFile: "brief.json" },
+    { stepKey: "research", expectedFile: "research.json" },
+    { stepKey: "curriculum", expectedFile: "curriculum.json" },
+    { stepKey: "curriculum-review", expectedFile: "curriculum-review.json" },
+    { stepKey: "lesson", expectedFile: "lesson.json" },
+    { stepKey: "lesson:quiz", expectedFile: "lesson.json" },
+    { stepKey: "lesson", schemaKey: "lesson-patch", expectedFile: "lesson-patch.json" },
+    { stepKey: "lesson-review", expectedFile: "lesson-review.json" },
+    { stepKey: "course-review", expectedFile: "course-review.json" },
+  ];
+
+  for (const tc of stepCases) {
+    const args = buildAgyArgs(
+      { model: "gemini-4-hydrogen", effort: "medium" },
+      tc.stepKey,
+      tc.schemaKey ? { schemaKey: tc.schemaKey } : undefined,
+    );
+    const flagIdx = args.indexOf("--json-schema");
+    assert.ok(flagIdx >= 0, `expected --json-schema for ${tc.stepKey}/${tc.schemaKey ?? ""}`);
+    const schemaPath = args[flagIdx + 1];
+    assert.ok(schemaPath && !schemaPath.trim().startsWith("{"), "must pass schema path, not inline JSON");
+    assert.ok(schemaPath.endsWith(path.join("schemas", tc.expectedFile)));
+    assert.equal(fs.existsSync(schemaPath), true, `missing schema file: ${schemaPath}`);
+    const parsedSchema = JSON.parse(fs.readFileSync(schemaPath, "utf8")) as { type?: string };
+    assert.equal(parsedSchema.type, "object");
+  }
+
+  for (const noSchemaKey of ["", "non-json-step"]) {
+    const omittedArgs = buildAgyArgs(
+      { model: "gemini-4-hydrogen", effort: "medium" },
+      "lesson",
+      { schemaKey: noSchemaKey },
+    );
+    assert.equal(omittedArgs.includes("--json-schema"), false);
+    assert.equal(selectAgySchemaFile(noSchemaKey), null);
+  }
+});
+
+test("V-17: parseAgyStreamOutput and resolveAgyJsonResult read structured_output directly and fall back to extractJson when absent", () => {
+  const richStructured = {
+    lesson_id: "L1-1",
+    title: 'HTTP Server với "Kestrel"',
+    article: {
+      description_markdown:
+        'Bài viết nhắc `"Kestrel"` và `Kestrel` trong code:\n```ts\nconst name = "Kestrel";\nconsole.log(name);\n```',
+    },
+  };
+  const brokenTextWithValidStructured = JSON.stringify({
+    event: "result",
+    result: {
+      status: "SUCCESS",
+      // Deliberately broken quotes in text response so extractJson would fail if called
+      response: '{"lesson_id":"L1-1","broken":""Kestrel""}',
+      structured_output: richStructured,
+      usage: { total_tokens: 321 },
+    },
+  });
+
+  const parsedWithStructured = parseAgyStreamOutput(brokenTextWithValidStructured, "", "lesson");
+  assert.deepEqual(parsedWithStructured.structuredOutput, richStructured);
+  const resolvedDirect = resolveAgyJsonResult(parsedWithStructured);
+  assert.deepEqual(resolvedDirect.parsed_json, richStructured);
+  assert.equal((resolvedDirect.parsed_json as typeof richStructured).article.description_markdown.includes('"Kestrel"'), true);
+  assert.equal(resolvedDirect.raw_output.includes("Kestrel"), true);
+
+  const withoutStructured = JSON.stringify({
+    event: "result",
+    result: {
+      status: "SUCCESS",
+      response: 'Here is JSON:\n```json\n{"verdict":"pass","checks":[]}\n```',
+      usage: { total_tokens: 55 },
+    },
+  });
+  const parsedFallback = parseAgyStreamOutput(withoutStructured, "", "lesson-review");
+  assert.equal(parsedFallback.structuredOutput, null);
+  const resolvedFallback = resolveAgyJsonResult(parsedFallback);
+  assert.deepEqual(resolvedFallback.parsed_json, { verdict: "pass", checks: [] });
+});
+
+test("V-17: non-object structured_output (array or primitive) is ignored/rejected cleanly and saves raw diagnostics", async () => {
+  const arrayStructuredStream = JSON.stringify({
+    event: "result",
+    result: {
+      status: "SUCCESS",
+      response: "",
+      structured_output: ["S01", "S02"],
+    },
+  });
+  const parsedArray = parseAgyStreamOutput(arrayStructuredStream, "", "lesson");
+  assert.equal(parsedArray.structuredOutput, null);
+  assert.equal(parsedArray.rawStructuredOutput, '["S01","S02"]');
+  assert.throws(
+    () => resolveAgyJsonResult(parsedArray),
+    (err: unknown) =>
+      typeof err === "object" &&
+      err !== null &&
+      "raw_output" in err &&
+      (err as { raw_output: string }).raw_output === '["S01","S02"]',
+  );
+
+  const primitiveStructuredStream = JSON.stringify({
+    event: "result",
+    result: {
+      status: "SUCCESS",
+      response: "",
+      structured_output: "just a primitive string",
+    },
+  });
+  const parsedPrimitive = parseAgyStreamOutput(primitiveStructuredStream, "", "lesson");
+  assert.equal(parsedPrimitive.structuredOutput, null);
+  assert.equal(parsedPrimitive.rawStructuredOutput, "just a primitive string");
+  assert.throws(
+    () => resolveAgyJsonResult(parsedPrimitive),
+    (err: unknown) =>
+      typeof err === "object" &&
+      err !== null &&
+      "raw_output" in err &&
+      (err as { raw_output: string }).raw_output === "just a primitive string",
+  );
+
+  // When non-object structured_output has valid JSON object in text response, fallback succeeds
+  const arrayStructuredWithValidText = JSON.stringify({
+    event: "result",
+    result: {
+      status: "SUCCESS",
+      response: '{"lesson_id":"L1-1","title":"Fallback OK"}',
+      structured_output: ["S01", "S02"],
+    },
+  });
+  const parsedArrayFallback = parseAgyStreamOutput(arrayStructuredWithValidText, "", "lesson");
+  assert.equal(parsedArrayFallback.structuredOutput, null);
+  assert.deepEqual(resolveAgyJsonResult(parsedArrayFallback).parsed_json, {
+    lesson_id: "L1-1",
+    title: "Fallback OK",
+  });
+
+  // Verify orchestrator rejects non-object resolved output and preserves raw in .cm-cache/
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "cm-v17-raw-"));
+  try {
+    createMinimalSkillRepo(tmp);
+    const skillDir = path.join(tmp, ".claude", "skills", "course-author");
+    fs.writeFileSync(path.join(skillDir, "roles", "05-lesson.md"), "LESSON_ROLE");
+    const courseDir = path.join(tmp, ".course-runs", "demo");
+    fs.mkdirSync(path.join(courseDir, "lessons"), { recursive: true });
+    fs.writeFileSync(path.join(courseDir, "metadata.json"), JSON.stringify({ slug: "demo", title: "Demo" }));
+    fs.writeFileSync(path.join(courseDir, "brief.json"), JSON.stringify({ audience: "devs" }));
+    fs.writeFileSync(path.join(courseDir, "research.json"), JSON.stringify({ status: "ready", sources: [], topics: [] }));
+    fs.writeFileSync(
+      path.join(courseDir, "curriculum.json"),
+      JSON.stringify({
+        modules: [{ module_id: "M1", title: "M1", lessons: [{ lesson_id: "L1-1", title: "Intro", type: "article" }] }],
+      }),
+    );
+
+    await assert.rejects(
+      runLesson(tmp, "demo", "L1-1", {
+        dry_run: false,
+        max_cycles: 1,
+        timeout_secs: 60,
+        force: false,
+        execute: async () => {
+          const parsed = parseAgyStreamOutput(arrayStructuredStream, "", "lesson");
+          const resolved = resolveAgyJsonResult(parsed);
+          return {
+            provider: "agy",
+            model: "gemini-4-hydrogen",
+            raw_output: resolved.raw_output,
+            parsed_json: resolved.parsed_json,
+            tokens: 10,
+            duration_ms: 5,
+          };
+        },
+      }),
+      /L1-1\.lesson\.raw\.txt/,
+    );
+    assert.equal(fs.existsSync(path.join(courseDir, "lessons", "L1-1.json")), false);
+    const savedRaw = path.join(courseDir, ".cm-cache", "L1-1.lesson.raw.txt");
+    assert.equal(fs.existsSync(savedRaw), true);
+    assert.equal(fs.readFileSync(savedRaw, "utf8"), '["S01","S02"]');
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+  }
+});

@@ -13,6 +13,7 @@ export interface ExecutionResult {
   parsed_json: unknown;
   tokens: number | null;
   duration_ms: number;
+  num_turns?: number | null;
   permission_denials?: string[];
 }
 
@@ -31,6 +32,7 @@ export interface StepCapability {
 
 export interface StepCapabilityOptions {
   hasHandoff?: boolean;
+  schemaKey?: string;
 }
 
 const BASE_TOOLS = ["Read", "Glob", "Grep"] as const;
@@ -687,6 +689,36 @@ export function selectAgySettingsFile(
   return path.join(path.dirname(fileURLToPath(import.meta.url)), filename);
 }
 
+const AGY_SCHEMA_FILES: Readonly<Record<string, string>> = {
+  brief: "brief.json",
+  research: "research.json",
+  curriculum: "curriculum.json",
+  "curriculum-review": "curriculum-review.json",
+  lesson: "lesson.json",
+  "lesson-patch": "lesson-patch.json",
+  "lesson-review": "lesson-review.json",
+  "course-review": "course-review.json",
+};
+
+/**
+ * Selects the JSON schema file for `agy --json-schema` when the step returns JSON.
+ * Returns null when a step or explicit `options.schemaKey` has no JSON schema.
+ */
+export function selectAgySchemaFile(
+  stepKey: string,
+  options?: StepCapabilityOptions,
+): string | null {
+  const rawKey =
+    options?.schemaKey !== undefined
+      ? options.schemaKey.trim().toLowerCase()
+      : canonicalCapabilityKey(stepKey);
+  if (!rawKey) return null;
+  const normalizedKey = rawKey.startsWith("lesson:") ? "lesson" : rawKey;
+  const filename = AGY_SCHEMA_FILES[normalizedKey];
+  if (!filename) return null;
+  return path.join(path.dirname(fileURLToPath(import.meta.url)), "schemas", filename);
+}
+
 /**
  * Builds `agy` headless CLI arguments using stream-json transport and step-scoped `--settings`.
  */
@@ -696,6 +728,7 @@ export function buildAgyArgs(
   options?: StepCapabilityOptions,
 ): string[] {
   const settingsFile = selectAgySettingsFile(stepKey, options);
+  const schemaFile = selectAgySchemaFile(stepKey, options);
   const args = [
     "--model",
     target.model,
@@ -706,6 +739,9 @@ export function buildAgyArgs(
     "--settings",
     settingsFile,
   ];
+  if (schemaFile) {
+    args.push("--json-schema", schemaFile);
+  }
   if (target.effort && !target.model.endsWith(`-${target.effort}`)) {
     args.push("--effort", target.effort);
   }
@@ -718,7 +754,10 @@ export function formatAgyStreamInput(prompt: string): string {
 
 export interface ParsedAgyOutput {
   rawText: string;
+  structuredOutput: Record<string, unknown> | null;
+  rawStructuredOutput: string | null;
   tokens: number | null;
+  numTurns: number | null;
   resultError: string | null;
   permissionDenials: PermissionDenialClassification;
 }
@@ -733,7 +772,10 @@ export function parseAgyStreamOutput(
   options?: StepCapabilityOptions,
 ): ParsedAgyOutput {
   let rawText = stdout;
+  let structuredOutput: Record<string, unknown> | null = null;
+  let rawStructuredOutput: string | null = null;
   let tokens: number | null = null;
+  let numTurns: number | null = null;
   let resultError: string | null = null;
   const rawDenials: unknown[] = [];
   const activeCommands = new Map<number, string>();
@@ -803,8 +845,25 @@ export function parseAgyStreamOutput(
         rawText = res.result;
       } else if (res.response !== undefined) {
         rawText = JSON.stringify(res.response);
+      } else if (res.structured_output !== undefined) {
+        rawText = "";
+      }
+      if (res.structured_output !== undefined) {
+        if (isPlainObject(res.structured_output)) {
+          structuredOutput = res.structured_output;
+          rawStructuredOutput = null;
+        } else {
+          structuredOutput = null;
+          rawStructuredOutput =
+            typeof res.structured_output === "string"
+              ? res.structured_output
+              : JSON.stringify(res.structured_output);
+        }
       }
       tokens = extractUsageTokens(res.usage) ?? tokens;
+      if (typeof res.num_turns === "number") {
+        numTurns = res.num_turns;
+      }
       if (res.status === "ERROR") {
         resultError =
           typeof res.error === "string"
@@ -819,9 +878,21 @@ export function parseAgyStreamOutput(
       continue;
     }
 
-    if (!sawResult && ("response" in obj || "result" in obj)) {
+    if (!sawResult && ("response" in obj || "result" in obj || "structured_output" in obj)) {
       if (typeof obj.response === "string") rawText = obj.response;
       else if (typeof obj.result === "string") rawText = obj.result;
+      if (obj.structured_output !== undefined) {
+        if (isPlainObject(obj.structured_output)) {
+          structuredOutput = obj.structured_output;
+          rawStructuredOutput = null;
+        } else {
+          structuredOutput = null;
+          rawStructuredOutput =
+            typeof obj.structured_output === "string"
+              ? obj.structured_output
+              : JSON.stringify(obj.structured_output);
+        }
+      }
       tokens = extractUsageTokens(obj.usage) ?? tokens;
       if (Array.isArray(obj.permission_denials)) {
         rawDenials.push(...obj.permission_denials);
@@ -848,10 +919,54 @@ export function parseAgyStreamOutput(
 
   return {
     rawText,
+    structuredOutput,
+    rawStructuredOutput,
     tokens,
+    numTurns,
     resultError,
     permissionDenials: classifyPermissionDenials(rawDenials, stepKey, options),
   };
+}
+
+/**
+ * Resolves `parsed_json` and diagnostic `raw_output` from parsed `agy` stream output,
+ * preferring validated `structuredOutput` directly before falling back to `extractJson`.
+ */
+export function resolveAgyJsonResult(parsedOuter: ParsedAgyOutput): {
+  parsed_json: unknown;
+  raw_output: string;
+} {
+  const trimmedRawText = parsedOuter.rawText.trim();
+  if (parsedOuter.structuredOutput !== null) {
+    const serialized = JSON.stringify(parsedOuter.structuredOutput);
+    const raw_output =
+      trimmedRawText && trimmedRawText !== serialized
+        ? `${serialized}\n${parsedOuter.rawText}`
+        : serialized;
+    return {
+      parsed_json: parsedOuter.structuredOutput,
+      raw_output,
+    };
+  }
+
+  const fallbackInput = trimmedRawText
+    ? parsedOuter.rawText
+    : (parsedOuter.rawStructuredOutput ?? parsedOuter.rawText);
+  const raw_output =
+    parsedOuter.rawStructuredOutput && trimmedRawText
+      ? `${parsedOuter.rawStructuredOutput}\n${parsedOuter.rawText}`
+      : fallbackInput;
+  try {
+    return {
+      parsed_json: extractJson(fallbackInput),
+      raw_output,
+    };
+  } catch (err) {
+    throw {
+      message: err instanceof Error ? err.message : String(err),
+      raw_output,
+    };
+  }
 }
 
 function runAgy(
@@ -894,20 +1009,31 @@ function runAgy(
 
   if (parsedOuter.resultError) {
     const isRateLimit = isRateLimitError(`${parsedOuter.resultError}\n${out.stderr}`);
+    const isSchemaError = /schema|json_schema|structured_output/i.test(parsedOuter.resultError);
     const isTransient =
       !isRateLimit &&
+      !isSchemaError &&
       deniedTools.length === 0 &&
       classifyTransientStartupFailure(out.stderr, out.stdout, true);
+    const rawOnError = parsedOuter.rawText.trim()
+      ? parsedOuter.rawText
+      : (parsedOuter.rawStructuredOutput ?? (out.stdout.trim() ? out.stdout : undefined));
     const err: ExecutionError = {
       message: `agy lỗi ở bước '${stepKey}': ${parsedOuter.resultError}`,
       is_rate_limit: isRateLimit,
       is_transient_startup: isTransient,
+      ...(rawOnError ? { raw_output: rawOnError } : {}),
       ...(deniedTools.length > 0 ? { permission_denials: deniedTools } : {}),
     };
     throw err;
   }
 
-  if (!parsedOuter.rawText.trim() && deniedTools.length > 0) {
+  if (
+    !parsedOuter.rawText.trim() &&
+    !parsedOuter.structuredOutput &&
+    !parsedOuter.rawStructuredOutput &&
+    deniedTools.length > 0
+  ) {
     const err: ExecutionError = {
       message: `Tool bị từ chối ở bước '${stepKey}' (agy headless auto-denied): ${deniedTools.join(", ")}.`,
       is_rate_limit: false,
@@ -916,14 +1042,27 @@ function runAgy(
     throw err;
   }
 
-  let parsed_json: unknown;
+  let resolved: { parsed_json: unknown; raw_output: string };
   try {
-    parsed_json = extractJson(parsedOuter.rawText);
+    resolved = resolveAgyJsonResult(parsedOuter);
   } catch (err) {
+    const rawOut =
+      typeof err === "object" &&
+      err !== null &&
+      "raw_output" in err &&
+      typeof (err as { raw_output?: unknown }).raw_output === "string"
+        ? (err as { raw_output: string }).raw_output
+        : parsedOuter.rawText;
+    const msg =
+      typeof err === "object" && err !== null && "message" in err
+        ? String((err as { message: unknown }).message)
+        : err instanceof Error
+          ? err.message
+          : String(err);
     const execErr: ExecutionError = {
-      message: err instanceof Error ? err.message : String(err),
+      message: msg,
       is_rate_limit: false,
-      raw_output: parsedOuter.rawText,
+      raw_output: rawOut,
       ...(deniedTools.length > 0 ? { permission_denials: deniedTools } : {}),
     };
     throw execErr;
@@ -932,10 +1071,11 @@ function runAgy(
   return {
     provider: "agy",
     model: resolveEffectiveAgyModel(target),
-    raw_output: parsedOuter.rawText,
-    parsed_json,
+    raw_output: resolved.raw_output,
+    parsed_json: resolved.parsed_json,
     tokens: parsedOuter.tokens,
     duration_ms,
+    ...(parsedOuter.numTurns !== null ? { num_turns: parsedOuter.numTurns } : {}),
     ...(deniedTools.length > 0 ? { permission_denials: deniedTools } : {}),
   };
 }
@@ -1036,6 +1176,7 @@ async function executeTarget(
 export interface ExecuteProfileHooks {
   lessonType?: string;
   hasHandoff?: boolean;
+  schemaKey?: string;
   onAttemptStart?: (target: AgentTarget) => void;
   onAttemptError?: (target: AgentTarget, error: ExecutionError) => void;
 }
@@ -1052,7 +1193,10 @@ export async function executeWithProfile(
     typeof hooksOrLessonType === "string"
       ? { lessonType: hooksOrLessonType }
       : (hooksOrLessonType ?? {});
-  const capOptions: StepCapabilityOptions = { hasHandoff: hooks.hasHandoff };
+  const capOptions: StepCapabilityOptions = {
+    hasHandoff: hooks.hasHandoff,
+    schemaKey: hooks.schemaKey,
+  };
   const primary = resolveStepTarget(profile, stepKey, hooks.lessonType);
   hooks.onAttemptStart?.(primary);
   try {

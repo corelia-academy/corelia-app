@@ -230,6 +230,7 @@ export interface RunOptions {
     hooks?: {
       lessonType?: string;
       hasHandoff?: boolean;
+      schemaKey?: string;
       onAttemptStart?: (target: AgentTarget) => void;
       onAttemptError?: (
         target: AgentTarget,
@@ -243,6 +244,7 @@ export interface RunOptions {
     parsed_json: unknown;
     tokens: number | null;
     duration_ms: number;
+    num_turns?: number | null;
     permission_denials?: string[];
   }>;
 }
