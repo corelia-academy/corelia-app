@@ -471,22 +471,145 @@ export function extractJson(raw: string): Record<string, unknown> {
   throw new Error("Không trích xuất được JSON object hợp lệ từ output của model.");
 }
 
-/**
- * RFC 7396 JSON Merge Patch (`null` deletes a key, objects merge recursively, arrays replace).
- */
-export function mergeJsonPatch(target: unknown, patch: unknown): unknown {
-  if (!isPlainObject(patch)) {
-    return patch;
+function parseJsonPointer(pointer: string): { ok: true; tokens: string[] } | { ok: false; error: string } {
+  if (pointer === "") {
+    return { ok: true, tokens: [] };
   }
-  const base: Record<string, unknown> = isPlainObject(target) ? { ...target } : {};
-  for (const [k, v] of Object.entries(patch)) {
-    if (v === null) {
-      delete base[k];
+  if (!pointer.startsWith("/")) {
+    return { ok: false, error: `JSON Pointer '${pointer}' phải rỗng hoặc bắt đầu bằng '/'.` };
+  }
+  const rawSegments = pointer.slice(1).split("/");
+  const tokens: string[] = [];
+  for (const seg of rawSegments) {
+    if (/~(?![01])/.test(seg)) {
+      return { ok: false, error: `JSON Pointer '${pointer}' có escape '~' không hợp lệ (chỉ dùng ~0 hoặc ~1).` };
+    }
+    tokens.push(seg.replace(/~1/g, "/").replace(/~0/g, "~"));
+  }
+  return { ok: true, tokens };
+}
+
+function parseArrayIndex(token: string, len: number, allowDash: boolean): number | null {
+  if (allowDash && token === "-") {
+    return len;
+  }
+  if (!/^(?:0|[1-9]\d*)$/.test(token)) {
+    return null;
+  }
+  return Number(token);
+}
+
+/**
+ * Applies RFC 6902 JSON Patch operations (`add`, `remove`, `replace`) atomically on a deep clone.
+ * Any invalid operation, pointer, index, or missing target rejects the whole patch with no partial mutation.
+ */
+export function applyJsonPatch(
+  target: unknown,
+  ops: readonly unknown[],
+): { ok: true; value: unknown } | { ok: false; errors: string[] } {
+  if (!Array.isArray(ops) || ops.length === 0) {
+    return { ok: false, errors: ["JSON Patch phải là mảng chứa ít nhất một operation."] };
+  }
+
+  let doc = structuredClone(target);
+  for (let i = 0; i < ops.length; i++) {
+    const rawOp = ops[i];
+    if (!isPlainObject(rawOp)) {
+      return { ok: false, errors: [`patch[${i}]: operation phải là JSON object.`] };
+    }
+    const op = rawOp.op;
+    if (op !== "add" && op !== "remove" && op !== "replace") {
+      return { ok: false, errors: [`patch[${i}]: op '${String(op)}' không được hỗ trợ (chỉ cho phép add, remove, replace).`] };
+    }
+    const keys = Object.keys(rawOp);
+    const badKey = keys.find((k) => k !== "op" && k !== "path" && k !== "value");
+    if (badKey) {
+      return { ok: false, errors: [`patch[${i}]: không hỗ trợ trường '${badKey}' (chỉ cho phép op, path, value).`] };
+    }
+    if (typeof rawOp.path !== "string") {
+      return { ok: false, errors: [`patch[${i}]: path phải là chuỗi JSON Pointer.`] };
+    }
+    const needsValue = op === "add" || op === "replace";
+    if (needsValue && (!Object.hasOwn(rawOp, "value") || rawOp.value === undefined)) {
+      return { ok: false, errors: [`patch[${i}] (${op} ${rawOp.path}): thiếu trường value.`] };
+    }
+
+    const parsedPtr = parseJsonPointer(rawOp.path);
+    if (!parsedPtr.ok) {
+      return { ok: false, errors: [`patch[${i}]: ${parsedPtr.error}`] };
+    }
+    const tokens = parsedPtr.tokens;
+    const clonedVal = needsValue ? structuredClone(rawOp.value) : undefined;
+
+    if (tokens.length === 0) {
+      if (op === "remove") {
+        return { ok: false, errors: [`patch[${i}]: không thể remove node gốc (path="").`] };
+      }
+      doc = clonedVal;
+      continue;
+    }
+
+    let parent: unknown = doc;
+    for (let t = 0; t < tokens.length - 1; t++) {
+      const seg = tokens[t];
+      if (Array.isArray(parent)) {
+        const idx = parseArrayIndex(seg, parent.length, false);
+        if (idx === null || idx >= parent.length) {
+          return { ok: false, errors: [`patch[${i}] (${op} ${rawOp.path}): index mảng '${seg}' ngoài phạm vi tại segment ${t}.`] };
+        }
+        parent = parent[idx];
+      } else if (isPlainObject(parent)) {
+        if (!Object.hasOwn(parent, seg)) {
+          return { ok: false, errors: [`patch[${i}] (${op} ${rawOp.path}): path trung gian '${seg}' không tồn tại.`] };
+        }
+        parent = parent[seg];
+      } else {
+        return { ok: false, errors: [`patch[${i}] (${op} ${rawOp.path}): node cha không phải object/array tại '${seg}'.`] };
+      }
+    }
+
+    const leaf = tokens[tokens.length - 1];
+    if (Array.isArray(parent)) {
+      const idx = parseArrayIndex(leaf, parent.length, op === "add");
+      if (idx === null) {
+        return { ok: false, errors: [`patch[${i}] (${op} ${rawOp.path}): index mảng '${leaf}' không hợp lệ.`] };
+      }
+      if (op === "add") {
+        if (idx < 0 || idx > parent.length) {
+          return { ok: false, errors: [`patch[${i}] (add ${rawOp.path}): index ${idx} ngoài phạm vi 0..${parent.length}.`] };
+        }
+        parent.splice(idx, 0, clonedVal);
+      } else if (op === "replace") {
+        if (idx < 0 || idx >= parent.length) {
+          return { ok: false, errors: [`patch[${i}] (replace ${rawOp.path}): index ${idx} không tồn tại (độ dài ${parent.length}).`] };
+        }
+        parent[idx] = clonedVal;
+      } else {
+        if (idx < 0 || idx >= parent.length) {
+          return { ok: false, errors: [`patch[${i}] (remove ${rawOp.path}): index ${idx} không tồn tại (độ dài ${parent.length}).`] };
+        }
+        parent.splice(idx, 1);
+      }
+    } else if (isPlainObject(parent)) {
+      if (op === "add") {
+        parent[leaf] = clonedVal;
+      } else if (op === "replace") {
+        if (!Object.hasOwn(parent, leaf) || parent[leaf] === undefined) {
+          return { ok: false, errors: [`patch[${i}] (replace ${rawOp.path}): path không tồn tại để replace.`] };
+        }
+        parent[leaf] = clonedVal;
+      } else {
+        if (!Object.hasOwn(parent, leaf) || parent[leaf] === undefined) {
+          return { ok: false, errors: [`patch[${i}] (remove ${rawOp.path}): path không tồn tại để remove.`] };
+        }
+        delete parent[leaf];
+      }
     } else {
-      base[k] = mergeJsonPatch(base[k], v);
+      return { ok: false, errors: [`patch[${i}] (${op} ${rawOp.path}): node cha không phải object hoặc array.`] };
     }
   }
-  return base;
+
+  return { ok: true, value: doc };
 }
 
 export interface ParsedClaudeOutput {

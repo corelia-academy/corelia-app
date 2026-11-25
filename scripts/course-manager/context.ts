@@ -182,7 +182,7 @@ export function buildScopedPatchSection(
 
   for (const entry of changedFields) {
     if (entry.kind === "removed") {
-      lines.push(`#### \`${entry.path}\` (đã xóa)`, "", "_Field đã bị xóa (`null` trong Merge Patch)._", "");
+      lines.push(`#### \`${entry.path}\` (đã xóa)`, "", "_Field đã bị xóa trong JSON Patch._", "");
       continue;
     }
     const { key, isMarkdown } = containerForPath(entry.path);
@@ -948,8 +948,8 @@ export function buildPromptBundle(
     const prevReview = readOptional(path.join(courseDir, "reviews", `${lessonId}.json`));
 
     parts.push(
-      "Bạn đang chạy **PATCH MODE** để sửa lỗi có chủ đích cho MỘT lesson Corelia mà KHÔNG viết lại toàn bộ file. Hãy trả về một JSON object có dạng `{\"patch\": <JSON Merge Patch>}`, trong đó trường `patch` phải là JSON object chứa ít nhất một field bị thay đổi để merge đè vào `lessons/<id>.json` (dùng `null` cho field cần xóa; trường không đổi thì bỏ qua, KHÔNG bọc chuỗi JSON vào field khác).\n",
-      "Ngữ nghĩa JSON Merge Patch: object được merge theo field; **mảng bị thay nguyên**, nên khi sửa bất kỳ phần tử nào của một mảng (như `practice.checklist_items`, `quiz.questions`, `article.diagrams`, `verification_plan`) thì phải trả lại **toàn bộ mảng** với mọi phần tử đầy đủ mọi field.\n",
+      "Bạn đang chạy **PATCH MODE** để sửa lỗi có chủ đích cho MỘT lesson Corelia mà KHÔNG viết lại toàn bộ file. Hãy trả về một JSON object có dạng `{\"patch\": [<op>, ...]}`, trong đó `patch` là mảng JSON Patch (RFC 6902) chứa ít nhất một operation (`op` chỉ dùng `\"add\"`, `\"remove\"`, hoặc `\"replace\"`; `path` là JSON Pointer trỏ tới đúng field cần sửa, ví dụ `/code/blanks/2/feedback`, `/quiz/questions/1/explanation`, `/article/description_markdown`; trường không đổi thì bỏ qua, KHÔNG bọc chuỗi JSON vào field khác).\n",
+      "Quy tắc JSON Pointer & mảng: khi sửa một field của phần tử trong mảng (như `practice.checklist_items`, `quiz.questions`, `code.blanks`, `article.diagrams`, `verification_plan`), hãy nhắm trực tiếp JSON Pointer vào field của phần tử đó (ví dụ `/quiz/questions/1/explanation` hoặc `/practice/checklist_items/-` để thêm cuối mảng), **KHÔNG** chép lại toàn bộ mảng. Escape `/` thành `~1` và `~` thành `~0` trong tên key nếu có. Khi `add` phần tử mảng mới phải truyền object đầy đủ mọi field bắt buộc; không `remove` hoặc gán `null` cho các field bắt buộc của bài học.\n",
       "Lưu ý hội tụ: kiểm tra lại riêng toàn bộ câu và đoạn vừa thêm hoặc viết lại — bảo đảm không đưa vào thuật ngữ, cú pháp, ký hiệu mới chưa giải thích tại lần xuất hiện đầu và mọi phát biểu mới đều có nguồn trong Lesson Context JSON hoặc kết quả chạy thật.\n\n",
     );
     if (extraErrors.length > 0) {
