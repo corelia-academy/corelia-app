@@ -83,6 +83,7 @@ function setupCourseFixture(
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "cm-t2-"));
   const courseDir = path.join(tmp, ".course-runs", "demo");
   fs.mkdirSync(path.join(courseDir, "lessons"), { recursive: true });
+  fs.mkdirSync(path.join(courseDir, "reviews"), { recursive: true });
   fs.writeFileSync(
     path.join(courseDir, "curriculum.json"),
     JSON.stringify({
@@ -95,6 +96,9 @@ function setupCourseFixture(
     }),
     "utf8",
   );
+  const skillScripts = path.join(tmp, ".claude", "skills", "course-author", "scripts");
+  fs.mkdirSync(skillScripts, { recursive: true });
+  fs.writeFileSync(path.join(skillScripts, "lesson-lint.mjs"), "process.exit(0);\n", "utf8");
   for (const l of lessons) {
     fs.writeFileSync(
       path.join(courseDir, "lessons", `${l.id}.json`),
@@ -1881,7 +1885,7 @@ test("T6: sản xuất khóa theo phase — bundle, merge, trùng id, final_assi
     createMinimalSkillRepo(tmp);
     const skillScripts = path.join(tmp, ".claude", "skills", "course-author", "scripts");
     const realScripts = path.join(REPO_ROOT, ".claude", "skills", "course-author", "scripts");
-    for (const s of ["curriculum-lint.mjs", "review-lint.mjs", "labels.mjs", "course-digest.mjs", "code-blocks.mjs"]) {
+    for (const s of ["curriculum-lint.mjs", "review-lint.mjs", "labels.mjs", "labels-lib.mjs", "course-digest.mjs", "code-blocks.mjs"]) {
       const src = path.join(realScripts, s);
       if (fs.existsSync(src)) fs.copyFileSync(src, path.join(skillScripts, s));
     }
@@ -2168,7 +2172,16 @@ test("T6: sản xuất khóa theo phase — bundle, merge, trùng id, final_assi
             ? {
                 lesson_id: lid,
                 title: "Kiểm tra kết quả đầu",
-                quiz: { questions: [{ prompt: "Câu hỏi?", options: [{ text: "A" }, { text: "B" }], correct_index: 0 }] },
+                quiz: {
+                  questions: [
+                    {
+                      prompt: "Câu hỏi?",
+                      options: [{ text: "A" }, { text: "B" }],
+                      correct_index: 0,
+                      explanation: "Giải thích rõ ràng đủ bốn mươi ký tự để vượt qua kiểm tra lesson-lint.",
+                    },
+                  ],
+                },
               }
             : {
                 lesson_id: lid,
@@ -2938,6 +2951,7 @@ test("V-05: curriculum fix mode injects current curriculum + needs_fix review (p
     fs.copyFileSync(realLabels, path.join(skillDir, "scripts", "labels.mjs"));
     const realLabelsLib = path.join(REPO_ROOT, ".claude", "skills", "course-author", "scripts", "labels-lib.mjs");
     fs.copyFileSync(realLabelsLib, path.join(skillDir, "scripts", "labels-lib.mjs"));
+    fs.writeFileSync(path.join(skillDir, "scripts", "curriculum-lint.mjs"), "process.exit(0);\n", "utf8");
 
     // Setup phased repo with p1 done, p2 active, p3 remaining (so p2 is middle phase)
     fs.mkdirSync(path.join(tmp, ".course-plan", "paths"), { recursive: true });
@@ -5446,6 +5460,272 @@ test("V-22: RFC 6902 JSON Patch ops, atomic rejection, ~1/~0 escapes, and protec
     const saved = JSON.parse(fs.readFileSync(lessonPath, "utf8")) as typeof codeLesson;
     assert.equal(saved.code.blanks[0].feedback, "Part B (Bai 1, Bai 2)");
     assert.equal(saved.code.instructions, "Dien vai tro vao cho trong.");
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+  }
+});
+
+test("S1: fail-closed lint runner stops on lesson-lint crash (title=5), throws in runLesson/runCourse & inspectCourse(true), and enforces Gate 2 in completeCoursePhase", async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "cm-s1-"));
+  try {
+    createMinimalSkillRepo(tmp);
+    const skillDir = path.join(tmp, ".claude", "skills", "course-author");
+    const realScripts = path.join(REPO_ROOT, ".claude", "skills", "course-author", "scripts");
+    for (const s of ["curriculum-lint.mjs", "labels.mjs", "labels-lib.mjs", "lint-runner.mjs"]) {
+      fs.copyFileSync(path.join(realScripts, s), path.join(skillDir, "scripts", s));
+    }
+
+    // 1. Setup phased course with L1-1 having title = 5 (causes real lesson-lint crash)
+    fs.mkdirSync(path.join(tmp, ".course-plan", "paths"), { recursive: true });
+    fs.writeFileSync(
+      path.join(tmp, ".course-plan", "paths", "demo-map.json"),
+      JSON.stringify({ map: "demo-map", phases: [{ id: "p1", title: "Phase 1" }] }),
+    );
+    fs.writeFileSync(
+      path.join(tmp, ".course-plan", "backlog.json"),
+      JSON.stringify({ proposals: [{ slug: "demo", map: "demo-map", status: "chosen", produced_phases: [] }] }),
+    );
+
+    const courseDir = path.join(tmp, ".course-runs", "demo");
+    fs.mkdirSync(path.join(courseDir, "lessons"), { recursive: true });
+    fs.mkdirSync(path.join(courseDir, "reviews"), { recursive: true });
+    fs.writeFileSync(
+      path.join(courseDir, "handoff.json"),
+      JSON.stringify({ slug: "demo", title: "Demo", map: "demo-map", phases: [{ id: "p1", title: "Phase 1" }] }),
+    );
+    fs.writeFileSync(path.join(courseDir, "metadata.json"), JSON.stringify({ slug: "demo", title: "Demo" }));
+    fs.writeFileSync(path.join(courseDir, "brief.json"), JSON.stringify({ audience: "devs" }));
+    fs.writeFileSync(path.join(courseDir, "research.json"), JSON.stringify({ status: "ready", sources: [], topics: [] }));
+    fs.writeFileSync(
+      path.join(courseDir, "curriculum.json"),
+      JSON.stringify({
+        modules: [{ module_id: "M1", phase_id: "p1", title: "M1", lessons: [{ lesson_id: "L1-1", title: "Bài 1", type: "article" }] }],
+      }),
+    );
+    fs.writeFileSync(
+      path.join(courseDir, "lessons", "L1-1.json"),
+      JSON.stringify({
+        lesson_id: "L1-1",
+        title: 5,
+        article: { description_markdown: "Bạn hãy học bài này." },
+      }),
+    );
+
+    // 1a. verifyLesson fails closed with lint_error != null when lesson-lint crashes on title = 5
+    const vRep = verifyLesson(tmp, "demo", "L1-1", true);
+    assert.equal(vRep.passed, false);
+    assert.ok(vRep.lint_error !== null);
+    assert.match(vRep.lint_error ?? "", /lesson-lint\.mjs/);
+    assert.match(vRep.verification_markdown, /lint không chạy được/);
+
+    // 1b. runLesson throws with lessonId + runner error and calls execute 0 times (no patch)
+    let executeCalls = 0;
+    await assert.rejects(
+      runLesson(tmp, "demo", "L1-1", {
+        dry_run: false,
+        max_cycles: 3,
+        timeout_secs: 30,
+        force: false,
+        execute: async () => {
+          executeCalls += 1;
+          return { provider: "agy", model: "gemini-4-hydrogen-high", raw_output: "{}", parsed_json: {}, tokens: 1, duration_ms: 1 };
+        },
+      }),
+      /L1-1.*lesson-lint\.mjs/,
+    );
+    assert.equal(executeCalls, 0);
+
+    // 1c. runCourse records halted_reason instead of passing silently
+    const rcOut = await runCourse(tmp, "demo", undefined, {
+      dry_run: false,
+      max_cycles: 3,
+      timeout_secs: 30,
+      force: false,
+      execute: async () => {
+        executeCalls += 1;
+        return { provider: "agy", model: "gemini-4-hydrogen-high", raw_output: "{}", parsed_json: {}, tokens: 1, duration_ms: 1 };
+      },
+    });
+    assert.equal(executeCalls, 0);
+    assert.match(rcOut.halted_reason ?? "", /L1-1/);
+
+    // 1d. inspectCourse(..., true) throws on lint crash; inspectCourse(..., false) still works
+    assert.doesNotThrow(() => inspectCourse(tmp, courseDir, false));
+    assert.throws(() => inspectCourse(tmp, courseDir, true), /lesson-lint\.mjs/);
+
+    // 2. Gate 2 of completeCoursePhase (phase-done): lesson with review verdict pass + a lesson-lint error fails Gate 2
+    fs.writeFileSync(
+      path.join(courseDir, "lessons", "L1-1.json"),
+      JSON.stringify({
+        lesson_id: "L1-1",
+        title: "Tiêu đề lệch curriculum",
+        article: { description_markdown: "Bạn hãy học bài này." },
+      }),
+    );
+    fs.writeFileSync(path.join(courseDir, "reviews", "L1-1.json"), JSON.stringify(makePassReview("article")));
+    const currRevChecks = [
+      "alignment",
+      "outcome_coverage",
+      "learning_flow",
+      "practice_and_feedback",
+      "review_and_application",
+      "final_assignment",
+      "sources_by_topic",
+      "platform_formats",
+    ].map((c) => ({ criterion: c, result: "ok", basis: "ok", refs: ["M1"] }));
+    const courseRevChecks = [
+      "terminology_consistency",
+      "cross_lesson_contradiction",
+      "recall_validity",
+      "no_duplicate_teaching",
+      "concept_order",
+    ].map((c) => ({ criterion: c, result: "ok", basis: "ok", refs: ["L1-1"] }));
+    fs.writeFileSync(path.join(courseDir, "reviews", "curriculum.p1.json"), JSON.stringify({ verdict: "pass", checks: currRevChecks, issues: [] }));
+    fs.writeFileSync(path.join(courseDir, "reviews", "course.p1.json"), JSON.stringify({ verdict: "pass", checks: courseRevChecks, issues: [] }));
+
+    const phaseDoneRes = completeCoursePhase(tmp, "demo");
+    assert.equal(phaseDoneRes.ok, false);
+    assert.ok(phaseDoneRes.missing_gates.some((g) => g.includes("Gate 2") && g.includes("L1-1")));
+
+    // 3. runScript/labels.mjs fail và review-lint crash đều làm runCourseStep throw
+    fs.writeFileSync(path.join(skillDir, "roles", "03-curriculum.md"), "CURRICULUM_ROLE");
+    fs.mkdirSync(path.join(courseDir, "research"), { recursive: true });
+    fs.writeFileSync(
+      path.join(courseDir, "research", "p1.json"),
+      JSON.stringify({ status: "ready", sources: [], topics: [{ id: "t1", title: "T1", mark: "essential" }] }),
+    );
+    fs.writeFileSync(path.join(skillDir, "scripts", "labels.mjs"), 'console.error("labels broken"); process.exit(1);\n');
+    await assert.rejects(
+      runCourseStep(tmp, "demo", "curriculum", {
+        dry_run: false,
+        max_cycles: 3,
+        timeout_secs: 30,
+        force: false,
+        execute: async () => ({
+          provider: "mock",
+          model: "m",
+          raw_output: "{}",
+          tokens: 1,
+          duration_ms: 1,
+          parsed_json: {
+            curriculum: {
+              outcomes: [{ outcome_id: "O1", text: "O1", check_lesson_ids: ["L1-1"] }],
+              modules: [{ module_id: "M1", title: "Module 1", lessons: [{ lesson_id: "L1-1", title: "Bài 1", type: "article" }] }],
+              no_video_reason: "Không có video",
+              no_code_reason: "Không có code",
+              unused_primary_videos: [],
+              missing: [],
+            },
+            final_assignment: null,
+            frame_md: null,
+          },
+        }),
+      }),
+      /labels\.mjs/,
+    );
+
+    fs.writeFileSync(path.join(skillDir, "scripts", "review-lint.mjs"), 'throw new Error("review-lint crash");\n');
+    await assert.rejects(
+      runCourseStep(tmp, "demo", "curriculum-review", {
+        dry_run: false,
+        max_cycles: 3,
+        timeout_secs: 30,
+        force: false,
+        execute: async () => ({
+          provider: "mock",
+          model: "m",
+          raw_output: "{}",
+          tokens: 1,
+          duration_ms: 1,
+          parsed_json: { verdict: "pass", checks: currRevChecks, issues: [], needs_research: [] },
+        }),
+      }),
+      /review-lint\.mjs/,
+    );
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+  }
+});
+
+test("V-23: inspectCourse(..., true) skips lesson-lint without lessons/*.json and skips review-lint without reviews/, while staying fail-closed on non-curriculum IDs when lessons/ exists", () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "cm-v23-"));
+  try {
+    createMinimalSkillRepo(tmp);
+    const skillDir = path.join(tmp, ".claude", "skills", "course-author");
+    const realScripts = path.join(REPO_ROOT, ".claude", "skills", "course-author", "scripts");
+    for (const s of ["lesson-lint.mjs", "review-lint.mjs", "code-blocks.mjs", "lint-runner.mjs"]) {
+      fs.copyFileSync(path.join(realScripts, s), path.join(skillDir, "scripts", s));
+    }
+
+    const courseDir = path.join(tmp, ".course-runs", "v23-demo");
+    fs.mkdirSync(path.join(courseDir, "reviews"), { recursive: true });
+    fs.writeFileSync(
+      path.join(courseDir, "research.json"),
+      JSON.stringify({ status: "ready", sources: [], topics: [] }),
+    );
+    fs.writeFileSync(
+      path.join(courseDir, "curriculum.json"),
+      JSON.stringify({
+        modules: [
+          {
+            module_id: "M1",
+            title: "Module 1",
+            lessons: [
+              { lesson_id: "L1-1", title: "Bài 1", type: "article" },
+              { lesson_id: "L1-2", title: "Bài 2", type: "article" },
+            ],
+          },
+        ],
+      }),
+    );
+    const currRevChecks = [
+      "alignment",
+      "outcome_coverage",
+      "learning_flow",
+      "practice_and_feedback",
+      "review_and_application",
+      "final_assignment",
+      "sources_by_topic",
+      "platform_formats",
+    ].map((c) => ({ criterion: c, result: "ok", basis: "ok", refs: ["M1"] }));
+    fs.writeFileSync(
+      path.join(courseDir, "reviews", "curriculum.p1.json"),
+      JSON.stringify({ verdict: "pass", checks: currRevChecks, issues: [] }),
+    );
+
+    // 1. Có curriculum + research + reviews/curriculum.p1.json, không có lessons/ -> không throw, toàn bộ chưa_viết
+    const rNoLessons = inspectCourse(tmp, courseDir, true);
+    assert.equal(rNoLessons.summary.total, 2);
+    assert.equal(rNoLessons.summary.chưa_viết, 2);
+
+    // 2. Có lessons/ nhưng 0 file .json -> không throw
+    fs.mkdirSync(path.join(courseDir, "lessons"), { recursive: true });
+    const rEmptyLessons = inspectCourse(tmp, courseDir, true);
+    assert.equal(rEmptyLessons.summary.chưa_viết, 2);
+
+    // 3. Có lessons/*.json nhưng không có reviews/ -> không throw, phân loại theo lesson-lint
+    fs.rmSync(path.join(courseDir, "reviews"), { recursive: true, force: true });
+    fs.writeFileSync(
+      path.join(courseDir, "lessons", "L1-1.json"),
+      JSON.stringify({ lesson_id: "L1-1", title: "Bài 1", article: { description_markdown: "Bạn hãy học bài này." } }),
+    );
+    fs.writeFileSync(
+      path.join(courseDir, "lessons", "L1-2.json"),
+      JSON.stringify({ lesson_id: "L1-2", title: "Tiêu đề lệch", article: { description_markdown: "Bạn hãy học." } }),
+    );
+    const rNoReviews = inspectCourse(tmp, courseDir, true);
+    assert.equal(rNoReviews.summary.total, 2);
+    assert.equal(rNoReviews.lessons.find((l) => l.lesson_id === "L1-1")?.status, "chờ_review");
+    const l2 = rNoReviews.lessons.find((l) => l.lesson_id === "L1-2");
+    assert.equal(l2?.status, "chờ_kiểm_chứng");
+    assert.ok((l2?.lint_problems.length ?? 0) > 0);
+
+    // 4. Khi lessons/ có file .json báo id ngoài curriculum -> vẫn throw fail-closed
+    fs.writeFileSync(
+      path.join(courseDir, "lessons", "L9-9.json"),
+      JSON.stringify({ lesson_id: "L9-9", title: "Lạc", article: { description_markdown: "Xem M1 nhé." } }),
+    );
+    assert.throws(() => inspectCourse(tmp, courseDir, true), /\(L9-9\)/);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }

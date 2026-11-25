@@ -293,6 +293,7 @@ async function main(): Promise<void> {
       `=== VERIFY ${rep.lesson_id} (${rep.lesson_type}) -> ${rep.passed ? "PASS" : "FAIL"} ===`,
     );
     for (const c of rep.checks) console.log(`[${c.status}] ${c.id} — ${c.detail}`);
+    if (rep.lint_error) console.log(`[lint-error] ${rep.lint_error}`);
     for (const p of rep.lint_problems) console.log(`[lint] ${p}`);
     for (const d of rep.diagram_problems) console.log(`[diagram] ${d}`);
     return;

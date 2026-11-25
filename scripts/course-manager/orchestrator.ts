@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { countReviewRounds } from "../../.claude/skills/course-author/scripts/course-status-lib.mjs";
+import { runLintScript, runScript } from "../../.claude/skills/course-author/scripts/lint-runner.mjs";
 import {
   appendRunLog,
   applyJsonPatch,
@@ -16,7 +17,6 @@ import {
   curriculumReviewAckPath,
   stepNumber,
 } from "./context.ts";
-import { findExecutable, runCmd } from "./exec.ts";
 import {
   assertActivePhase,
   getPhaseLessonIds,
@@ -54,16 +54,23 @@ function runScriptAndCollect(
   args: readonly string[],
 ): string[] {
   const script = path.join(repoRoot, ".claude", "skills", "course-author", "scripts", scriptName);
-  if (!fs.existsSync(script)) return [];
-  const node = findExecutable(["node.exe", "node.cmd", "node"]);
-  if (!node) return [];
-  const out = runCmd(node, [script, ...args], repoRoot, undefined, 25_000);
-  if (out.exitOk) return [];
-  const combined = `${out.stdout}\n${out.stderr}`;
-  return combined
-    .split(/\r?\n/)
-    .map((l) => l.trim())
-    .filter(Boolean);
+  const res = runLintScript(script, args, { cwd: repoRoot });
+  if (!res.ok) {
+    throw new Error(res.error);
+  }
+  return res.lines;
+}
+
+function runHelperScript(
+  repoRoot: string,
+  scriptName: string,
+  args: readonly string[],
+): void {
+  const script = path.join(repoRoot, ".claude", "skills", "course-author", "scripts", scriptName);
+  const res = runScript(script, args, { cwd: repoRoot });
+  if (!res.ok) {
+    throw new Error(res.error);
+  }
 }
 
 export function detectCoordinatorException(revJson: Record<string, unknown>): string | null {
@@ -668,7 +675,7 @@ export async function runCourseStep(
           fs.writeFileSync(fp, parsed.frame_md, "utf8");
           writtenFiles.push(fp);
         }
-        runScriptAndCollect(repoRoot, "labels.mjs", [courseDir]);
+        runHelperScript(repoRoot, "labels.mjs", [courseDir]);
         lintProblems.push(...runScriptAndCollect(repoRoot, "curriculum-lint.mjs", [courseDir]));
       }
       if (faInvalid || lintProblems.length > 0) logResult = "cần_sửa";
@@ -685,7 +692,7 @@ export async function runCourseStep(
         fs.writeFileSync(fp, parsed.frame_md, "utf8");
         writtenFiles.push(fp);
       }
-      runScriptAndCollect(repoRoot, "labels.mjs", [courseDir]);
+      runHelperScript(repoRoot, "labels.mjs", [courseDir]);
       lintProblems = runScriptAndCollect(repoRoot, "curriculum-lint.mjs", [courseDir]);
       if (lintProblems.length > 0) logResult = "cần_sửa";
     }
@@ -916,6 +923,9 @@ async function runLessonVerifyAndReviewLoop(params: {
 
   while (cycles < opts.max_cycles) {
     let vRep = verifyLesson(repoRoot, slug, lessonId, true);
+    if (vRep.lint_error) {
+      throw new Error(`Lint lỗi cho bài ${lessonId}: ${vRep.lint_error}`);
+    }
     let machineErrors = [
       ...vRep.lint_problems,
       ...vRep.diagram_problems,
@@ -975,6 +985,9 @@ async function runLessonVerifyAndReviewLoop(params: {
         }
 
         vRep = verifyLesson(repoRoot, slug, lessonId, true);
+        if (vRep.lint_error) {
+          throw new Error(`Lint lỗi cho bài ${lessonId}: ${vRep.lint_error}`);
+        }
         machineErrors = [
           ...vRep.lint_problems,
           ...vRep.diagram_problems,

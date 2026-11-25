@@ -6,6 +6,7 @@ import {
   extractMarkdownCodeBlocks,
   extractVisibleMarkdownFields,
 } from "../../.claude/skills/course-author/scripts/code-blocks.mjs";
+import { runLintScript } from "../../.claude/skills/course-author/scripts/lint-runner.mjs";
 import { findExecutable, runCmd } from "./exec.ts";
 import type { VerifyCheck, VerifyReport } from "./types.ts";
 
@@ -1187,12 +1188,14 @@ export function formatVerificationMarkdown(
   checks: readonly VerifyCheck[],
   lintProblems: readonly string[],
   diagramLint?: DiagramLintReport | null,
+  lintError?: string | null,
 ): string {
   const diagramBlockingCount = diagramLint?.blocking.length ?? 0;
   const passed =
     !checks.some((c) => c.status === "fail") &&
     lintProblems.length === 0 &&
-    diagramBlockingCount === 0;
+    diagramBlockingCount === 0 &&
+    !lintError;
   const lines = [
     `# Verification Report: ${lessonId}`,
     "",
@@ -1224,7 +1227,12 @@ export function formatVerificationMarkdown(
   }
 
   lines.push("", "## Lesson Lint", "");
-  if (lintProblems.length === 0) {
+  if (lintError) {
+    lines.push(`- status: fail — lint không chạy được: ${lintError}`);
+    for (const p of lintProblems) {
+      lines.push(`- status: fail — ${p}`);
+    }
+  } else if (lintProblems.length === 0) {
     lines.push("- Không phát hiện lỗi `lesson-lint.mjs`.");
   } else {
     for (const p of lintProblems) {
@@ -1564,15 +1572,14 @@ export function verifyLesson(
     "lesson-lint.mjs",
   );
   const lintProblems: string[] = [];
-  if (fs.existsSync(lintScript)) {
-    const node = findExecutable(["node.exe", "node.cmd", "node"]);
-    if (node) {
-      const out = runCmd(node, [lintScript, courseDir, lessonId], repoRoot, undefined, 20_000);
-      const combined = `${out.stdout}\n${out.stderr}`;
-      for (const line of combined.split(/\r?\n/)) {
-        const m = line.trim().match(new RegExp(`^(?:[-*]\\s*)?${lessonId}:\\s*(.+)$`));
-        if (m) lintProblems.push(m[1].trim());
-      }
+  let lintError: string | null = null;
+  const lintRes = runLintScript(lintScript, [courseDir, lessonId], { cwd: repoRoot });
+  if (!lintRes.ok) {
+    lintError = lintRes.error;
+  } else {
+    lintProblems.push(...(lintRes.problems.get(lessonId) ?? []));
+    if (lintRes.problems.size > 0 && lintProblems.length === 0) {
+      lintError = `lesson-lint.mjs báo lỗi ngoài '${lessonId}': ${lintRes.lines.slice(0, 10).join(" | ")}`;
     }
   }
 
@@ -1580,10 +1587,11 @@ export function verifyLesson(
   const passed =
     !checks.some((c) => c.status === "fail") &&
     lintProblems.length === 0 &&
-    diagramProblems.length === 0;
+    diagramProblems.length === 0 &&
+    lintError === null;
   const notRun = checks.filter((c) => c.status === "not_run");
   const verification_markdown = appendTier2(
-    formatVerificationMarkdown(lessonId, lessonType, checks, lintProblems, diagramLint),
+    formatVerificationMarkdown(lessonId, lessonType, checks, lintProblems, diagramLint, lintError),
   );
 
   if (write && written_path) {
@@ -1598,6 +1606,7 @@ export function verifyLesson(
     checks,
     not_run: notRun,
     lint_problems: lintProblems,
+    lint_error: lintError,
     diagram_problems: diagramProblems,
     verification_markdown,
     written_path,

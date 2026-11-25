@@ -376,7 +376,7 @@ export function completeCoursePhase(repoRoot: string, slug: string): PhaseDoneOu
   const active = assertActivePhase(resolveCoursePhaseState(repoRoot, slug), slug);
   const currentPhase = active.current_phase!;
   const courseDir = path.join(repoRoot, ".course-runs", slug);
-  const report = inspectCourse(repoRoot, courseDir, false);
+  const report = inspectCourse(repoRoot, courseDir, true);
   const gate = evaluatePhaseGates(repoRoot, courseDir, currentPhase.id, report.lessons);
 
   if (!gate.passed) {

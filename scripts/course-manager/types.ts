@@ -190,6 +190,7 @@ export interface VerifyReport {
   checks: VerifyCheck[];
   not_run: VerifyCheck[];
   lint_problems: string[];
+  lint_error: string | null;
   diagram_problems: string[];
   verification_markdown: string;
   written_path: string | null;

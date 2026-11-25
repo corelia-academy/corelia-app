@@ -1,3 +1,5 @@
+export function shouldRunLintScript(courseDir: string, scriptName: string): boolean;
+
 export function countReviewRounds(courseDir: string, id: string): number;
 
 export function getCourseStatus(

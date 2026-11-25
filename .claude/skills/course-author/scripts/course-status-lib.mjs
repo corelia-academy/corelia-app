@@ -2,9 +2,9 @@
 // Module logic phân loại trạng thái bài học dùng chung cho course-status.mjs và import-local.ts.
 import fs from "node:fs";
 import path from "node:path";
-import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { computeLessonNeedsRun } from "./code-blocks.mjs";
+import { runLintScript } from "./lint-runner.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -18,35 +18,37 @@ const readJson = (p, isOptional = false) => {
   }
 };
 
-function collectLintProblems(scriptName, dir, scriptsDir) {
+export function shouldRunLintScript(courseDir, scriptName) {
+  if (scriptName === "lesson-lint.mjs") {
+    const lessonsDir = path.join(courseDir, "lessons");
+    if (!fs.existsSync(lessonsDir)) return false;
+    if (!fs.statSync(lessonsDir).isDirectory()) return true;
+    return fs.readdirSync(lessonsDir).some((f) => f.endsWith(".json"));
+  }
+  if (scriptName === "review-lint.mjs") {
+    return fs.existsSync(path.join(courseDir, "reviews"));
+  }
+  return true;
+}
+
+function collectLintProblems(scriptName, dir, scriptsDir, validLessonIds) {
+  if (!shouldRunLintScript(dir, scriptName)) {
+    return new Map();
+  }
   const scriptPath = path.join(scriptsDir, scriptName);
-  const map = new Map();
-  const isDeno = typeof Deno !== "undefined" || (process.execPath && process.execPath.toLowerCase().includes("deno"));
-  const cmdArgs = isDeno ? ["run", "-A", "--no-config", scriptPath, dir] : [scriptPath, dir];
-  try {
-    execFileSync(process.execPath, cmdArgs, {
-      stdio: ["ignore", "pipe", "pipe"],
-      encoding: "utf8",
-    });
-  } catch (err) {
-    const stdout = (err.stdout ?? "").toString();
-    const stderr = (err.stderr ?? "").toString();
-    const lines = stdout.split("\n").map((l) => l.trim()).filter(Boolean);
-    for (const line of lines) {
-      const match = line.match(/^([A-Za-z0-9_-]+):\s*(.*)$/);
-      if (match) {
-        const id = match[1];
-        if (!map.has(id)) map.set(id, []);
-        map.get(id).push(match[2]);
-      }
-    }
-    // Nếu lint script thoát mã khác 0 mà không parse được bất kỳ dòng lỗi lint nào (<id>: ...)
-    if (map.size === 0) {
-      const errMsg = stderr.trim() || stdout.trim() || err.message;
-      throw new Error(`Lint script ${scriptName} thất bại (mã thoát ${err.status ?? "khác 0"}): ${errMsg}`);
+  const res = runLintScript(scriptPath, [dir]);
+  if (!res.ok) {
+    throw new Error(res.error);
+  }
+  if (validLessonIds) {
+    const allowCourseScope = scriptName === "review-lint.mjs";
+    for (const [id, errs] of res.problems.entries()) {
+      if (validLessonIds.has(id)) continue;
+      if (allowCourseScope && /^(?:curriculum|course)(?:\..+)?$/.test(id)) continue;
+      throw new Error(`Lint script ${scriptName} báo lỗi cấp khóa (${id}): ${errs.join(" | ")}`);
     }
   }
-  return map;
+  return res.problems;
 }
 
 export function countReviewRounds(courseDir, id) {
@@ -97,9 +99,16 @@ export function getCourseStatus(courseDir, options = {}) {
     throw new Error("curriculum.json không hợp lệ hoặc thiếu modules");
   }
 
+  const validLessonIds = new Set();
+  for (const m of curriculum.modules) {
+    for (const l of m.lessons ?? []) {
+      if (l?.lesson_id) validLessonIds.add(l.lesson_id);
+    }
+  }
+
   // 1. Chạy lesson-lint và review-lint để lấy danh sách lỗi theo lesson
-  const lessonLintProblems = collectLintProblems("lesson-lint.mjs", dir, scriptsDir);
-  const reviewLintProblems = collectLintProblems("review-lint.mjs", dir, scriptsDir);
+  const lessonLintProblems = collectLintProblems("lesson-lint.mjs", dir, scriptsDir, validLessonIds);
+  const reviewLintProblems = collectLintProblems("review-lint.mjs", dir, scriptsDir, validLessonIds);
 
   // 2. Phân loại trạng thái từng lesson
   const allLessons = [];

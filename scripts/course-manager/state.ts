@@ -1,8 +1,11 @@
 import fs from "node:fs";
 import path from "node:path";
 import { computeLessonNeedsRun } from "../../.claude/skills/course-author/scripts/code-blocks.mjs";
-import { countReviewRounds } from "../../.claude/skills/course-author/scripts/course-status-lib.mjs";
-import { findExecutable, runCmd } from "./exec.ts";
+import {
+  countReviewRounds,
+  shouldRunLintScript,
+} from "../../.claude/skills/course-author/scripts/course-status-lib.mjs";
+import { runLintScript } from "../../.claude/skills/course-author/scripts/lint-runner.mjs";
 import { getPhaseLessonIds, resolveCoursePhaseState } from "./phase.ts";
 import type {
   CostRow,
@@ -169,7 +172,11 @@ function parseLintScriptOutput(
   repoRoot: string,
   courseDir: string,
   scriptName: string,
+  validLessonIds?: ReadonlySet<string>,
 ): { map: Map<string, string[]>; error: string | null } {
+  if (!shouldRunLintScript(courseDir, scriptName)) {
+    return { map: new Map(), error: null };
+  }
   const scriptPath = path.join(
     repoRoot,
     ".claude",
@@ -178,26 +185,22 @@ function parseLintScriptOutput(
     "scripts",
     scriptName,
   );
-  const map = new Map<string, string[]>();
-  if (!fs.existsSync(scriptPath)) {
-    return { map, error: null };
+  const res = runLintScript(scriptPath, [courseDir], { cwd: repoRoot });
+  if (!res.ok) {
+    return { map: new Map(), error: res.error };
   }
-  const node = findExecutable(["node.exe", "node.cmd", "node"]);
-  if (!node) {
-    return { map, error: "Không tìm thấy `node` để chạy lint." };
-  }
-  const out = runCmd(node, [scriptPath, courseDir], repoRoot, undefined, 25_000);
-  const combined = `${out.stdout}\n${out.stderr}`;
-  for (const line of combined.split(/\r?\n/)) {
-    const trimmed = line.trim();
-    const match = trimmed.match(/^(?:[-*]\s*)?([A-Za-z0-9_-]+):\s*(.+)$/);
-    if (match) {
-      const list = map.get(match[1]) ?? [];
-      list.push(match[2].trim());
-      map.set(match[1], list);
+  if (validLessonIds) {
+    const allowCourseScope = scriptName === "review-lint.mjs";
+    for (const [id, errs] of res.problems.entries()) {
+      if (validLessonIds.has(id)) continue;
+      if (allowCourseScope && /^(?:curriculum|course)(?:\..+)?$/.test(id)) continue;
+      return {
+        map: new Map(),
+        error: `Lint script ${scriptName} báo lỗi cấp khóa (${id}): ${errs.join(" | ")}`,
+      };
     }
   }
-  return { map, error: out.timedOut ? `${scriptName} timeout` : null };
+  return { map: res.problems, error: null };
 }
 
 function readJsonOptional(filePath: string): Record<string, unknown> | null {
@@ -236,25 +239,8 @@ export function evaluatePhaseGates(
         "scripts",
         "review-lint.mjs",
       );
-      let lintIssues: string[] = [];
-      if (fs.existsSync(reviewLintScript)) {
-        const node = findExecutable(["node.exe", "node.cmd", "node"]);
-        if (!node) {
-          lintIssues = ["Không tìm thấy `node` để chạy review-lint.mjs"];
-        } else {
-          const out = runCmd(node, [reviewLintScript, courseDir, revId], repoRoot, undefined, 25_000);
-          if (!out.exitOk) {
-            const combined = `${out.stdout}\n${out.stderr}`;
-            lintIssues = combined
-              .split(/\r?\n/)
-              .map((l) => l.trim())
-              .filter(Boolean);
-            if (lintIssues.length === 0) {
-              lintIssues = [`review-lint.mjs thoát mã khác 0 cho ${revId}`];
-            }
-          }
-        }
-      }
+      const revLintRes = runLintScript(reviewLintScript, [courseDir, revId], { cwd: repoRoot });
+      const lintIssues = revLintRes.ok ? revLintRes.lines : [revLintRes.error];
       if (lintIssues.length > 0) {
         curriculumReview = "cần_sửa";
         curriculumReviewDetail = `review-lint lỗi (${revId}): ${lintIssues.join("; ")}`;
@@ -373,16 +359,30 @@ export function inspectCourse(
   };
 
   const logData = analyzeRunLog(courseDir, Date.now());
+  const modules = Array.isArray(curr?.modules) ? curr.modules : [];
+  const validLessonIds = new Set<string>();
+  for (const mod of modules) {
+    const modObj = mod as { lessons?: Array<Record<string, unknown>> };
+    for (const l of modObj.lessons ?? []) {
+      if (typeof l.lesson_id === "string" && l.lesson_id) {
+        validLessonIds.add(l.lesson_id);
+      }
+    }
+  }
+
   let lintMap = new Map<string, string[]>();
   let revLintMap = new Map<string, string[]>();
   let lintError: string | null = null;
 
   if (runLint && gates.has_curriculum) {
-    const l1 = parseLintScriptOutput(repoRoot, courseDir, "lesson-lint.mjs");
-    const l2 = parseLintScriptOutput(repoRoot, courseDir, "review-lint.mjs");
+    const l1 = parseLintScriptOutput(repoRoot, courseDir, "lesson-lint.mjs", validLessonIds);
+    const l2 = parseLintScriptOutput(repoRoot, courseDir, "review-lint.mjs", validLessonIds);
     lintMap = l1.map;
     revLintMap = l2.map;
     lintError = l1.error ?? l2.error;
+    if (lintError) {
+      throw new Error(lintError);
+    }
   }
 
   const lessons: LessonSummary[] = [];
@@ -396,7 +396,6 @@ export function inspectCourse(
     quá_trần: 0,
   };
 
-  const modules = Array.isArray(curr?.modules) ? curr.modules : [];
   for (const mod of modules) {
     const modObj = mod as { module_id?: string; lessons?: Array<Record<string, unknown>> };
     const moduleId = modObj.module_id ?? "-";
