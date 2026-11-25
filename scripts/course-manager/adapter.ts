@@ -73,6 +73,10 @@ const STEP_CAPABILITY_TABLE: Record<
     allowed: [...BASE_TOOLS, YOUTUBE_CAPTIONS_BASH],
     required: () => [],
   },
+  "lesson-patch": {
+    allowed: [...BASE_TOOLS],
+    required: () => [],
+  },
   "lesson-review": {
     allowed: [...BASE_TOOLS],
     required: () => [],
@@ -83,7 +87,14 @@ const STEP_CAPABILITY_TABLE: Record<
   },
 };
 
-function canonicalCapabilityKey(stepKey: string): string {
+function canonicalCapabilityKey(
+  stepKey: string,
+  options?: StepCapabilityOptions,
+): string {
+  const roleKey = options?.schemaKey?.trim().toLowerCase();
+  if (roleKey && roleKey in STEP_CAPABILITY_TABLE) {
+    return roleKey;
+  }
   const lower = stepKey.trim().toLowerCase();
   if (lower.startsWith("lesson:")) return "lesson";
   return lower;
@@ -96,7 +107,7 @@ export function getStepCapability(
   stepKey: string,
   options?: StepCapabilityOptions,
 ): StepCapability {
-  const key = canonicalCapabilityKey(stepKey);
+  const key = canonicalCapabilityKey(stepKey, options);
   const entry = STEP_CAPABILITY_TABLE[key];
   if (!entry) {
     throw new Error(`Không có cấu hình capability cho bước '${stepKey}'.`);

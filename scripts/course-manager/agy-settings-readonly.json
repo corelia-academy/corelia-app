@@ -9,7 +9,8 @@
     ],
     "deny": [
       "write_file(*)",
-      "mcp(*)"
+      "mcp(*)",
+      "command(*)"
     ],
     "ask": []
   }

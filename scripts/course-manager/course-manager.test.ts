@@ -4667,3 +4667,45 @@ test("V-17: non-object structured_output (array or primitive) is ignored/rejecte
     fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }
 });
+
+test("V-18: readonly settings deny command(*), lesson-patch uses readonly/BASE_TOOLS across agy and claude, and lesson write keeps captions", () => {
+  const readonlySettings = JSON.parse(
+    fs.readFileSync(path.join(REPO_ROOT, "scripts/course-manager/agy-settings-readonly.json"), "utf8"),
+  ) as { permissions?: { deny?: string[] } };
+  const lessonSettings = JSON.parse(
+    fs.readFileSync(path.join(REPO_ROOT, "scripts/course-manager/agy-settings-lesson.json"), "utf8"),
+  ) as { permissions?: { deny?: string[] } };
+
+  assert.equal((readonlySettings.permissions?.deny ?? []).includes("command(*)"), true);
+  assert.equal((lessonSettings.permissions?.deny ?? []).includes("command(*)"), false);
+
+  const patchArgs = buildAgyArgs(
+    { model: "gemini-4-hydrogen", effort: "high" },
+    "lesson",
+    { schemaKey: "lesson-patch" },
+  );
+  assert.match(patchArgs[patchArgs.indexOf("--settings") + 1], /agy-settings-readonly\.json$/);
+  assert.match(patchArgs[patchArgs.indexOf("--json-schema") + 1], /schemas[\\/]lesson-patch\.json$/);
+
+  const writeArgs = buildAgyArgs({ model: "gemini-4-hydrogen", effort: "high" }, "lesson");
+  assert.match(writeArgs[writeArgs.indexOf("--settings") + 1], /agy-settings-lesson\.json$/);
+  assert.match(writeArgs[writeArgs.indexOf("--json-schema") + 1], /schemas[\\/]lesson\.json$/);
+
+  const patchCap = getStepCapability("lesson", { schemaKey: "lesson-patch" });
+  assert.deepEqual(patchCap.allowed, ["Read", "Glob", "Grep"]);
+  assert.deepEqual(patchCap.required, []);
+
+  const claudePatchArgs = buildClaudeArgs(
+    { model: "sonnet", effort: "high" },
+    "lesson",
+    { schemaKey: "lesson-patch" },
+  );
+  const allowedToolsVal = claudePatchArgs[claudePatchArgs.indexOf("--allowedTools") + 1] ?? "";
+  assert.equal(allowedToolsVal, "Read,Glob,Grep");
+  assert.equal(allowedToolsVal.includes("youtube-captions"), false);
+  assert.equal(allowedToolsVal.includes("Bash"), false);
+
+  const denied = classifyPermissionDenials(["Bash"], "lesson", { schemaKey: "lesson-patch" });
+  assert.deepEqual(denied.blockingDenied, []);
+  assert.deepEqual(denied.infoDenied, ["Bash"]);
+});
