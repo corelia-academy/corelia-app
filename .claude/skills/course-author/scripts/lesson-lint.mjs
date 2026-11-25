@@ -275,6 +275,7 @@ for (const id of ids) {
     if ((s.action ?? "").length > ACTION_MAX) add(id, "practice", `p${i + 1}: action ${s.action.length} ký tự > ${ACTION_MAX} (tách mã vào snippet, giữ action là lời dẫn)`);
     if ((s.action ?? "").includes("```")) add(id, "practice", `p${i + 1}: action chứa code fence (đưa mã vào snippet)`);
     if (s.snippet !== undefined && (typeof s.snippet?.language !== "string" || !s.snippet.language.trim() || typeof s.snippet?.code !== "string" || !s.snippet.code.trim())) add(id, "practice", `p${i + 1}: snippet phải có language và code là chuỗi không rỗng`);
+    if (!Array.isArray(s.common_errors) || s.common_errors.filter((x) => typeof x === "string" && x.trim().length > 0).length === 0) add(id, "practice", `p${i + 1}: common_errors rỗng`);
   });
 
   if (frameStrings.length > 0) {

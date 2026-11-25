@@ -18,7 +18,8 @@
         "expected": "Môi trường sẵn sàng",
         "record": "Ghi nhận phiên bản",
         "common_errors": [
-          "Chưa cài đặt công cụ"
+          "Chưa cài đặt công cụ: cài công cụ theo hướng dẫn chính thức.",
+          "Lỗi khác: sao chép nguyên văn thông báo lỗi cùng lệnh vừa chạy và phiên bản liên quan (nếu có), bấm nút \"AI Summary\" trên bài, chọn công cụ AI rồi dán vào để hỏi."
         ]
       }
     ]

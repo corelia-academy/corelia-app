@@ -116,6 +116,7 @@ function savePatchRecordForRound(
   round: number,
   beforePatch: Record<string, unknown>,
   afterPatch: Record<string, unknown>,
+  patchObj?: Record<string, unknown>,
 ): string {
   const cacheDir = path.join(courseDir, ".cm-cache");
   fs.mkdirSync(cacheDir, { recursive: true });
@@ -135,9 +136,230 @@ function savePatchRecordForRound(
     round,
     changed_fields: computeJsonDiffPaths(baseline, afterPatch),
     before_lesson: baseline,
+    ...(patchObj ? { patch: patchObj } : {}),
   };
   fs.writeFileSync(recordPath, `${JSON.stringify(record, null, 2)}\n`, "utf8");
   return recordPath;
+}
+
+function saveRawPatchTurnArtifact(
+  courseDir: string,
+  lessonId: string,
+  round: number | null,
+  patchObj: Record<string, unknown>,
+  applied: boolean,
+  guardErrors: readonly string[],
+): string {
+  const cacheDir = path.join(courseDir, ".cm-cache");
+  fs.mkdirSync(cacheDir, { recursive: true });
+  let seq = 1;
+  while (fs.existsSync(path.join(cacheDir, `${lessonId}.patch.turn-${seq}.json`))) {
+    seq += 1;
+  }
+  const outPath = path.join(cacheDir, `${lessonId}.patch.turn-${seq}.json`);
+  const payload = {
+    turn: seq,
+    round,
+    lesson_id: lessonId,
+    applied,
+    guard_errors: [...guardErrors],
+    patch: patchObj,
+  };
+  fs.writeFileSync(outPath, `${JSON.stringify(payload, null, 2)}\n`, "utf8");
+  return outPath;
+}
+
+const PROTECTED_OBJECT_FIELDS: Readonly<Record<string, readonly string[]>> = {
+  "": [
+    "lesson_id",
+    "title",
+    "short_description",
+    "summary",
+    "source_ids",
+    "article",
+    "video",
+    "quiz",
+    "practice",
+    "code",
+    "verification_plan",
+  ],
+  article: ["description_markdown", "diagrams"],
+  video: ["video_id", "start_seconds", "end_seconds", "description_markdown"],
+  quiz: ["questions"],
+  practice: ["mode", "instructions_markdown", "checklist_items"],
+  code: [
+    "mode",
+    "language",
+    "file_path",
+    "instructions",
+    "starter_source",
+    "solution_source",
+    "reference_solution",
+    "blanks",
+    "hints",
+    "tests",
+  ],
+};
+
+const PROTECTED_ARRAY_ITEM_FIELDS: Readonly<Record<string, readonly string[]>> = {
+  "practice.checklist_items": [
+    "id",
+    "title",
+    "action",
+    "expected",
+    "record",
+    "common_errors",
+    "snippet",
+  ],
+  "quiz.questions": ["prompt", "options", "correct_index", "explanation"],
+  "quiz.questions[].options": ["text"],
+  "article.diagrams": ["id", "alt", "nodes", "edges"],
+  "article.diagrams[].nodes": ["id", "label"],
+  "article.diagrams[].edges": ["from", "to", "label"],
+  "code.blanks": ["id", "accepted_answers", "feedback"],
+  verification_plan: ["id", "kind", "tier", "action", "expected", "not_run_reason"],
+};
+
+function hasOwnNonUndefined(obj: Record<string, unknown>, key: string): boolean {
+  return Object.hasOwn(obj, key) && obj[key] !== undefined;
+}
+
+function isExplicitNullDelete(patchNode: unknown, key: string): boolean {
+  return isPlainObject(patchNode) && Object.hasOwn(patchNode, key) && patchNode[key] === null;
+}
+
+function checkProtectedArrayStructure(
+  beforeArr: readonly unknown[],
+  afterArr: unknown,
+  patchArr: unknown,
+  arrPath: string,
+  violations: string[],
+): void {
+  if (beforeArr.length === 0 || !beforeArr.every((x) => isPlainObject(x))) {
+    return;
+  }
+  const beforeObjs = beforeArr as Record<string, unknown>[];
+  if (!Array.isArray(afterArr)) {
+    violations.push(`${arrPath}: mảng object trước patch bị đổi kiểu thành ${typeof afterArr} sau patch.`);
+    return;
+  }
+  const hasNonObj = afterArr.some((x) => !isPlainObject(x));
+  if (hasNonObj) {
+    afterArr.forEach((x, idx) => {
+      if (!isPlainObject(x)) {
+        violations.push(
+          `${arrPath}[${idx}]: phần tử phải là JSON object (mọi phần tử trước patch là object), nhận được ${JSON.stringify(x)}.`,
+        );
+      }
+    });
+    return;
+  }
+
+  const afterObjs = afterArr as Record<string, unknown>[];
+  const protectedFields = PROTECTED_ARRAY_ITEM_FIELDS[arrPath] ?? [];
+  const beforeById = new Map<string, Record<string, unknown>>();
+  for (const item of beforeObjs) {
+    if (typeof item.id === "string" && item.id.trim()) {
+      beforeById.set(item.id, item);
+    }
+  }
+  const commonBeforeFields = protectedFields.filter((fk) =>
+    beforeObjs.every((item) => hasOwnNonUndefined(item, fk)),
+  );
+
+  for (let i = 0; i < afterObjs.length; i++) {
+    const afterItem = afterObjs[i];
+    const matchedBefore =
+      typeof afterItem.id === "string" && beforeById.has(afterItem.id)
+        ? beforeById.get(afterItem.id)!
+        : i < beforeObjs.length
+          ? beforeObjs[i]
+          : null;
+    const patchItem = Array.isArray(patchArr) ? patchArr[i] : undefined;
+    const reqFields = matchedBefore
+      ? protectedFields.filter((fk) => hasOwnNonUndefined(matchedBefore, fk))
+      : commonBeforeFields;
+
+    for (const fk of reqFields) {
+      if (!hasOwnNonUndefined(afterItem, fk) && !isExplicitNullDelete(patchItem, fk)) {
+        violations.push(
+          `${arrPath}[${i}]: thiếu field '${fk}' đã có trước patch (do mảng bị thay nguyên trong JSON Merge Patch).`,
+        );
+      }
+    }
+
+    const nestedBefore = matchedBefore ?? beforeObjs[0];
+    for (const nk of Object.keys(nestedBefore)) {
+      if (!hasOwnNonUndefined(afterItem, nk)) continue;
+      const bVal = nestedBefore[nk];
+      const aVal = afterItem[nk];
+      const pVal = isPlainObject(patchItem) ? patchItem[nk] : undefined;
+      if (Array.isArray(bVal)) {
+        checkProtectedArrayStructure(bVal, aVal, pVal, `${arrPath}[].${nk}`, violations);
+      } else if (isPlainObject(bVal)) {
+        if (!isPlainObject(aVal)) {
+          violations.push(`${arrPath}[${i}].${nk}: field object trước patch bị đổi sang ${typeof aVal}.`);
+        } else if (arrPath === "practice.checklist_items" && nk === "snippet") {
+          for (const sk of ["language", "code"]) {
+            if (hasOwnNonUndefined(bVal, sk) && !hasOwnNonUndefined(aVal, sk) && !isExplicitNullDelete(pVal, sk)) {
+              violations.push(`${arrPath}[${i}].snippet.${sk}: thiếu field đã có trước patch.`);
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+function checkProtectedObjectStructure(
+  beforeObj: Record<string, unknown>,
+  afterObj: Record<string, unknown>,
+  patchNode: unknown,
+  objectPath: string,
+  violations: string[],
+): void {
+  const fields = PROTECTED_OBJECT_FIELDS[objectPath] ?? [];
+  for (const fk of fields) {
+    if (
+      hasOwnNonUndefined(beforeObj, fk) &&
+      !hasOwnNonUndefined(afterObj, fk) &&
+      !isExplicitNullDelete(patchNode, fk)
+    ) {
+      const full = objectPath ? `${objectPath}.${fk}` : fk;
+      violations.push(`${full}: thiếu field đã có trước patch.`);
+    }
+  }
+
+  for (const k of Object.keys(beforeObj)) {
+    if (!hasOwnNonUndefined(afterObj, k)) continue;
+    const childPath = objectPath ? `${objectPath}.${k}` : k;
+    const beforeVal = beforeObj[k];
+    const afterVal = afterObj[k];
+    const childPatch = isPlainObject(patchNode) ? patchNode[k] : undefined;
+    if (isPlainObject(beforeVal)) {
+      if (!isPlainObject(afterVal)) {
+        violations.push(`${childPath}: object trước patch bị đổi thành ${typeof afterVal} sau patch.`);
+      } else {
+        checkProtectedObjectStructure(beforeVal, afterVal, childPatch, childPath, violations);
+      }
+    } else if (Array.isArray(beforeVal)) {
+      checkProtectedArrayStructure(beforeVal, afterVal, childPatch, childPath, violations);
+    }
+  }
+}
+
+/**
+ * Validates post-merge lesson integrity: preserves array-of-objects elements and protected
+ * fields checked by `lesson-lint.mjs`, allowing removal only via explicit `null` at object level.
+ */
+export function validatePatchedLessonStructure(
+  beforeLesson: Record<string, unknown>,
+  afterLesson: Record<string, unknown>,
+  patchObj: Record<string, unknown>,
+): string[] {
+  const violations: string[] = [];
+  checkProtectedObjectStructure(beforeLesson, afterLesson, patchObj, "", violations);
+  return violations;
 }
 
 function recordCurriculumReviewAck(courseDir: string, phaseId: string | null): void {
@@ -564,6 +786,9 @@ async function applyLessonPatchStep(params: {
   patchNotes: readonly string[];
   savePatchForRound: number | null;
 }): Promise<{
+  applied: boolean;
+  guardErrors: string[];
+  rawPatchPath: string;
   provider: string;
   model: string;
   tokens: number | null;
@@ -613,10 +838,30 @@ async function applyLessonPatchStep(params: {
   );
   const patchObj = (patchRes.parsed_json as { patch: Record<string, unknown> }).patch;
   const merged = mergeJsonPatch(beforePatch, patchObj) as Record<string, unknown>;
+  const guardErrors = validatePatchedLessonStructure(beforePatch, merged, patchObj);
+  const applied = guardErrors.length === 0;
+  const rawPatchPath = saveRawPatchTurnArtifact(
+    courseDir,
+    lessonId,
+    savePatchForRound,
+    patchObj,
+    applied,
+    guardErrors,
+  );
+
+  if (!applied) {
+    return {
+      ...patchRes,
+      applied: false,
+      guardErrors,
+      rawPatchPath,
+    };
+  }
+
   fs.writeFileSync(lessonPath, `${JSON.stringify(merged, null, 2)}\n`, "utf8");
 
   if (savePatchForRound !== null) {
-    savePatchRecordForRound(courseDir, lessonId, savePatchForRound, beforePatch, merged);
+    savePatchRecordForRound(courseDir, lessonId, savePatchForRound, beforePatch, merged, patchObj);
   }
   if (
     JSON.stringify(beforePatch.verification_plan ?? null) !==
@@ -625,7 +870,12 @@ async function applyLessonPatchStep(params: {
     stripTier2Section(verPath);
   }
 
-  return patchRes;
+  return {
+    ...patchRes,
+    applied: true,
+    guardErrors: [],
+    rawPatchPath,
+  };
 }
 
 async function runLessonVerifyAndReviewLoop(params: {
@@ -696,6 +946,34 @@ async function runLessonVerifyAndReviewLoop(params: {
           savePatchForRound: targetRound >= 2 ? targetRound : null,
         });
 
+        const numTurnsSuffix = res.num_turns != null ? ` | num_turns=${res.num_turns}` : "";
+        if (!res.applied) {
+          machineErrors = Array.from(new Set([...res.guardErrors, ...machineErrors]));
+          appendRunLog(
+            courseDir,
+            5,
+            lessonId,
+            "lesson-patch",
+            `${res.provider}:${res.model}`,
+            "end",
+            "needs_fix",
+            res.tokens,
+            res.duration_ms,
+            res.permission_denials,
+          );
+          traces.push({
+            phase: `patch_lint_retry_${attempt}`,
+            provider: res.provider,
+            model: res.model,
+            result: "fail",
+            detail: `Patch bị chặn bởi guard cấu trúc (${attempt}/2): ${res.guardErrors.join(" | ")} | raw=${res.rawPatchPath}${numTurnsSuffix}`,
+            ...(res.permission_denials && res.permission_denials.length > 0
+              ? { permission_denials: res.permission_denials }
+              : {}),
+          });
+          continue;
+        }
+
         vRep = verifyLesson(repoRoot, slug, lessonId, true);
         machineErrors = [
           ...vRep.lint_problems,
@@ -714,14 +992,15 @@ async function runLessonVerifyAndReviewLoop(params: {
           res.duration_ms,
           res.permission_denials,
         );
+        const baseDetail = vRep.passed
+          ? "Đã merge patch sửa lỗi lint/verify"
+          : `Vẫn fail sau patch (${attempt}/2): ${machineErrors.join(" | ")}`;
         traces.push({
           phase: `patch_lint_retry_${attempt}`,
           provider: res.provider,
           model: res.model,
           result: vRep.passed ? "ok" : "fail",
-          detail: vRep.passed
-            ? "Đã merge patch sửa lỗi lint/verify"
-            : `Vẫn fail sau patch (${attempt}/2): ${machineErrors.join(" | ")}`,
+          detail: `${baseDetail}${numTurnsSuffix}`,
           ...(res.permission_denials && res.permission_denials.length > 0
             ? { permission_denials: res.permission_denials }
             : {}),
@@ -824,44 +1103,82 @@ async function runLessonVerifyAndReviewLoop(params: {
     }
 
     const upcomingRound = countReviewRounds(courseDir, lessonId) + 1;
-    const patchRes = await applyLessonPatchStep({
-      repoRoot,
-      slug,
-      courseDir,
-      profile,
-      opts,
-      lessonId,
-      lessonType,
-      lessonPath,
-      verPath,
-      patchNotes: revLint,
-      savePatchForRound: upcomingRound,
-    });
-    appendRunLog(
-      courseDir,
-      5,
-      lessonId,
-      "lesson-patch",
-      `${patchRes.provider}:${patchRes.model}`,
-      "end",
-      "ok",
-      patchRes.tokens,
-      patchRes.duration_ms,
-      patchRes.permission_denials,
-    );
-    traces.push({
-      phase: `patch_cycle_${cycles}`,
-      provider: patchRes.provider,
-      model: patchRes.model,
-      result: "ok",
-      detail:
-        patchRes.num_turns != null
-          ? `Đã merge patch sửa theo review | num_turns=${patchRes.num_turns}`
-          : "Đã merge patch sửa theo review",
-      ...(patchRes.permission_denials && patchRes.permission_denials.length > 0
-        ? { permission_denials: patchRes.permission_denials }
-        : {}),
-    });
+    let patchApplied = false;
+    let guardFeedback = [...revLint];
+    for (let patchAttempt = 1; patchAttempt <= 2; patchAttempt++) {
+      const patchRes = await applyLessonPatchStep({
+        repoRoot,
+        slug,
+        courseDir,
+        profile,
+        opts,
+        lessonId,
+        lessonType,
+        lessonPath,
+        verPath,
+        patchNotes: guardFeedback,
+        savePatchForRound: upcomingRound,
+      });
+      const phaseName =
+        patchAttempt === 1 ? `patch_cycle_${cycles}` : `patch_cycle_${cycles}_retry_${patchAttempt - 1}`;
+      const numTurnsSuffix = patchRes.num_turns != null ? ` | num_turns=${patchRes.num_turns}` : "";
+      if (!patchRes.applied) {
+        guardFeedback = Array.from(new Set([...patchRes.guardErrors, ...guardFeedback]));
+        appendRunLog(
+          courseDir,
+          5,
+          lessonId,
+          "lesson-patch",
+          `${patchRes.provider}:${patchRes.model}`,
+          "end",
+          "needs_fix",
+          patchRes.tokens,
+          patchRes.duration_ms,
+          patchRes.permission_denials,
+        );
+        traces.push({
+          phase: phaseName,
+          provider: patchRes.provider,
+          model: patchRes.model,
+          result: "fail",
+          detail: `Patch bị chặn bởi guard cấu trúc (${patchAttempt}/2): ${patchRes.guardErrors.join(" | ")} | raw=${patchRes.rawPatchPath}${numTurnsSuffix}`,
+          ...(patchRes.permission_denials && patchRes.permission_denials.length > 0
+            ? { permission_denials: patchRes.permission_denials }
+            : {}),
+        });
+        continue;
+      }
+
+      patchApplied = true;
+      appendRunLog(
+        courseDir,
+        5,
+        lessonId,
+        "lesson-patch",
+        `${patchRes.provider}:${patchRes.model}`,
+        "end",
+        "ok",
+        patchRes.tokens,
+        patchRes.duration_ms,
+        patchRes.permission_denials,
+      );
+      traces.push({
+        phase: phaseName,
+        provider: patchRes.provider,
+        model: patchRes.model,
+        result: "ok",
+        detail: `Đã merge patch sửa theo review${numTurnsSuffix}`,
+        ...(patchRes.permission_denials && patchRes.permission_denials.length > 0
+          ? { permission_denials: patchRes.permission_denials }
+          : {}),
+      });
+      break;
+    }
+
+    if (!patchApplied) {
+      finalStatus = "cần_sửa";
+      break;
+    }
   }
 
   return { cycles, finalStatus, needsCoordinator, coordinatorReason };
@@ -998,6 +1315,24 @@ async function handleCourseReviewBlocking(
       patchNotes: notes,
       savePatchForRound: upcomingRound >= 2 ? upcomingRound : null,
     });
+    if (!patchRes.applied) {
+      appendRunLog(
+        courseDir,
+        5,
+        lid,
+        "lesson-patch",
+        `${patchRes.provider}:${patchRes.model}`,
+        "end",
+        "needs_fix",
+        patchRes.tokens,
+        patchRes.duration_ms,
+        patchRes.permission_denials,
+      );
+      coordinatorReasons.push(
+        `Bài ${lid}: patch course-review bị chặn bởi guard cấu trúc: ${patchRes.guardErrors.join(" | ")} (raw: ${patchRes.rawPatchPath})`,
+      );
+      continue;
+    }
     appendRunLog(
       courseDir,
       5,

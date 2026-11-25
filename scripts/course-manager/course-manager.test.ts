@@ -38,6 +38,7 @@ import {
   runCourse,
   runCourseStep,
   runLesson,
+  validatePatchedLessonStructure,
   writeReviewWithHistory,
 } from "./orchestrator.ts";
 import {
@@ -370,8 +371,8 @@ test("verify: checks practice checklist_items snippets and uses not_run for unsu
           mode: "checklist",
           instructions_markdown: "Test",
           checklist_items: [
-            { id: "p1", title: "JS hop le", action: "Chay", expected: "OK", snippet: { language: "javascript", code: "const x = 1 + 2;" } },
-            { id: "p2", title: "SQL not_run", action: "Chay", expected: "OK", snippet: { language: "sql", code: "SELECT 1;" } },
+            { id: "p1", title: "JS hop le", action: "Chay", expected: "OK", common_errors: ["Loi khac: dan vao AI Summary."], snippet: { language: "javascript", code: "const x = 1 + 2;" } },
+            { id: "p2", title: "SQL not_run", action: "Chay", expected: "OK", common_errors: ["Loi khac: dan vao AI Summary."], snippet: { language: "sql", code: "SELECT 1;" } },
           ],
         },
       },
@@ -385,7 +386,7 @@ test("verify: checks practice checklist_items snippets and uses not_run for unsu
           mode: "checklist",
           instructions_markdown: "Test",
           checklist_items: [
-            { id: "p1", title: "JS loi cu phap", action: "Chay", expected: "OK", snippet: { language: "javascript", code: "const x = ;" } },
+            { id: "p1", title: "JS loi cu phap", action: "Chay", expected: "OK", common_errors: ["Loi khac: dan vao AI Summary."], snippet: { language: "javascript", code: "const x = ;" } },
           ],
         },
       },
@@ -4708,4 +4709,257 @@ test("V-18: readonly settings deny command(*), lesson-patch uses readonly/BASE_T
   const denied = classifyPermissionDenials(["Bash"], "lesson", { schemaKey: "lesson-patch" });
   assert.deepEqual(denied.blockingDenied, []);
   assert.deepEqual(denied.infoDenied, ["Bash"]);
+});
+
+test("V-20: patch bundle includes write rules and array semantics; structural guard blocks array corruption, preserves null deletes, saves raw patch, and records retry num_turns", async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "cm-v20-"));
+  try {
+    createMinimalSkillRepo(tmp);
+    const skillDir = path.join(tmp, ".claude", "skills", "course-author");
+    fs.writeFileSync(path.join(skillDir, "roles", "05-lesson", "common.md"), "COMMON_05_MARKER");
+    fs.writeFileSync(path.join(skillDir, "roles", "05-lesson", "practice.md"), "PRACTICE_05_MARKER");
+    fs.writeFileSync(path.join(skillDir, "references", "principles.md"), "PRINCIPLES_MARKER");
+    fs.writeFileSync(path.join(skillDir, "references", "writing.md"), "WRITING_MARKER");
+    fs.writeFileSync(path.join(skillDir, "references", "platform.md"), "PLATFORM_MARKER\n## Công cụ cục bộ\n- youtube-captions.ts\n");
+
+    const courseDir = path.join(tmp, ".course-runs", "demo");
+    fs.mkdirSync(path.join(courseDir, "lessons"), { recursive: true });
+    fs.mkdirSync(path.join(courseDir, "reviews"), { recursive: true });
+    fs.writeFileSync(path.join(courseDir, "metadata.json"), JSON.stringify({ slug: "demo", title: "Demo" }));
+    fs.writeFileSync(path.join(courseDir, "brief.json"), JSON.stringify({ audience: "devs" }));
+    fs.writeFileSync(path.join(courseDir, "research.json"), JSON.stringify({ status: "ready", sources: [], topics: [] }));
+    fs.writeFileSync(
+      path.join(courseDir, "curriculum.json"),
+      JSON.stringify({
+        modules: [{ module_id: "M1", title: "M1", lessons: [{ lesson_id: "L1-4", title: "Thuc hanh", type: "practice" }] }],
+      }),
+    );
+
+    const basePracticeLesson: Record<string, unknown> = {
+      lesson_id: "L1-4",
+      title: "Thuc hanh",
+      short_description: "Tom tat",
+      summary: "Ket luan",
+      source_ids: ["S01"],
+      extra_field: "delete-me",
+      practice: {
+        mode: "checklist",
+        instructions_markdown: "Muc tieu thuc hanh.",
+        checklist_items: [
+          {
+            id: "step-1",
+            title: "Cai Node",
+            action: "Tai Node 22.6+",
+            expected: "Node da cai",
+            record: "",
+            common_errors: ["Loi khac: dan vao AI Summary."],
+          },
+          {
+            id: "step-2",
+            title: "Cai SDK",
+            action: "Chay npm install openai",
+            expected: "Goi openai duoc tai",
+            record: "",
+            common_errors: ["Loi khac: dan vao AI Summary."],
+          },
+        ],
+      },
+    };
+    const lessonPath = path.join(courseDir, "lessons", "L1-4.json");
+    fs.writeFileSync(lessonPath, `${JSON.stringify(basePracticeLesson, null, 2)}\n`, "utf8");
+
+    // 1. Patch bundle contains 05-lesson/common.md + practice.md + platform + array semantics (and drops youtube-captions)
+    const patchBundle = buildPromptBundle(tmp, "demo", "L1-4", "patch", []);
+    assert.ok(patchBundle.prompt.includes("COMMON_05_MARKER"));
+    assert.ok(patchBundle.prompt.includes("PRACTICE_05_MARKER"));
+    assert.ok(patchBundle.prompt.includes("PRINCIPLES_MARKER"));
+    assert.ok(patchBundle.prompt.includes("WRITING_MARKER"));
+    assert.ok(patchBundle.prompt.includes("PLATFORM_MARKER"));
+    assert.equal(patchBundle.prompt.includes("youtube-captions.ts"), false);
+    assert.match(patchBundle.prompt, /mảng bị thay nguyên/i);
+
+    // 2. Unit structural guard checks directly:
+    // 2a. [0, 1, 2] array replacement rejected
+    const badIdxMerged = mergeJsonPatch(basePracticeLesson, {
+      practice: { checklist_items: [0, 1, 2] },
+    }) as Record<string, unknown>;
+    const idxErrs = validatePatchedLessonStructure(basePracticeLesson, badIdxMerged, {
+      practice: { checklist_items: [0, 1, 2] },
+    });
+    assert.ok(idxErrs.some((e) => e.includes("practice.checklist_items[0]") && e.includes("JSON object")));
+
+    // 2b. Partial item missing `action` rejected
+    const partialItemPatch = {
+      practice: {
+        checklist_items: [
+          { id: "step-1", title: "Cai Node", expected: "OK", record: "", common_errors: ["Loi khac: AI Summary."] },
+        ],
+      },
+    };
+    const badPartialMerged = mergeJsonPatch(basePracticeLesson, partialItemPatch) as Record<string, unknown>;
+    const partialErrs = validatePatchedLessonStructure(basePracticeLesson, badPartialMerged, partialItemPatch);
+    assert.ok(partialErrs.some((e) => e.includes("practice.checklist_items[0]") && e.includes("'action'")));
+
+    // 2c. Explicit null at object level removes `extra_field` cleanly without error
+    const nullDeletePatch = { extra_field: null, title: "Thuc hanh" };
+    const okNullMerged = mergeJsonPatch(basePracticeLesson, nullDeletePatch) as Record<string, unknown>;
+    assert.equal("extra_field" in okNullMerged, false);
+    assert.deepEqual(validatePatchedLessonStructure(basePracticeLesson, okNullMerged, nullDeletePatch), []);
+
+    // 3. Orchestrator flow on review patch: first patch returns [0, 1, 2] -> NOT written, raw saved,
+    // feedback injected into next patch attempt, second patch returns complete checklist_items -> written + saved in patch.r2.json
+    const beforeBytes = fs.readFileSync(lessonPath);
+    let revRound = 0;
+    let patchCalls = 0;
+    let sawFeedbackInPrompt = false;
+    const validFullItems = [
+      {
+        id: "step-1",
+        title: "Cai Node",
+        action: "Tai Node 22.6+",
+        expected: "Node LTS da cai",
+        record: "",
+        common_errors: ["Loi khac: sao chep loi, bam AI Summary."],
+      },
+      {
+        id: "step-2",
+        title: "Cai SDK",
+        action: "Chay npm install openai",
+        expected: "Goi openai da cai",
+        record: "",
+        common_errors: ["Loi khac: sao chep loi, bam AI Summary."],
+      },
+    ];
+    const outcome = await runLesson(tmp, "demo", "L1-4", {
+      dry_run: false,
+      max_cycles: 3,
+      timeout_secs: 30,
+      force: false,
+      execute: async (_p, stepKey, _cwd, prompt) => {
+        if (stepKey === "lesson-review") {
+          revRound += 1;
+          if (revRound === 1) {
+            return {
+              provider: "agy",
+              model: "gemini-4-hydrogen-high",
+              raw_output: "{}",
+              parsed_json: {
+                verdict: "needs_fix",
+                checks: makePassReview("practice").checks,
+                issues: [
+                  {
+                    location: "practice.checklist_items[0].expected",
+                    criterion: "outcome_and_level",
+                    problem: "Can ghi ro hon",
+                    fix: "Sua expected cua step-1",
+                    category: "insufficient_description",
+                    severity: "blocking",
+                    rule_ref: "platform.md: Practice",
+                  },
+                ],
+              },
+              tokens: 20,
+              duration_ms: 5,
+              num_turns: 2,
+            };
+          }
+          return {
+            provider: "agy",
+            model: "gemini-4-hydrogen-high",
+            raw_output: "{}",
+            parsed_json: makePassReview("practice"),
+            tokens: 15,
+            duration_ms: 5,
+            num_turns: 1,
+          };
+        }
+        patchCalls += 1;
+        if (patchCalls === 1) {
+          // Verify disk lesson has NOT been overwritten before valid patch arrives
+          assert.deepEqual(fs.readFileSync(lessonPath), beforeBytes);
+          return {
+            provider: "agy",
+            model: "gemini-4-hydrogen-high",
+            raw_output: JSON.stringify({ patch: { practice: { checklist_items: [0, 1, 2] } } }),
+            parsed_json: { patch: { practice: { checklist_items: [0, 1, 2] } } },
+            tokens: 12,
+            duration_ms: 5,
+            num_turns: 1,
+          };
+        }
+        // Retry must receive structural guard violation inside "# Lỗi máy móc cần sửa ngay"
+        assert.deepEqual(fs.readFileSync(lessonPath), beforeBytes);
+        assert.match(prompt, /# Lỗi máy móc cần sửa ngay[\s\S]*practice\.checklist_items\[0\]/);
+        sawFeedbackInPrompt = true;
+        return {
+          provider: "agy",
+          model: "gemini-4-hydrogen-high",
+          raw_output: JSON.stringify({ patch: { practice: { checklist_items: validFullItems }, extra_field: null } }),
+          parsed_json: { patch: { practice: { checklist_items: validFullItems }, extra_field: null } },
+          tokens: 18,
+          duration_ms: 6,
+          num_turns: 1,
+        };
+      },
+    });
+    assert.equal(outcome.final_status, "đạt");
+    assert.equal(patchCalls, 2);
+    assert.equal(sawFeedbackInPrompt, true);
+    const updatedLesson = JSON.parse(fs.readFileSync(lessonPath, "utf8")) as {
+      extra_field?: unknown;
+      practice: { checklist_items: Array<{ id: string; expected: string }> };
+    };
+    assert.equal("extra_field" in updatedLesson, false);
+    assert.equal(updatedLesson.practice.checklist_items.length, 2);
+    assert.equal(updatedLesson.practice.checklist_items[0].expected, "Node LTS da cai");
+
+    // Verify raw patch turn artifacts saved for both rejected and applied turns, plus patch field on patch.r2.json
+    const turn1 = JSON.parse(fs.readFileSync(path.join(courseDir, ".cm-cache", "L1-4.patch.turn-1.json"), "utf8")) as {
+      applied: boolean;
+      guard_errors: string[];
+      patch: unknown;
+    };
+    assert.equal(turn1.applied, false);
+    assert.ok(turn1.guard_errors.length > 0);
+    assert.deepEqual(turn1.patch, { practice: { checklist_items: [0, 1, 2] } });
+
+    const r2Rec = JSON.parse(fs.readFileSync(path.join(courseDir, ".cm-cache", "L1-4.patch.r2.json"), "utf8")) as {
+      patch?: unknown;
+    };
+    assert.deepEqual(r2Rec.patch, { practice: { checklist_items: validFullItems }, extra_field: null });
+
+    // 4. Exhausting patch_lint_retry guard retries returns cần_sửa cleanly without throwing/HALTing, and records num_turns in trace
+    const runLogPath = path.join(courseDir, "run-log.jsonl");
+    if (fs.existsSync(runLogPath)) fs.unlinkSync(runLogPath);
+    fs.rmSync(path.join(courseDir, "reviews"), { recursive: true, force: true });
+    fs.mkdirSync(path.join(courseDir, "reviews"), { recursive: true });
+    fs.writeFileSync(
+      lessonPath,
+      `${JSON.stringify({ ...basePracticeLesson, short_description: "S01 lint fail", extra_field: "keep" }, null, 2)}\n`,
+      "utf8",
+    );
+    const beforeLintBytes = fs.readFileSync(lessonPath);
+    const lintGuardFailOutcome = await runLesson(tmp, "demo", "L1-4", {
+      dry_run: false,
+      max_cycles: 3,
+      timeout_secs: 30,
+      force: false,
+      execute: async () => ({
+        provider: "agy",
+        model: "gemini-4-hydrogen-high",
+        raw_output: JSON.stringify({ patch: { practice: { checklist_items: [0, 1] } } }),
+        parsed_json: { patch: { practice: { checklist_items: [0, 1] } } },
+        tokens: 10,
+        duration_ms: 4,
+        num_turns: 3,
+      }),
+    });
+    assert.equal(lintGuardFailOutcome.final_status, "cần_sửa");
+    assert.deepEqual(fs.readFileSync(lessonPath), beforeLintBytes);
+    const retryTrace = lintGuardFailOutcome.traces.find((t) => t.phase === "patch_lint_retry_1");
+    assert.ok(retryTrace);
+    assert.match(retryTrace.detail, /num_turns=3/);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+  }
 });

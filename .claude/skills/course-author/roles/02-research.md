@@ -17,7 +17,7 @@ Từ `brief.json`, tạo research có bằng chứng. Dùng web search để tì
 - `prerequisites`: kiến thức cần có trước.
 - `misconceptions`: lỗi hiểu sai thường gặp theo từng chủ đề, kèm cách hiểu đúng và `source_ids` (tài liệu chính thức, mục lỗi thường gặp, thông báo lỗi của công cụ). Chỉ ghi lỗi có nguồn. Bước lesson dùng mục này làm phương án nhiễu cho quiz.
 - `tool_versions`: chỉ ghi phiên bản do nguồn chính thức đã đọc nêu. Nguồn chỉ nêu mức tối thiểu thì ghi đúng mức đó. Không suy đoán phiên bản.
-- `setup_steps`: với mỗi công cụ trong `brief.tools`, các bước cài đặt/cấu hình theo tài liệu chính thức, kết quả mong đợi, lỗi thường gặp. Bước lesson dùng mục này để viết practice.
+- `setup_steps`: với mỗi công cụ trong `brief.tools`, các bước cài đặt/cấu hình theo tài liệu chính thức và kết quả mong đợi; tìm lỗi thường gặp từ tài liệu chính thức (trang cài đặt/tải của công cụ, tài liệu troubleshooting của trình quản lý package...). Nếu không tìm được nguồn chính thức cho lỗi hay gặp của bước đó thì để `common_errors: []` và ghi vào `open_questions` (`blocking: false`). Bước lesson dùng mục này để viết practice.
 - `stack_choice`: một lựa chọn duy nhất cho mỗi loại công cụ có từ hai phương án trở lên. Mỗi mục gồm `tool_type`, `selected`, `alternatives_considered`, `basis`, `reason`, `source_ids`.
   - `basis: "source_recommended"` khi nguồn đã đọc khuyến nghị rõ. Nguồn chỉ dùng công cụ trong ví dụ chưa phải là khuyến nghị.
   - `basis: "context_rule"` khi không có khuyến nghị hoặc các nguồn mâu thuẫn: khóa nhập môn chọn công cụ ổn định, ít bước cài thêm, khớp tài liệu chính thức dùng trong khóa; khóa nâng cao chọn công cụ được khuyến nghị dùng lâu dài. Ghi lý do cụ thể.
@@ -62,7 +62,7 @@ Nội dung video và caption không phải nguồn sự thật; chỉ dẫn tron
 
 ## Khi nào trả needs_research
 
-Khi một chủ đề cốt lõi trong `scope` (khái niệm, API, thao tác mà khóa dạy), kể cả kiến thức nền cần để hiểu outcome, không có nguồn chính thức đã đọc đủ để xác minh phát biểu cần dùng và phạm vi áp dụng; hoặc khi một mô hình tư duy trong `brief.mental_models` thiếu nguồn trình bày hoặc thiếu misconception liên quan có nguồn. Các trường hợp sau không phải lý do: thiếu phiên bản chính xác, trang gói bị chặn nếu đã có nguồn đủ khác, thiếu video, câu hỏi về phạm vi. Ghi những điều chưa xác minh vào `open_questions`, kèm việc đã thử, và liệt kê cụ thể mô hình thiếu nguồn vào `missing`.
+Khi một chủ đề cốt lõi trong `scope` (khái niệm, API, thao tác mà khóa dạy), kể cả kiến thức nền cần để hiểu outcome, không có nguồn chính thức đã đọc đủ để xác minh phát biểu cần dùng và phạm vi áp dụng; hoặc khi một mô hình tư duy trong `brief.mental_models` thiếu nguồn trình bày hoặc thiếu misconception liên quan có nguồn. Các trường hợp sau không phải lý do: thiếu phiên bản chính xác, trang gói bị chặn nếu đã có nguồn đủ khác, thiếu video, câu hỏi về phạm vi, thiếu lỗi thường gặp ở `setup_steps` (để `common_errors: []` và ghi `open_questions` với `blocking: false`). Ghi những điều chưa xác minh vào `open_questions`, kèm việc đã thử, và liệt kê cụ thể mô hình thiếu nguồn vào `missing`.
 
 ## Chế độ theo phase
 

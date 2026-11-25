@@ -814,16 +814,14 @@ export function buildPromptBundle(
   const platformRaw = readOptional(path.join(skillDir, "references", "platform.md"));
   const platform = filterPlatformForStep(
     platformRaw,
-    mode === "review" ? "lesson-review" : "lesson",
+    mode === "review" ? "lesson-review" : mode === "patch" ? "lesson-patch" : "lesson",
   );
   const frameMd = readOptional(path.join(courseDir, "frame.md"));
 
-  const parts: string[] = [];
-  if (mode === "write") {
+  const appendWriteRoleRules = (targetParts: string[]): void => {
     const common = readOptional(path.join(skillDir, "roles", "05-lesson", "common.md"));
     const specific = readOptional(path.join(skillDir, "roles", "05-lesson", roleFile));
-    parts.push(
-      "Bạn là child viết MỘT lesson Corelia. Toàn bộ ngữ cảnh đã được bơm sẵn bên dưới để hạn chế tool call dư thừa; CHỈ trả về JSON hợp lệ theo schema Output của lesson (không bọc giải thích thừa).\n\n",
+    targetParts.push(
       "# Role chung\n",
       common,
       "\n\n# Role theo loại bài\n",
@@ -837,8 +835,16 @@ export function buildPromptBundle(
     );
     if (lessonType === "article" || lessonType === "video") {
       const diagrams = readOptional(path.join(skillDir, "references", "platform-diagrams.md"));
-      if (diagrams) parts.push("\n\n# Quy tắc sơ đồ\n", diagrams);
+      if (diagrams) targetParts.push("\n\n# Quy tắc sơ đồ\n", diagrams);
     }
+  };
+
+  const parts: string[] = [];
+  if (mode === "write") {
+    parts.push(
+      "Bạn là child viết MỘT lesson Corelia. Toàn bộ ngữ cảnh đã được bơm sẵn bên dưới để hạn chế tool call dư thừa; CHỈ trả về JSON hợp lệ theo schema Output của lesson (không bọc giải thích thừa).\n\n",
+    );
+    appendWriteRoleRules(parts);
     if (frameMd) parts.push("\n\n# Khung chuẩn frame.md\n", frameMd);
     parts.push("\n\n# Lesson Context JSON\n```json\n", ctxOut.stdout.trim(), "\n```\n");
   } else if (mode === "review") {
@@ -942,7 +948,9 @@ export function buildPromptBundle(
     const prevReview = readOptional(path.join(courseDir, "reviews", `${lessonId}.json`));
 
     parts.push(
-      "Bạn đang chạy **PATCH MODE** để sửa lỗi có chủ đích cho MỘT lesson Corelia mà KHÔNG viết lại toàn bộ file. Hãy trả về một JSON object có dạng `{\"patch\": <JSON Merge Patch>}`, trong đó trường `patch` phải là JSON object chứa ít nhất một field bị thay đổi để merge đè vào `lessons/<id>.json` (dùng `null` cho field cần xóa; trường không đổi thì bỏ qua, KHÔNG bọc chuỗi JSON vào field khác).\nLưu ý hội tụ: kiểm tra lại riêng toàn bộ câu và đoạn vừa thêm hoặc viết lại — bảo đảm không đưa vào thuật ngữ, cú pháp, ký hiệu mới chưa giải thích tại lần xuất hiện đầu và mọi phát biểu mới đều có nguồn trong Lesson Context JSON hoặc kết quả chạy thật.\n\n",
+      "Bạn đang chạy **PATCH MODE** để sửa lỗi có chủ đích cho MỘT lesson Corelia mà KHÔNG viết lại toàn bộ file. Hãy trả về một JSON object có dạng `{\"patch\": <JSON Merge Patch>}`, trong đó trường `patch` phải là JSON object chứa ít nhất một field bị thay đổi để merge đè vào `lessons/<id>.json` (dùng `null` cho field cần xóa; trường không đổi thì bỏ qua, KHÔNG bọc chuỗi JSON vào field khác).\n",
+      "Ngữ nghĩa JSON Merge Patch: object được merge theo field; **mảng bị thay nguyên**, nên khi sửa bất kỳ phần tử nào của một mảng (như `practice.checklist_items`, `quiz.questions`, `article.diagrams`, `verification_plan`) thì phải trả lại **toàn bộ mảng** với mọi phần tử đầy đủ mọi field.\n",
+      "Lưu ý hội tụ: kiểm tra lại riêng toàn bộ câu và đoạn vừa thêm hoặc viết lại — bảo đảm không đưa vào thuật ngữ, cú pháp, ký hiệu mới chưa giải thích tại lần xuất hiện đầu và mọi phát biểu mới đều có nguồn trong Lesson Context JSON hoặc kết quả chạy thật.\n\n",
     );
     if (extraErrors.length > 0) {
       parts.push("# Lỗi máy móc cần sửa ngay\n");
@@ -952,7 +960,8 @@ export function buildPromptBundle(
     if (prevReview.trim()) {
       parts.push("# Review blocking/issues cần sửa\n```json\n", prevReview.trim(), "\n```\n\n");
     }
-    parts.push("# Verification hiện tại\n", verificationMd);
+    parts.push("# Verification hiện tại\n", verificationMd, "\n\n");
+    appendWriteRoleRules(parts);
     if (frameMd) parts.push("\n\n# Khung chuẩn frame.md\n", frameMd);
     parts.push(
       "\n\n# Lesson Context JSON\n```json\n",

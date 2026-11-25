@@ -34,6 +34,9 @@ Luôn là `blocking`:
 - Khái niệm, cú pháp hoặc ký hiệu dùng mà chưa giải thích (gộp một issue, nêu từng tên).
 - Khối code người học thấy không có kết quả chạy thật, hoặc kết quả chỉ đúng một hệ điều hành/phiên bản mà bài không nói; ví dụ trong tóm lược video không có verification.
 - Bất kỳ dòng lỗi nào của `scripts/lesson-lint.mjs` ghi trong `verification/<lesson_id>.md`. Reviewer đọc kết quả đó, không tự chạy lại script.
+- **Mục `common_errors` của bước `practice`:**
+  - `blocking` (KHÔNG đặt `upstream`) khi: `checklist_items[i].common_errors` rỗng; thiếu dòng AI cuối hoặc dòng AI thiếu ý bắt buộc (sao chép nguyên văn thông báo lỗi cùng lệnh vừa chạy và phiên bản liên quan nếu có, bấm nút `"AI Summary"` trên bài, chọn công cụ AI rồi dán vào để hỏi); research có lỗi hay gặp có nguồn cho bước đó (`setup_steps[].steps[].common_errors` hoặc trong Lesson Context) mà bài không đưa vào; hoặc bài có lỗi tự bịa không có nguồn.
+  - **KHÔNG** đánh `blocking` và **KHÔNG** đặt `upstream: "research"` khi một bước chỉ có dòng AI vì research không có nguồn lỗi cho bước đó (kể cả khi `setup_steps[].steps[].common_errors` là `[]`).
 
 Category `blocking` hợp lệ gồm cả `factual_inaccuracy`, `wrong_source`, `wrong_answer`, `missing_safety_warning`, `outcome_mismatch`, `flow_violation`, `unsupported_platform_format`, `verification_mismatch` như trước; các category còn lại (`insufficient_description`, `style_or_wording`, `other`) là `blocking` khi vi phạm danh sách trên, `minor` khi không.
 

@@ -214,6 +214,8 @@ export interface PatchRecord {
   round: number;
   changed_fields: PatchDiffEntry[];
   before_lesson: Record<string, unknown>;
+  patch?: Record<string, unknown>;
+  guard_errors?: string[];
 }
 
 export interface RunOptions {

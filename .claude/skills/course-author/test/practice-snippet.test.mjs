@@ -102,3 +102,27 @@ test("practice-snippet: bước không có snippet cho markdown như cũ", () =>
     assert.ok(!res.stdout.includes("```sql"));
   });
 });
+
+test("V-19: lesson-lint báo lỗi khi common_errors rỗng hoặc thiếu, và chấp nhận khi chỉ có dòng AI", () => {
+  for (const mutate of [
+    (s) => { s.common_errors = []; },
+    (s) => { s.common_errors = ["  "]; },
+    (s) => { delete s.common_errors; },
+  ]) {
+    withStep(mutate, (dir) => {
+      const lines = practiceLines(lint(dir));
+      assert.ok(lines.some((l) => l.includes("p1: common_errors rỗng")), lines.join("\n"));
+    });
+  }
+
+  withStep(
+    (s) => {
+      s.common_errors = [
+        "Lỗi khác: sao chép nguyên văn thông báo lỗi cùng lệnh vừa chạy, bấm nút \"AI Summary\" trên bài, chọn công cụ AI rồi dán vào để hỏi.",
+      ];
+    },
+    (dir) => {
+      assert.deepEqual(practiceLines(lint(dir)), []);
+    },
+  );
+});

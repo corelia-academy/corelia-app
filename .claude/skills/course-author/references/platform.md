@@ -40,7 +40,7 @@ Mọi lựa chọn dưới đây chỉ dùng các dạng bài đã có, không �
 - `checklist`: `checklist_items` là `{ id, label }`, chỉ có một dòng chữ cho mỗi mục. Nội dung chi tiết từng bước (`action`, `snippet`, `expected`, ...) không đi qua trường này: `import-local.ts` ghép vào `description_markdown` dưới mục "Các bước". `action` là một chuỗi một dòng (không xuống dòng được); mã nhiều dòng phải nằm trong `snippet {language, code}`, được dựng thành code fence.
 - `guided_project`: mỗi bước là `{ id, title, instructions_markdown, verification: "self_check" | "artifact_required", order }`.
 
-Mỗi bước practice cần chứa việc cần làm, kết quả mong đợi, lỗi hay gặp và cách sửa. Người học tự đánh dấu từng bước; bước practice không khóa bài tiếp theo.
+Mỗi bước practice cần chứa việc cần làm, kết quả mong đợi và mục lỗi hay gặp không rỗng: tối đa ba lỗi hay gặp có nguồn từ research (nếu research có), theo sau bởi đúng một dòng cuối hướng dẫn người học tự sao chép nguyên văn lỗi cùng lệnh/phiên bản vừa chạy vào công cụ AI qua nút `"AI Summary"` trên bài cho các lỗi khác; không tự bịa lỗi ngoài nguồn. Người học tự đánh dấu từng bước; bước practice không khóa bài tiếp theo.
 
 ## Bài cuối khóa
 
