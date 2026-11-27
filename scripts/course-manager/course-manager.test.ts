@@ -6787,6 +6787,27 @@ test("S3: per-type lesson schemas (ajv), selectAgySchemaFile, and validate-befor
 });
 
 test("S4: strict step schemas, validate/merge/lint-before-write for brief/research/curriculum/reviews", async () => {
+  // Gemini/agy HTTP FunctionDeclaration API rejects any array schema node lacking non-empty items
+  const schemasDir = path.join(REPO_ROOT, "scripts", "course-manager", "schemas");
+  for (const file of fs.readdirSync(schemasDir).filter((f) => f.endsWith(".json"))) {
+    const raw = JSON.parse(fs.readFileSync(path.join(schemasDir, file), "utf8")) as Record<string, unknown>;
+    const walkSchema = (node: unknown, nodePath: string): void => {
+      if (!node || typeof node !== "object") return;
+      const rec = node as Record<string, unknown>;
+      const t = rec.type;
+      if (t === "array" || (Array.isArray(t) && t.includes("array"))) {
+        assert.ok(
+          rec.items && typeof rec.items === "object" && !Array.isArray(rec.items) && Object.keys(rec.items as object).length > 0,
+          `${file} :: ${nodePath} có type "array" nhưng thiếu hoặc rỗng "items"`,
+        );
+      }
+      for (const [k, v] of Object.entries(rec)) {
+        if (v && typeof v === "object") walkSchema(v, `${nodePath}.${k}`);
+      }
+    };
+    walkSchema(raw, "$");
+  }
+
   assert.equal(validateStepSchema("research", { status: "needs_research", sources: [], topics: [], missing: [] }).ok, false);
   assert.equal(
     validateStepSchema("research", { status: "needs_research", sources: [], topics: [], missing: ["Thieu tai lieu"] }).ok,

@@ -77,7 +77,14 @@
         },
         "unused_primary_videos": {
           "type": "array",
-          "items": {}
+          "items": {
+            "type": "object",
+            "additionalProperties": true,
+            "properties": {
+              "video_id": { "type": "string" },
+              "reason": { "type": "string" }
+            }
+          }
         },
         "no_video_reason": { "type": ["string", "null"] },
         "no_code_reason": { "type": ["string", "null"] },
@@ -92,9 +99,21 @@
       "additionalProperties": true,
       "properties": {
         "title": { "type": "string", "minLength": 1, "pattern": "\\S" },
-        "summary": { "type": ["string", "null"] },
-        "deliverables": { "type": "array" },
-        "rubric": { "type": "array" }
+        "description": { "type": ["string", "null"] },
+        "instructions": { "type": ["string", "null"] },
+        "criteria": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "fields": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "outcome_ids": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "summary": { "type": ["string", "null"] }
       }
     },
     "frame_md": {
