@@ -2,6 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { appendRunLogEntry } from "../../.claude/skills/course-author/scripts/run-log-lib.mjs";
 import { findExecutable, runCmd } from "./exec.ts";
 import { resolveStepTarget } from "./profile.ts";
 import { getLessonSchemaPath } from "./schema-validator.ts";
@@ -24,6 +25,10 @@ export interface ExecutionError {
   permission_denials?: string[];
   is_transient_startup?: boolean;
   raw_output?: string;
+  tokens?: number | null;
+  duration_ms?: number | null;
+  provider?: string;
+  model?: string;
 }
 
 export interface StepCapability {
@@ -94,7 +99,7 @@ function canonicalCapabilityKey(
   options?: StepCapabilityOptions,
 ): string {
   const roleKey = options?.schemaKey?.trim().toLowerCase();
-  if (roleKey && roleKey in STEP_CAPABILITY_TABLE) {
+  if (roleKey && Object.hasOwn(STEP_CAPABILITY_TABLE, roleKey)) {
     return roleKey;
   }
   const lower = stepKey.trim().toLowerCase();
@@ -681,7 +686,13 @@ function runClaude(
   const duration_ms = Date.now() - started;
 
   if (out.timedOut) {
-    throw { message: "`claude` vượt quá timeout.", is_rate_limit: false };
+    throw {
+      message: "`claude` vượt quá timeout.",
+      is_rate_limit: false,
+      duration_ms,
+      provider: "claude",
+      model: target.model,
+    };
   }
   if (!out.exitOk) {
     throw buildCliFailureError("claude", out.exitCode, out.stdout, out.stderr, false);
@@ -695,6 +706,10 @@ function runClaude(
       message: `Tool được cấp/bắt buộc bị từ chối ở bước '${stepKey}' (claude dontAsk): ${blockingDenied.join(", ")}.`,
       is_rate_limit: false,
       permission_denials: deniedTools,
+      tokens: parsedOuter.tokens,
+      duration_ms,
+      provider: "claude",
+      model: target.model,
     };
     throw err;
   }
@@ -707,6 +722,10 @@ function runClaude(
       message: err instanceof Error ? err.message : String(err),
       is_rate_limit: false,
       raw_output: parsedOuter.rawText,
+      tokens: parsedOuter.tokens,
+      duration_ms,
+      provider: "claude",
+      model: target.model,
       ...(deniedTools.length > 0 ? { permission_denials: deniedTools } : {}),
     };
     throw execErr;
@@ -763,7 +782,13 @@ function runCodex(
   }
 
   if (out.timedOut) {
-    throw { message: "`codex` vượt quá timeout.", is_rate_limit: false };
+    throw {
+      message: "`codex` vượt quá timeout.",
+      is_rate_limit: false,
+      duration_ms,
+      provider: "codex",
+      model: target.model,
+    };
   }
   if (!out.exitOk) {
     throw buildCliFailureError("codex", out.exitCode, out.stdout, out.stderr, false);
@@ -778,6 +803,9 @@ function runCodex(
       message: err instanceof Error ? err.message : String(err),
       is_rate_limit: false,
       raw_output: rawText,
+      duration_ms,
+      provider: "codex",
+      model: target.model,
     };
   }
 
@@ -864,7 +892,9 @@ export function selectAgySchemaFile(
     }
   }
   const normalizedKey = rawKey.startsWith("lesson:") ? "lesson" : rawKey;
-  const filename = AGY_SCHEMA_FILES[normalizedKey];
+  const filename = Object.hasOwn(AGY_SCHEMA_FILES, normalizedKey)
+    ? AGY_SCHEMA_FILES[normalizedKey]
+    : undefined;
   if (!filename) return null;
   return path.join(path.dirname(fileURLToPath(import.meta.url)), "schemas", filename);
 }
@@ -1137,9 +1167,16 @@ function runAgy(
   const started = Date.now();
   const out = runCmd(exe, args, cwd, stdinPayload, timeoutMs);
   const duration_ms = Date.now() - started;
+  const effectiveModel = resolveEffectiveAgyModel(target);
 
   if (out.timedOut) {
-    throw { message: "`agy` vượt quá timeout.", is_rate_limit: false };
+    throw {
+      message: "`agy` vượt quá timeout.",
+      is_rate_limit: false,
+      duration_ms,
+      provider: "agy",
+      model: effectiveModel,
+    };
   }
   if (!out.exitOk) {
     throw buildCliFailureError("agy", out.exitCode, out.stdout, out.stderr, true);
@@ -1153,6 +1190,10 @@ function runAgy(
       message: `Tool được cấp/bắt buộc bị từ chối ở bước '${stepKey}' (agy): ${blockingDenied.join(", ")}.`,
       is_rate_limit: false,
       permission_denials: deniedTools,
+      tokens: parsedOuter.tokens,
+      duration_ms,
+      provider: "agy",
+      model: effectiveModel,
     };
     throw err;
   }
@@ -1172,6 +1213,10 @@ function runAgy(
       message: `agy lỗi ở bước '${stepKey}': ${parsedOuter.resultError}`,
       is_rate_limit: isRateLimit,
       is_transient_startup: isTransient,
+      tokens: parsedOuter.tokens,
+      duration_ms,
+      provider: "agy",
+      model: effectiveModel,
       ...(rawOnError ? { raw_output: rawOnError } : {}),
       ...(deniedTools.length > 0 ? { permission_denials: deniedTools } : {}),
     };
@@ -1188,6 +1233,10 @@ function runAgy(
       message: `Tool bị từ chối ở bước '${stepKey}' (agy headless auto-denied): ${deniedTools.join(", ")}.`,
       is_rate_limit: false,
       permission_denials: deniedTools,
+      tokens: parsedOuter.tokens,
+      duration_ms,
+      provider: "agy",
+      model: effectiveModel,
     };
     throw err;
   }
@@ -1213,6 +1262,10 @@ function runAgy(
       message: msg,
       is_rate_limit: false,
       raw_output: rawOut,
+      tokens: parsedOuter.tokens,
+      duration_ms,
+      provider: "agy",
+      model: effectiveModel,
       ...(deniedTools.length > 0 ? { permission_denials: deniedTools } : {}),
     };
     throw execErr;
@@ -1258,6 +1311,9 @@ async function runLiteLlm(
     throw {
       message: `Không gọi được LiteLLM: ${err instanceof Error ? err.message : String(err)}`,
       is_rate_limit: false,
+      duration_ms: Date.now() - started,
+      provider: "litellm",
+      model: target.model,
     };
   }
 
@@ -1267,6 +1323,9 @@ async function runLiteLlm(
     throw {
       message: `LiteLLM HTTP ${resp.status}: ${text}`,
       is_rate_limit: resp.status === 429 || isRateLimitError(text),
+      duration_ms,
+      provider: "litellm",
+      model: target.model,
     };
   }
 
@@ -1283,6 +1342,10 @@ async function runLiteLlm(
       message: err instanceof Error ? err.message : String(err),
       is_rate_limit: false,
       raw_output: content,
+      tokens: body.usage?.total_tokens ?? null,
+      duration_ms,
+      provider: "litellm",
+      model: target.model,
     };
   }
 
@@ -1386,22 +1449,16 @@ export function appendRunLog(
   durationMs?: number | null,
   permissionDenials?: readonly string[],
 ): void {
-  fs.mkdirSync(courseDir, { recursive: true });
-  const logPath = path.join(courseDir, "run-log.jsonl");
-  const entry: Record<string, unknown> = {
-    timestamp: new Date().toISOString(),
+  appendRunLogEntry(courseDir, {
     step,
-    lesson_id: lessonId ?? "-",
+    lesson_id: lessonId,
     role,
     model,
-    event,
     action: event,
-  };
-  if (result !== undefined) entry.result = result;
-  if (tokens !== undefined && tokens !== null) entry.tokens = tokens;
-  if (durationMs !== undefined && durationMs !== null) entry.duration_ms = durationMs;
-  if (permissionDenials && permissionDenials.length > 0) {
-    entry.permission_denials = [...permissionDenials];
-  }
-  fs.appendFileSync(logPath, `${JSON.stringify(entry)}\n`, "utf8");
+    event,
+    result: result ?? null,
+    tokens,
+    duration_ms: durationMs,
+    permission_denials: permissionDenials,
+  });
 }

@@ -38,7 +38,7 @@ reviews/<lesson_id>.json
 reviews/<id>.r<N>.json  (bản lưu từng vòng review của bước 4, 6, 7 với N từ 1; bản cuối vẫn là reviews/<id>.json)
 verification/<lesson_id>.md
 final_assignment.json
-run-log.jsonl      (script run-log.mjs ghi log các bước)
+run-log.jsonl      (pnpm cm tự ghi log các bước qua run-log-lib.mjs; CLI thủ công: run-log.mjs)
 reviews/course.json bước 7
 ```
 
@@ -64,13 +64,17 @@ Bước 5 và 6 chạy theo từng lesson. Các lesson không phụ thuộc nhau
 
 ## Gọi child
 
-Coordinator điều phối các bước qua CLI `pnpm cm`:
+Các bước 1–7 LUÔN chạy qua một đường duy nhất là CLI `pnpm cm` (không điều phối thủ công bằng `invoke_subagent` cho bước 1–7):
 - Bước 1–4 và 7: chạy `pnpm cm run-step <slug> <brief|research|curriculum|curriculum-review|course-review>`.
 - Bước 5–6: chạy `pnpm cm run-lesson <slug> <lesson_id>` hoặc `pnpm cm run-course <slug>`.
 - Chốt phase (chế độ theo phase): chạy `pnpm cm phase-done <slug>` sau Bước 7 để kiểm 3 gate và ghi `produced_phases`.
 - Xem tiến độ: `pnpm cm status <slug>` (hoặc `node .claude/skills/course-author/scripts/course-status.mjs .course-runs/<slug>`).
 
-`pnpm cm` tự đóng gói bundle (gồm role chung + role theo loại bài, `references/principles.md`, `references/writing.md`, `references/platform.md`, `references/platform-diagrams.md` với article/video, `frame.md` nếu có, và output `lesson-context.mjs`), tự gọi provider theo profile, và tự ghi `run-log.jsonl` (kèm `tokens`/`duration_ms` thật khi provider báo, không ước lượng). Coordinator **không** tự gọi `run-log.mjs` cho các bước chạy qua `cm`. Tầng 1 (biên dịch tĩnh + `lesson-lint.mjs`) do `cm verify` chạy; không mở child kiểm chứng cho Tầng 1, chỉ dùng child kiểm chứng khi có bước Tầng 2 (`tier: 2` có `not_run_reason == null`).
+Coordinator chỉ can thiệp trực tiếp khi có ngoại lệ hoặc lệnh từ user:
+- Chạy child kiểm chứng Tầng 2 (`tier: 2` có `not_run_reason == null`) khi `pnpm cm` trả `needs_coordinator`, ghi kết quả vào `## Tầng 2` trong `verification/<id>.md` rồi gọi lại `pnpm cm`.
+- Xử lý ngoại lệ `quá_trần`, `upstream: "research" | "curriculum" | "frame"`, hoặc chạy `pnpm cm run-lesson ... --notes <file>` / `pnpm cm run-step ...` theo chỉ định của user.
+
+`pnpm cm` tự đóng gói bundle (gồm role chung + role theo loại bài, `references/principles.md`, `references/writing.md`, `references/platform.md`, `references/platform-diagrams.md` với article/video, `frame.md` nếu có, và output `lesson-context.mjs`), tự kiểm tra schema (`ajv`) trước khi ghi file, tự gọi provider theo profile, và tự ghi `run-log.jsonl` qua `run-log-lib.mjs` (kèm `tokens`/`duration_ms` thật khi provider báo, kể cả lượt fail schema hoặc bị từ chối quyền). Coordinator **không** tự gọi `run-log.mjs` cho các bước chạy qua `cm`. Tầng 1 (biên dịch tĩnh + `lesson-lint.mjs`) do `cm verify` chạy; không mở child kiểm chứng cho Tầng 1.
 
 Child không gọi child khác, không sửa file ngoài phạm vi đầu ra được giao, không ghi lên DB.
 
@@ -104,11 +108,9 @@ Khi KHÔNG có handoff: hỏi khi thiếu tên khóa hoặc đối tượng, thi
 
 ## Model
 
-Coordinator chạy bằng model của session, không dừng, không báo trước; ghi tên model coordinator vào `run-log.jsonl` và `run-report.md`. Session chạy skill này dùng `sonnet` (`terra`) với effort `low` (hoặc `hydrogen` với effort `medium` khi chạy chế độ 1 model); không dùng `haiku` (`luna`) cho coordinator.
+Model và effort cho các bước 1–7 được cấu hình tập trung trong `scripts/course-manager/profile.ts` (xem/chỉnh bằng `pnpm cm profile show|set`); Coordinator không đổi sang tự điều phối bước 1–7 bằng subagent thủ công.
 
-Bảng model child có hai cột đa model (Claude và ChatGPT) và một chế độ 1 model (`hydrogen`). Quy ước đa model: `haiku` → `luna`, `sonnet` → `terra`, `opus` → `astra`. Coordinator dùng cột ứng với nền tảng đang chạy và truyền đúng effort của bảng khi spawn child. Nền tảng không cho chọn model hoặc effort của child: chạy bằng giá trị mặc định và ghi điều đó vào báo cáo.
-
-| Child | Model (Claude) | Model (ChatGPT) | Effort |
+| Bước / Vai trò | Model (Claude) | Model (ChatGPT) | Effort |
 |---|---|---|---|
 | Bước 1: metadata, brief | `haiku` | `luna` | `low` |
 | Bước 2: research | `haiku` | `luna` | `medium` |
@@ -119,26 +121,23 @@ Bảng model child có hai cột đa model (Claude và ChatGPT) và một chế 
 | Bước 6: review lesson | `sonnet` | `terra` | `medium` (không đổi theo loại bài) |
 | Bước 7: review cấp khóa | `sonnet` | `terra` | `medium` |
 
-Cấu hình mặc định trong `scripts/course-manager/profile.ts` (`defaultAgentProfile()`) và bảng trên dùng chung một bộ số này (xem hoặc chỉnh bằng `pnpm cm profile show|set`). Trong profile, `lesson:quiz` và `lesson:practice` mặc định chỉ đặt `{ "effort": "high" }` để kế thừa provider/model từ `lesson`; các loại bài khác dùng thẳng `lesson` (vẫn có thể đặt target đầy đủ cho `lesson:<type>` khi cần).
+Cấu hình mặc định trong `scripts/course-manager/profile.ts` (`defaultAgentProfile()`) và bảng trên dùng chung một bộ số này. Trong profile, `lesson:quiz` và `lesson:practice` mặc định chỉ đặt `{ "effort": "high" }` để kế thừa provider/model từ `lesson`; các loại bài khác dùng thẳng `lesson` (vẫn có thể đặt target đầy đủ cho `lesson:<type>` khi cần).
 
-### Chế độ 1 model (`hydrogen`) — quy ước gọi child `medium` / `high`
+### Chế độ 1 model (`hydrogen`) — cấu hình qua profile `cm`
 
-Khi chạy trên một model duy nhất (`hydrogen` / Gemini 4 Hydrogen), Coordinator và mọi Child dùng `hydrogen` (trên Antigravity truyền `Model: "inherit"` khi gọi `invoke_subagent`, không tự hạ xuống `flash`/`flash_lite` trừ khi user yêu cầu), ngoại trừ bước research chạy `haiku` qua `claude` vì `agy` CLI không có tool đọc trực tiếp URL mà research phải đọc nguồn chính thức. Thay vì dùng `low`/`xhigh`, chỉ dùng hai mức effort **`medium`** và **`high`** theo vai trò, ngoại lệ bước research dùng **`xhigh`** trên `claude`:
+Khi chạy chế độ một model (`hydrogen` / Gemini 4 Hydrogen), các bước 1, 3, 4, 5, 6, 7 dùng `agy` với `hydrogen` (`effort` `medium`/`high`), còn bước 2 (`research`) dùng `claude` (`haiku`, effort `xhigh`) vì `agy` CLI không có tool đọc trực tiếp URL mà research phải đọc nguồn chính thức. Cấu hình tương ứng đặt trong `.course-runs/<slug>/agent-profile.json` qua `pnpm cm profile set`; Coordinator chỉ mở child Tầng 2 (`Model: "inherit"`, mức `medium`) khi `pnpm cm` trả `needs_coordinator`.
 
-| Vai trò | Model | Effort | Lý do phân mức |
+| Vai trò | Provider / Model | Effort | Lý do phân mức |
 |---|---|---|---|
-| Coordinator (session) | `hydrogen` | `medium` | Điều phối luồng, chạy lint scripts, kiểm tra định dạng |
-| Bước 1: metadata, brief | `hydrogen` | `medium` | Trích xuất cấu trúc từ handoff/catalog |
-| Bước 2: research | `haiku` (`claude`) | `xhigh` | `agy` CLI không có tool đọc trực tiếp URL, mà research phải đọc nguồn chính thức |
-| Bước 3: curriculum | `hydrogen` | `high` | Thiết kế cấu trúc, `outcomes`, `mental_models`, `code_exercise` và `final_assignment` |
-| Bước 4: review curriculum | `hydrogen` | `high` | Cổng kiến trúc chặn lỗi flow/format trước khi sinh bài |
-| Bước 5: viết lesson | `hydrogen` | `high` | Viết bài dạy đầy đủ, ví dụ chạy thật, sơ đồ, blank/test `code_exercise`, quiz |
-| Bước 5 (Tầng 2): chạy kiểm chứng (`## Tầng 2` trong `verification/<id>.md`) | `hydrogen` | `medium` | Chạy các bước `tier: 2` có `not_run_reason == null` và ghi output thật vào mục `## Tầng 2` |
-| Bước 6: review lesson | `hydrogen` | `high` | Đối chiếu từng tiêu chí cố định trên 1 lesson và file verification |
-| Bước 7: review cấp khóa | `hydrogen` | `high` | Tổng hợp chéo toàn khóa qua digest, bắt mâu thuẫn và sai thứ tự khái niệm |
-
-- Nếu nền tảng hỗ trợ chỉ định effort theo từng child: truyền đúng `medium` hoặc `high` như bảng trên và ghi `<model>` vào `run-log.jsonl` dưới dạng `hydrogen-medium` / `hydrogen-high`.
-- Nếu nền tảng chạy `hydrogen` theo effort chung của session (như Antigravity `invoke_subagent` với `Model: "inherit"`, không có tham số effort riêng cho từng child): giữ `Model: "inherit"`, ghi `hydrogen` vào `run-log.jsonl` và ghi chú trong `run-report.md` rằng mọi child kế thừa chung effort của session.
+| Coordinator (session) | Session model | `medium` | Điều phối ngoại lệ qua `pnpm cm`, kiểm chứng Tầng 2 |
+| Bước 1: metadata, brief | `agy` / `hydrogen` | `medium` | Trích xuất cấu trúc từ handoff/catalog |
+| Bước 2: research | `claude` / `haiku` | `xhigh` | `agy` CLI không có tool đọc trực tiếp URL, mà research phải đọc nguồn chính thức |
+| Bước 3: curriculum | `agy` / `hydrogen` | `high` | Thiết kế cấu trúc, `outcomes`, `mental_models`, `code_exercise` và `final_assignment` |
+| Bước 4: review curriculum | `agy` / `hydrogen` | `high` | Cổng kiến trúc chặn lỗi flow/format trước khi sinh bài |
+| Bước 5: viết lesson | `agy` / `hydrogen` | `high` | Viết bài dạy đầy đủ, ví dụ chạy thật, sơ đồ, blank/test `code_exercise`, quiz |
+| Bước 5 (Tầng 2): chạy kiểm chứng (`## Tầng 2` trong `verification/<id>.md`) | Child Tầng 2 | `medium` | Chạy các bước `tier: 2` có `not_run_reason == null` và ghi output thật vào mục `## Tầng 2` |
+| Bước 6: review lesson | `agy` / `hydrogen` | `high` | Đối chiếu từng tiêu chí cố định trên 1 lesson và file verification |
+| Bước 7: review cấp khóa | `agy` / `hydrogen` | `high` | Tổng hợp chéo toàn khóa qua digest, bắt mâu thuẫn và sai thứ tự khái niệm |
 
 Ở bước 5, child viết lesson soạn `verification_plan` gắn rõ `tier: 1` (kiểm tĩnh do `cm verify` chạy) hoặc `tier: 2` (bước thực thi). Chỉ khi bài có bước `tier: 2` với `not_run_reason == null` và chưa có mục `## Tầng 2` trong `verification/<id>.md`, `cm run-lesson` mới dừng trước review và trả `needs_coordinator` để coordinator giao child kiểm chứng Tầng 2 (`haiku` / `luna` mức `low`, hoặc `hydrogen` mức `medium`) chạy các bước đó và ghi kết quả vào mục `## Tầng 2`. Child viết lesson sửa bài theo output thật qua patch khi có `fail`.
 

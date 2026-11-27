@@ -2,8 +2,7 @@
 // Chạy: node run-log.mjs <thư-mục-khóa> <step> <lesson_id|-> <role> <model> <start|end> [result]
 //        [--tokens N] [--tool-uses N] [--duration-ms N]
 // Ba cờ đo chi phí chỉ dùng với `end`, lấy từ số liệu child báo về; không có số thì bỏ cờ, không ước lượng.
-import fs from "node:fs";
-import path from "node:path";
+import { appendRunLogEntry } from "./run-log-lib.mjs";
 
 const MEASURE_FLAGS = new Map([
   ["--tokens", "tokens"],
@@ -33,7 +32,7 @@ for (let i = 0; i < args.length; i++) {
   measures[field] = value;
 }
 
-const dir = path.resolve(positional[0] ?? ".");
+const dir = positional[0] ?? ".";
 const step = positional[1] ?? "-";
 const lessonIdArg = positional[2] ?? "-";
 const role = positional[3] ?? "-";
@@ -45,17 +44,16 @@ if (Object.keys(measures).length > 0 && action !== "end") {
   fail("các cờ đo chi phí chỉ hợp lệ với action `end`");
 }
 
-const logFile = path.join(dir, "run-log.jsonl");
-
-const entry = {
-  timestamp: new Date().toISOString(),
-  step: isNaN(Number(step)) ? step : Number(step),
-  lesson_id: lessonIdArg === "-" ? null : lessonIdArg,
-  role,
-  model,
-  action,
-  result: result ?? null,
-  ...measures,
-};
-
-fs.appendFileSync(logFile, JSON.stringify(entry) + "\n", "utf8");
+try {
+  appendRunLogEntry(dir, {
+    step,
+    lesson_id: lessonIdArg,
+    role,
+    model,
+    action,
+    result,
+    ...measures,
+  });
+} catch (err) {
+  fail(err instanceof Error ? err.message : String(err));
+}

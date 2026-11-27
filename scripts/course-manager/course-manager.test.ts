@@ -61,8 +61,13 @@ import {
   saveProfile,
 } from "./profile.ts";
 import { inspectCourse } from "./state.ts";
-import { getLessonSchemaPath, validateLessonSchema } from "./schema-validator.ts";
+import { getLessonSchemaPath, validateLessonSchema, validateStepSchema } from "./schema-validator.ts";
 import { getCourseStatus } from "../../.claude/skills/course-author/scripts/course-status-lib.mjs";
+import { summarizeRunLog } from "../../.claude/skills/course-author/scripts/cost-lib.mjs";
+import {
+  RUN_LOG_RESULTS,
+  appendRunLogEntry,
+} from "../../.claude/skills/course-author/scripts/run-log-lib.mjs";
 import type { RunOptions } from "./types.ts";
 import {
   classifyBatchTscOutput,
@@ -774,7 +779,7 @@ console.log(JSON.stringify({ lesson: found ?? { lesson_id: id, type: "article" }
   );
   // Copy real review-lint.mjs & lesson-lint.mjs so integration checks match production behavior
   const realScripts = path.join(REPO_ROOT, ".claude", "skills", "course-author", "scripts");
-  for (const script of ["code-blocks.mjs", "review-lint.mjs", "lesson-lint.mjs", "cost-lib.mjs"]) {
+  for (const script of ["code-blocks.mjs", "review-lint.mjs", "lesson-lint.mjs", "cost-lib.mjs", "run-log-lib.mjs"]) {
     fs.copyFileSync(path.join(realScripts, script), path.join(skillDir, "scripts", script));
   }
   return skillDir;
@@ -5683,7 +5688,16 @@ test("S1: fail-closed lint runner stops on lesson-lint crash (title=5), throws i
       }),
       /labels\.mjs/,
     );
+    assert.equal(fs.existsSync(path.join(courseDir, "curriculum", "p1.json")), false);
 
+    fs.mkdirSync(path.join(courseDir, "curriculum"), { recursive: true });
+    fs.writeFileSync(
+      path.join(courseDir, "curriculum", "p1.json"),
+      JSON.stringify({
+        outcomes: [{ outcome_id: "O1", text: "O1", check_lesson_ids: ["L1-1"] }],
+        modules: [{ module_id: "M1", title: "Module 1", lessons: [{ lesson_id: "L1-1", title: "Bài 1", type: "article" }] }],
+      }),
+    );
     fs.writeFileSync(path.join(skillDir, "scripts", "review-lint.mjs"), 'throw new Error("review-lint crash");\n');
     await assert.rejects(
       runCourseStep(tmp, "demo", "curriculum-review", {
@@ -6766,6 +6780,403 @@ test("S3: per-type lesson schemas (ajv), selectAgySchemaFile, and validate-befor
     );
     assert.equal(l12WriteCalls, 2);
     assert.equal(fs.existsSync(l12Path), false);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+  }
+});
+
+test("S4: strict step schemas, validate/merge/lint-before-write for brief/research/curriculum/reviews", async () => {
+  assert.equal(validateStepSchema("research", { status: "needs_research", sources: [], topics: [], missing: [] }).ok, false);
+  assert.equal(
+    validateStepSchema("research", { status: "needs_research", sources: [], topics: [], missing: ["Thieu tai lieu"] }).ok,
+    true,
+  );
+  assert.equal(
+    validateStepSchema("curriculum", {
+      curriculum: {
+        outcomes: [{ outcome_id: "O1", text: "O1", check_lesson_ids: ["L1-1"] }],
+        modules: [{ module_id: "M1", title: "Mod", lessons: [{ lesson_id: "L1-1", title: "Bai", type: "unknown_type" }] }],
+      },
+    }).ok,
+    false,
+  );
+  assert.equal(validateStepSchema("course-review", { verdict: "invalid", checks: [], issues: [] }).ok, false);
+
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "cm-s4-"));
+  try {
+    const skillDir = createMinimalSkillRepo(tmp);
+    const realScripts = path.join(REPO_ROOT, ".claude", "skills", "course-author", "scripts");
+    for (const f of ["labels.mjs", "labels-lib.mjs", "curriculum-lint.mjs", "review-lint.mjs"]) {
+      fs.copyFileSync(path.join(realScripts, f), path.join(skillDir, "scripts", f));
+    }
+    fs.mkdirSync(path.join(tmp, "src", "locales", "vi"), { recursive: true });
+    fs.copyFileSync(
+      path.join(REPO_ROOT, "src", "locales", "vi", "courses.json"),
+      path.join(tmp, "src", "locales", "vi", "courses.json"),
+    );
+
+    const slug = "demo-s4";
+    const courseDir = path.join(tmp, ".course-runs", slug);
+    fs.mkdirSync(courseDir, { recursive: true });
+    fs.writeFileSync(path.join(courseDir, "handoff.json"), JSON.stringify({ slug, title: "Demo S4" }));
+    const profile = defaultAgentProfile();
+    saveProfile(tmp, slug, profile, { includeDefaults: true });
+
+    // 1. brief schema retry: 1st invalid (missing brief.status), 2nd valid -> writes metadata & brief
+    let briefCalls = 0;
+    let briefRetrySawErr = false;
+    const briefRes = await runCourseStep(tmp, slug, "brief", {
+      dry_run: false,
+      max_cycles: 3,
+      timeout_secs: 30,
+      force: false,
+      execute: async (_p, _s, _c, prompt) => {
+        briefCalls += 1;
+        if (briefCalls === 1) {
+          return {
+            provider: "agy",
+            model: "m",
+            raw_output: '{"metadata":{},"brief":{}}',
+            parsed_json: { metadata: {}, brief: {} },
+            tokens: 10,
+            duration_ms: 5,
+          };
+        }
+        briefRetrySawErr = /status/i.test(prompt);
+        return {
+          provider: "agy",
+          model: "m",
+          raw_output: "{}",
+          parsed_json: { metadata: { slug, risks: [] }, brief: { slug, status: "ready" } },
+          tokens: 12,
+          duration_ms: 6,
+        };
+      },
+    });
+    assert.equal(briefCalls, 2);
+    assert.equal(briefRetrySawErr, true);
+    assert.equal(briefRes.result, "ok");
+    assert.ok(fs.existsSync(path.join(courseDir, "brief.json")));
+
+    // 2. curriculum-review invalid schema twice -> throws without writing reviews/curriculum.json
+    fs.writeFileSync(path.join(courseDir, "research.json"), JSON.stringify({ status: "ready", sources: [], topics: [] }));
+    fs.writeFileSync(
+      path.join(courseDir, "curriculum.json"),
+      JSON.stringify({
+        outcomes: [{ outcome_id: "O0", text: "Old", check_lesson_ids: ["L1-1"] }],
+        modules: [{ module_id: "M1", title: "Nen tang", lessons: [{ lesson_id: "L1-1", title: "Tong quan", type: "article" }] }],
+      }),
+    );
+    await assert.rejects(
+      runCourseStep(tmp, slug, "curriculum-review", {
+        dry_run: false,
+        max_cycles: 3,
+        timeout_secs: 30,
+        force: false,
+        execute: async () => ({
+          provider: "agy",
+          model: "m",
+          raw_output: '{"verdict":"maybe"}',
+          parsed_json: { verdict: "maybe", checks: [] },
+          tokens: 10,
+          duration_ms: 5,
+        }),
+      }),
+      /vi phạm schema/,
+    );
+    assert.equal(fs.existsSync(path.join(courseDir, "reviews", "curriculum.json")), false);
+
+    // 3. curriculum lint failure -> leaves curriculum.json & labels.json absent, writes .cm-cache
+    const badCurrRes = await runCourseStep(tmp, slug, "curriculum", {
+      dry_run: false,
+      max_cycles: 3,
+      timeout_secs: 30,
+      force: false,
+      execute: async () => ({
+        provider: "agy",
+        model: "m",
+        raw_output: "{}",
+        parsed_json: {
+          curriculum: {
+            outcomes: [{ outcome_id: "O1", text: "New", check_lesson_ids: ["L1-1"] }],
+            modules: [
+              {
+                module_id: "M1",
+                title: "Module 1: Co so",
+                lessons: [{ lesson_id: "L1-1", title: "Bài 1: Tong quan", type: "article" }],
+              },
+            ],
+            no_video_reason: "khong co",
+            no_code_reason: "khong co",
+            unused_primary_videos: [],
+            missing: [],
+          },
+          final_assignment: null,
+          frame_md: null,
+        },
+        tokens: 10,
+        duration_ms: 5,
+      }),
+    });
+    assert.equal(badCurrRes.result, "cần_sửa");
+    assert.ok(badCurrRes.lint_problems.length > 0);
+    const diskCurr = JSON.parse(fs.readFileSync(path.join(courseDir, "curriculum.json"), "utf8")) as {
+      outcomes: Array<{ outcome_id: string }>;
+    };
+    assert.equal(diskCurr.outcomes[0].outcome_id, "O0");
+    assert.equal(fs.existsSync(path.join(courseDir, "labels.json")), false);
+    assert.ok(fs.readdirSync(path.join(courseDir, ".cm-cache")).some((f) => f.startsWith("curriculum.failed-")));
+
+    // 4. phased research duplicate source_id -> merge fails BEFORE writing research/p2.json or overwriting research.json
+    const pSlug = "demo-s4-phased";
+    const pDir = path.join(tmp, ".course-runs", pSlug);
+    fs.mkdirSync(path.join(pDir, "research"), { recursive: true });
+    fs.writeFileSync(
+      path.join(pDir, "handoff.json"),
+      JSON.stringify({
+        slug: pSlug,
+        phases: [
+          { id: "p1", title: "P1", summary: "s1", target_topics: ["T1"] },
+          { id: "p2", title: "P2", summary: "s2", target_topics: ["T2"] },
+        ],
+      }),
+    );
+    fs.mkdirSync(path.join(tmp, ".course-plan"), { recursive: true });
+    fs.writeFileSync(
+      path.join(tmp, ".course-plan", "backlog.json"),
+      JSON.stringify({
+        proposals: [{ slug: pSlug, produced_phases: ["p1"] }],
+      }),
+    );
+    fs.writeFileSync(
+      path.join(pDir, "brief.json"),
+      JSON.stringify({ slug: pSlug, status: "ready" }),
+    );
+    fs.writeFileSync(
+      path.join(pDir, "research", "p1.json"),
+      JSON.stringify({
+        status: "ready",
+        sources: [{ source_id: "S01", url: "https://example.com/1", title: "S1", type: "official", access: "read" }],
+        topics: [{ topic_id: "T01", title: "T1", key_points: [{ text: "k1", source_ids: ["S01"] }] }],
+      }),
+    );
+    const sentinelRes = { status: "ready", sources: [{ source_id: "S01", url: "https://example.com/1", title: "S1", type: "official", access: "read" }], topics: [] };
+    fs.writeFileSync(path.join(pDir, "research.json"), JSON.stringify(sentinelRes));
+    saveProfile(tmp, pSlug, profile, { includeDefaults: true });
+    const dupRes = await runCourseStep(tmp, pSlug, "research", {
+      dry_run: false,
+      max_cycles: 3,
+      timeout_secs: 30,
+      force: false,
+      execute: async () => ({
+        provider: "agy",
+        model: "m",
+        raw_output: "{}",
+        parsed_json: {
+          status: "ready",
+          sources: [{ source_id: "S01", url: "https://example.com/dup", title: "Dup", type: "official", access: "read" }],
+          topics: [{ topic_id: "T02", title: "T2", key_points: [{ text: "k2", source_ids: ["S01"] }] }],
+        },
+        tokens: 10,
+        duration_ms: 5,
+      }),
+    });
+    assert.equal(dupRes.result, "cần_sửa");
+    assert.equal(fs.existsSync(path.join(pDir, "research", "p2.json")), false);
+    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(pDir, "research.json"), "utf8")), sentinelRes);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+  }
+});
+
+test("S5: unified run-log-lib writer/reader parity, A-08 result enum, A-09 token preservation on failures, and N-5 Object.hasOwn", async () => {
+  // 1. N-5: prototype property keys do not match STEP_CAPABILITY_TABLE or AGY_SCHEMA_FILES
+  assert.throws(
+    () => getStepCapability("custom_unknown", { schemaKey: "toString" }),
+    /Không có cấu hình capability/,
+  );
+  assert.throws(
+    () => getStepCapability("custom_unknown", { schemaKey: "constructor" }),
+    /Không có cấu hình capability/,
+  );
+  assert.deepEqual(
+    getStepCapability("brief", { schemaKey: "constructor" }),
+    getStepCapability("brief"),
+  );
+  assert.equal(selectAgySchemaFile("brief", { schemaKey: "constructor" }), null);
+  assert.equal(selectAgySchemaFile("brief", { schemaKey: "__proto__" }), null);
+
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "cm-s5-"));
+  try {
+    createMinimalSkillRepo(tmp);
+    const slug = "demo-s5";
+    const courseDir = path.join(tmp, ".course-runs", slug);
+    fs.mkdirSync(path.join(courseDir, "reviews"), { recursive: true });
+    fs.writeFileSync(path.join(courseDir, "handoff.json"), JSON.stringify({ slug, title: "Demo S5" }));
+    saveProfile(tmp, slug, defaultAgentProfile(), { includeDefaults: true });
+
+    // appendRunLogEntry rejects invalid end result
+    assert.throws(
+      () =>
+        appendRunLogEntry(courseDir, {
+          step: 1,
+          lesson_id: null,
+          role: "brief",
+          model: "agy:m",
+          action: "end",
+          result: "unknown_status",
+        }),
+      /RUN_LOG_RESULTS|result cho action "end"/,
+    );
+
+    // 2. A-09: schema validation error preserves tokens + duration_ms on end log
+    await assert.rejects(
+      runCourseStep(tmp, slug, "brief", {
+        dry_run: false,
+        max_cycles: 3,
+        timeout_secs: 30,
+        force: false,
+        execute: async () => ({
+          provider: "agy",
+          model: "gemini-4-hydrogen-medium",
+          raw_output: '{"bad":true}',
+          parsed_json: { metadata: {} },
+          tokens: 77,
+          duration_ms: 19,
+        }),
+      }),
+      /vi phạm schema/,
+    );
+
+    // 3. A-09: onAttemptError preserves ExecutionError tokens + duration_ms
+    await assert.rejects(
+      runCourseStep(tmp, slug, "brief", {
+        dry_run: false,
+        max_cycles: 3,
+        timeout_secs: 30,
+        force: false,
+        execute: async (_p, _s, _c, _pr, _t, hooks) => {
+          hooks?.onAttemptStart?.({ provider: "claude", model: "haiku" });
+          const err = {
+            message: "Tool bị từ chối ở bước 'brief': WebFetch.",
+            is_rate_limit: false,
+            permission_denials: ["WebFetch"],
+            tokens: 55,
+            duration_ms: 14,
+          };
+          hooks?.onAttemptError?.({ provider: "claude", model: "haiku" }, err);
+          throw err;
+        },
+      }),
+    );
+
+    // 4. A-08: runCourseStep emits canonical enum (ok | needs_fix | needs_coordinator | error)
+    await runCourseStep(tmp, slug, "brief", {
+      dry_run: false,
+      max_cycles: 3,
+      timeout_secs: 30,
+      force: false,
+      execute: async () => ({
+        provider: "agy",
+        model: "gemini-4-hydrogen-medium",
+        raw_output: "{}",
+        parsed_json: { metadata: { slug, risks: [] }, brief: { slug, status: "ready" } },
+        tokens: 30,
+        duration_ms: 10,
+      }),
+    });
+    fs.writeFileSync(path.join(courseDir, "research.json"), JSON.stringify({ status: "ready", sources: [], topics: [] }));
+    fs.writeFileSync(
+      path.join(courseDir, "curriculum.json"),
+      JSON.stringify({
+        outcomes: [{ outcome_id: "O1", text: "O1", check_lesson_ids: ["L1-1"] }],
+        modules: [{ module_id: "M1", title: "Nen tang", lessons: [{ lesson_id: "L1-1", title: "Tong quan", type: "article" }] }],
+      }),
+    );
+    await runCourseStep(tmp, slug, "curriculum-review", {
+      dry_run: false,
+      max_cycles: 3,
+      timeout_secs: 30,
+      force: false,
+      execute: async () => ({
+        provider: "agy",
+        model: "gemini-4-hydrogen-high",
+        raw_output: "{}",
+        parsed_json: {
+          verdict: "needs_fix",
+          checks: [{ criterion: "alignment", result: "issue", basis: "Can chinh" }],
+          issues: [{ severity: "minor", problem: "Chua ro" }],
+        },
+        tokens: 20,
+        duration_ms: 8,
+      }),
+    });
+    await runCourseStep(tmp, slug, "course-review", {
+      dry_run: false,
+      max_cycles: 3,
+      timeout_secs: 30,
+      force: false,
+      execute: async () => ({
+        provider: "agy",
+        model: "gemini-4-hydrogen-high",
+        raw_output: "{}",
+        parsed_json: {
+          verdict: "needs_fix",
+          checks: [{ criterion: "concept_order", result: "issue", basis: "Sai thu tu" }],
+          issues: [
+            {
+              severity: "blocking",
+              upstream: "curriculum",
+              problem: "Sai thu tu module",
+              criterion: "concept_order",
+              category: "pedagogy_or_clarity",
+            },
+          ],
+        },
+        tokens: 25,
+        duration_ms: 9,
+      }),
+    });
+
+    const entries = fs
+      .readFileSync(path.join(courseDir, "run-log.jsonl"), "utf8")
+      .trim()
+      .split(/\r?\n/)
+      .map((l) => JSON.parse(l) as { action?: string; result?: string | null; tokens?: number; duration_ms?: number; step?: number });
+    const endEntries = entries.filter((e) => e.action === "end");
+    assert.ok(endEntries.length >= 6);
+    for (const e of endEntries) {
+      assert.ok(
+        typeof e.result === "string" && (RUN_LOG_RESULTS as readonly string[]).includes(e.result),
+        `Invalid end result in run-log: ${String(e.result)}`,
+      );
+    }
+    assert.ok(endEntries.some((e) => e.result === "error" && e.tokens === 77 && e.duration_ms === 19));
+    assert.ok(endEntries.some((e) => e.result === "error" && e.tokens === 55 && e.duration_ms === 14));
+    assert.ok(endEntries.some((e) => e.step === 4 && e.result === "needs_fix"));
+    assert.ok(endEntries.some((e) => e.step === 7 && e.result === "needs_coordinator"));
+
+    // 5. A-07: reader parity between cost-lib.mjs and state.ts on historical + modern results
+    const parityDir = path.join(tmp, ".course-runs", "parity-s5");
+    fs.mkdirSync(parityDir, { recursive: true });
+    const t0 = Date.parse("2026-11-20T00:00:00Z");
+    const logRows = [
+      { timestamp: new Date(t0).toISOString(), step: 5, lesson_id: "L1", role: "05-lesson", model: "agy:m", action: "start", event: "start", result: null },
+      { timestamp: new Date(t0 + 100).toISOString(), step: 5, lesson_id: "L1", role: "05-lesson", model: "agy:m", action: "end", event: "end", result: "đạt", tokens: 100, duration_ms: 50 },
+      { timestamp: new Date(t0 + 200).toISOString(), step: 6, lesson_id: "L1", role: "lesson-review", model: "agy:m", action: "start", event: "start", result: null },
+      { timestamp: new Date(t0 + 400).toISOString(), step: 6, lesson_id: "L1", role: "lesson-review", model: "agy:m", action: "end", event: "end", result: "cần_sửa", tokens: 40 },
+      { timestamp: new Date(t0 + 500).toISOString(), step: 6, lesson_id: "L1", role: "lesson-review", model: "agy:m", action: "end", event: "end", result: "rerun", tokens: 20, duration_ms: 15 },
+      { timestamp: new Date(t0 + 600).toISOString(), step: 6, lesson_id: "L1", role: "lesson-review", model: "agy:m", action: "end", event: "end", result: "fail", tokens: 10, duration_ms: 5 },
+      { timestamp: new Date(t0 + 700).toISOString(), step: 7, lesson_id: null, role: "course-review", model: "agy:m", action: "start", event: "start", result: null },
+    ];
+    fs.writeFileSync(path.join(parityDir, "run-log.jsonl"), logRows.map((r) => JSON.stringify(r)).join("\n") + "\n");
+
+    const costSummary = summarizeRunLog(parityDir);
+    const stateReport = inspectCourse(tmp, parityDir, false);
+    assert.deepEqual(stateReport.cost_totals, costSummary.totals);
+    assert.equal(stateReport.cost_totals.retries, 3);
+    assert.equal(stateReport.open_calls.length, costSummary.open_calls);
+    assert.equal(stateReport.open_calls.length, 1);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }

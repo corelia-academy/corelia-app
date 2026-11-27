@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { countReviewRounds } from "../../.claude/skills/course-author/scripts/course-status-lib.mjs";
 import { runLintScript, runScript } from "../../.claude/skills/course-author/scripts/lint-runner.mjs";
@@ -25,7 +26,7 @@ import {
   resolveCoursePhaseState,
 } from "./phase.ts";
 import { loadProfile, resolveStepTarget } from "./profile.ts";
-import { validateLessonSchema } from "./schema-validator.ts";
+import { validateLessonSchema, validateStepSchema, type StepSchemaKey } from "./schema-validator.ts";
 import { inspectCourse } from "./state.ts";
 import type {
   AgentProfile,
@@ -459,8 +460,8 @@ async function executeLoggedAttempt(
             `${target.provider}:${formatTargetModel(target)}`,
             "end",
             "error",
-            null,
-            null,
+            error.tokens ?? null,
+            error.duration_ms ?? null,
             error.permission_denials,
           );
         },
@@ -486,6 +487,10 @@ async function executeLoggedAttempt(
           message: shapeErr,
           is_rate_limit: false,
           raw_output: rawText,
+          tokens: res.tokens,
+          duration_ms: res.duration_ms,
+          provider: res.provider,
+          model: res.model,
           ...(res.permission_denials && res.permission_denials.length > 0
             ? { permission_denials: res.permission_denials }
             : {}),
@@ -502,13 +507,34 @@ async function executeLoggedAttempt(
               (x): x is string => typeof x === "string",
             ))
           : undefined;
+      const errTokens =
+        typeof err === "object" &&
+        err !== null &&
+        "tokens" in err &&
+        typeof (err as { tokens?: unknown }).tokens === "number"
+          ? (err as { tokens: number }).tokens
+          : null;
+      const errDurationMs =
+        typeof err === "object" &&
+        err !== null &&
+        "duration_ms" in err &&
+        typeof (err as { duration_ms?: unknown }).duration_ms === "number"
+          ? (err as { duration_ms: number }).duration_ms
+          : null;
+      const errModelLabel =
+        typeof err === "object" &&
+        err !== null &&
+        typeof (err as { provider?: unknown }).provider === "string" &&
+        typeof (err as { model?: unknown }).model === "string"
+          ? `${(err as { provider: string }).provider}:${(err as { model: string }).model}`
+          : `${fallbackTarget.provider}:${formatTargetModel(fallbackTarget)}`;
       if (!loggedStart) {
         appendRunLog(
           courseDir,
           stepNum,
           lessonId,
           role,
-          `${fallbackTarget.provider}:${formatTargetModel(fallbackTarget)}`,
+          errModelLabel,
           "start",
         );
       }
@@ -518,11 +544,11 @@ async function executeLoggedAttempt(
           stepNum,
           lessonId,
           role,
-          `${fallbackTarget.provider}:${formatTargetModel(fallbackTarget)}`,
+          errModelLabel,
           "end",
           "error",
-          null,
-          null,
+          errTokens,
+          errDurationMs,
           errDenials,
         );
       }
@@ -556,6 +582,133 @@ async function executeLoggedAttempt(
   throw new Error("Không thực thi được bước sau retry.");
 }
 
+function saveRawStepFailureArtifact(
+  courseDir: string,
+  step: string,
+  problems: readonly string[],
+  rawPayload: unknown,
+): string {
+  const cacheDir = path.join(courseDir, ".cm-cache");
+  fs.mkdirSync(cacheDir, { recursive: true });
+  const safeName = step.replace(/[^a-zA-Z0-9._-]+/g, "_");
+  let seq = 1;
+  while (fs.existsSync(path.join(cacheDir, `${safeName}.failed-${seq}.json`))) {
+    seq += 1;
+  }
+  const outPath = path.join(cacheDir, `${safeName}.failed-${seq}.json`);
+  const payload = {
+    step,
+    attempt: seq,
+    problems: [...problems],
+    output: rawPayload,
+  };
+  fs.writeFileSync(outPath, `${JSON.stringify(payload, null, 2)}\n`, "utf8");
+  return outPath;
+}
+
+function lintCurriculumInStagingDir(
+  repoRoot: string,
+  courseDir: string,
+  slug: string,
+  curriculumData: unknown,
+  candidateFiles: {
+    finalAssignment?: unknown;
+    frameMd?: string | null;
+  },
+): { labelsData: unknown; lintProblems: string[] } {
+  const stageRoot = fs.mkdtempSync(path.join(os.tmpdir(), "cm-curr-stage-"));
+  const stageCourseDir = path.join(stageRoot, ".course-runs", slug);
+  try {
+    fs.mkdirSync(stageCourseDir, { recursive: true });
+    const backlogSrc = path.join(repoRoot, ".course-plan", "backlog.json");
+    if (fs.existsSync(backlogSrc)) {
+      fs.mkdirSync(path.join(stageRoot, ".course-plan"), { recursive: true });
+      fs.copyFileSync(backlogSrc, path.join(stageRoot, ".course-plan", "backlog.json"));
+    }
+    for (const rel of ["brief.json", "research.json", "handoff.json", "metadata.json", "final_assignment.json", "frame.md"]) {
+      const src = path.join(courseDir, rel);
+      if (fs.existsSync(src)) {
+        fs.copyFileSync(src, path.join(stageCourseDir, rel));
+      }
+    }
+    fs.writeFileSync(
+      path.join(stageCourseDir, "curriculum.json"),
+      `${JSON.stringify(curriculumData, null, 2)}\n`,
+      "utf8",
+    );
+    if (candidateFiles.finalAssignment !== undefined && candidateFiles.finalAssignment !== null) {
+      fs.writeFileSync(
+        path.join(stageCourseDir, "final_assignment.json"),
+        `${JSON.stringify(candidateFiles.finalAssignment, null, 2)}\n`,
+        "utf8",
+      );
+    }
+    if (typeof candidateFiles.frameMd === "string" && candidateFiles.frameMd.trim()) {
+      fs.writeFileSync(path.join(stageCourseDir, "frame.md"), candidateFiles.frameMd, "utf8");
+    }
+    runHelperScript(repoRoot, "labels.mjs", [stageCourseDir]);
+    const labelsPath = path.join(stageCourseDir, "labels.json");
+    const labelsData = fs.existsSync(labelsPath)
+      ? (JSON.parse(fs.readFileSync(labelsPath, "utf8")) as unknown)
+      : null;
+    const lintProblems = runScriptAndCollect(repoRoot, "curriculum-lint.mjs", [stageCourseDir]);
+    return { labelsData, lintProblems };
+  } finally {
+    fs.rmSync(stageRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 30 });
+  }
+}
+
+async function runLoggedStepWithSchemaRetry(
+  opts: RunOptions,
+  profile: AgentProfile,
+  courseDir: string,
+  repoRoot: string,
+  stepNum: number,
+  lessonId: string | null,
+  role: string,
+  capabilityStep: string,
+  basePrompt: string,
+  schemaKey: StepSchemaKey,
+  lessonType?: string,
+) {
+  let prompt = basePrompt;
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    let lastSchemaErrors: string[] | null = null;
+    try {
+      return await executeLoggedAttempt(
+        opts,
+        profile,
+        courseDir,
+        repoRoot,
+        stepNum,
+        lessonId,
+        role,
+        capabilityStep,
+        prompt,
+        lessonType,
+        (parsed) => {
+          const schemaRes = validateStepSchema(schemaKey, parsed);
+          if (!schemaRes.ok) {
+            lastSchemaErrors = schemaRes.errors;
+            return `Output '${schemaKey}' vi phạm schema: ${schemaRes.errors.join(" | ")}`;
+          }
+          lastSchemaErrors = null;
+          return null;
+        },
+      );
+    } catch (err) {
+      if (attempt === 1 && lastSchemaErrors && lastSchemaErrors.length > 0) {
+        prompt =
+          `${basePrompt}\n\n# Lỗi schema ở lượt trước (bắt buộc sửa đúng theo schema)\n` +
+          lastSchemaErrors.map((e) => `- ${e}`).join("\n");
+        continue;
+      }
+      throw err;
+    }
+  }
+  throw new Error(`Không thực thi được bước '${schemaKey}' sau retry schema.`);
+}
+
 export async function runCourseStep(
   repoRoot: string,
   slug: string,
@@ -581,7 +734,7 @@ export async function runCourseStep(
   }
 
   const sNum = stepNumber(step);
-  const res = await executeLoggedAttempt(
+  const res = await runLoggedStepWithSchemaRetry(
     opts,
     profile,
     courseDir,
@@ -591,9 +744,7 @@ export async function runCourseStep(
     step,
     step,
     bundle.prompt,
-    undefined,
-    (parsed) =>
-      isPlainObject(parsed) ? null : `Output bước '${step}' phải là JSON object ở cấp root.`,
+    step,
   );
 
   const writeJson = (filePath: string, val: unknown): string => {
@@ -620,12 +771,17 @@ export async function runCourseStep(
     writtenFiles.push(writeJson(path.join(courseDir, "brief.json"), parsed.brief));
   } else if (step === "research") {
     if (activePhase && phaseId) {
-      writtenFiles.push(writeJson(path.join(courseDir, "research", `${phaseId}.json`), parsed));
-      const mergedRes = mergeResearchPhases(courseDir, activePhase.phases);
+      const mergedRes = mergeResearchPhases(
+        courseDir,
+        activePhase.phases,
+        new Map([[phaseId, parsed]]),
+      );
       if (!mergedRes.ok) {
         lintProblems = mergedRes.problems;
         logResult = "cần_sửa";
+        saveRawStepFailureArtifact(courseDir, `research.${phaseId}`, lintProblems, parsed);
       } else {
+        writtenFiles.push(writeJson(path.join(courseDir, "research", `${phaseId}.json`), parsed));
         writtenFiles.push(writeJson(path.join(courseDir, "research.json"), mergedRes.merged));
       }
     } else {
@@ -634,7 +790,7 @@ export async function runCourseStep(
   } else if (step === "curriculum") {
     const curr = (parsed.curriculum ?? parsed) as Record<string, unknown>;
     if (activePhase && phaseId) {
-      const phaseCurr = {
+      const phaseCurr: Record<string, unknown> = {
         ...(typeof curr.status === "string" ? { status: curr.status } : {}),
         outcomes: Array.isArray(curr.outcomes) ? curr.outcomes : [],
         modules: Array.isArray(curr.modules) ? curr.modules : [],
@@ -645,8 +801,6 @@ export async function runCourseStep(
         no_code_reason: curr.no_code_reason ?? null,
         missing: Array.isArray(curr.missing) ? curr.missing : [],
       };
-      writtenFiles.push(writeJson(path.join(courseDir, "curriculum", `${phaseId}.json`), phaseCurr));
-      recordCurriculumReviewAck(courseDir, phaseId);
 
       let faInvalid = false;
       const hasFa = parsed.final_assignment !== undefined && parsed.final_assignment !== null;
@@ -660,42 +814,73 @@ export async function runCourseStep(
           `final_assignment: phase cuối "${phaseId}" bắt buộc có final_assignment`,
         );
         faInvalid = true;
-      } else if (activePhase.is_last_phase && hasFa) {
-        writtenFiles.push(
-          writeJson(path.join(courseDir, "final_assignment.json"), parsed.final_assignment),
-        );
       }
 
-      const mergedCurr = mergeCurriculumPhases(courseDir, activePhase.phases);
+      const mergedCurr = mergeCurriculumPhases(
+        courseDir,
+        activePhase.phases,
+        new Map([[phaseId, phaseCurr]]),
+      );
+      let stagedLabels: unknown = null;
       if (!mergedCurr.ok) {
         lintProblems.push(...mergedCurr.problems);
       } else {
+        const staged = lintCurriculumInStagingDir(repoRoot, courseDir, slug, mergedCurr.merged, {
+          finalAssignment: activePhase.is_last_phase && hasFa ? parsed.final_assignment : undefined,
+          frameMd: typeof parsed.frame_md === "string" ? parsed.frame_md : null,
+        });
+        stagedLabels = staged.labelsData;
+        lintProblems.push(...staged.lintProblems);
+      }
+
+      if (faInvalid || !mergedCurr.ok || lintProblems.length > 0) {
+        logResult = "cần_sửa";
+        saveRawStepFailureArtifact(courseDir, `curriculum.${phaseId}`, lintProblems, parsed);
+      } else {
+        writtenFiles.push(writeJson(path.join(courseDir, "curriculum", `${phaseId}.json`), phaseCurr));
+        if (activePhase.is_last_phase && hasFa) {
+          writtenFiles.push(
+            writeJson(path.join(courseDir, "final_assignment.json"), parsed.final_assignment),
+          );
+        }
         writtenFiles.push(writeJson(path.join(courseDir, "curriculum.json"), mergedCurr.merged));
         if (typeof parsed.frame_md === "string" && parsed.frame_md.trim()) {
           const fp = path.join(courseDir, "frame.md");
           fs.writeFileSync(fp, parsed.frame_md, "utf8");
           writtenFiles.push(fp);
         }
-        runHelperScript(repoRoot, "labels.mjs", [courseDir]);
-        lintProblems.push(...runScriptAndCollect(repoRoot, "curriculum-lint.mjs", [courseDir]));
+        if (stagedLabels !== null) {
+          writeJson(path.join(courseDir, "labels.json"), stagedLabels);
+        }
+        recordCurriculumReviewAck(courseDir, phaseId);
       }
-      if (faInvalid || lintProblems.length > 0) logResult = "cần_sửa";
     } else {
-      writtenFiles.push(writeJson(path.join(courseDir, "curriculum.json"), curr));
-      recordCurriculumReviewAck(courseDir, null);
-      if (parsed.final_assignment !== undefined && parsed.final_assignment !== null) {
-        writtenFiles.push(
-          writeJson(path.join(courseDir, "final_assignment.json"), parsed.final_assignment),
-        );
+      const hasFa = parsed.final_assignment !== undefined && parsed.final_assignment !== null;
+      const staged = lintCurriculumInStagingDir(repoRoot, courseDir, slug, curr, {
+        finalAssignment: hasFa ? parsed.final_assignment : undefined,
+        frameMd: typeof parsed.frame_md === "string" ? parsed.frame_md : null,
+      });
+      lintProblems = staged.lintProblems;
+      if (lintProblems.length > 0) {
+        logResult = "cần_sửa";
+        saveRawStepFailureArtifact(courseDir, "curriculum", lintProblems, parsed);
+      } else {
+        writtenFiles.push(writeJson(path.join(courseDir, "curriculum.json"), curr));
+        if (hasFa) {
+          writtenFiles.push(
+            writeJson(path.join(courseDir, "final_assignment.json"), parsed.final_assignment),
+          );
+        }
+        if (typeof parsed.frame_md === "string" && parsed.frame_md.trim()) {
+          const fp = path.join(courseDir, "frame.md");
+          fs.writeFileSync(fp, parsed.frame_md, "utf8");
+          writtenFiles.push(fp);
+        }
+        if (staged.labelsData !== null) {
+          writeJson(path.join(courseDir, "labels.json"), staged.labelsData);
+        }
+        recordCurriculumReviewAck(courseDir, null);
       }
-      if (typeof parsed.frame_md === "string" && parsed.frame_md.trim()) {
-        const fp = path.join(courseDir, "frame.md");
-        fs.writeFileSync(fp, parsed.frame_md, "utf8");
-        writtenFiles.push(fp);
-      }
-      runHelperScript(repoRoot, "labels.mjs", [courseDir]);
-      lintProblems = runScriptAndCollect(repoRoot, "curriculum-lint.mjs", [courseDir]);
-      if (lintProblems.length > 0) logResult = "cần_sửa";
     }
   } else if (step === "curriculum-review") {
     const revId = phaseId ? `curriculum.${phaseId}` : "curriculum";
@@ -713,19 +898,6 @@ export async function runCourseStep(
     const verdict = typeof parsed.verdict === "string" ? parsed.verdict : "needs_fix";
     logResult = verdict === "pass" && lintProblems.length === 0 ? "đạt" : "cần_sửa";
   }
-
-  appendRunLog(
-    courseDir,
-    sNum,
-    null,
-    step,
-    `${res.provider}:${res.model}`,
-    "end",
-    logResult,
-    res.tokens,
-    res.duration_ms,
-    res.permission_denials,
-  );
 
   let needsCoordinator = false;
   let coordinatorReason: string | null = null;
@@ -753,6 +925,25 @@ export async function runCourseStep(
         : `Đã patch xong bài từ course-review; cần chạy lại \`pnpm cm run-step ${slug} course-review\` để cập nhật reviews/course sang pass trước khi chốt Gate 3.`;
     }
   }
+
+  const endLogResult = needsCoordinator
+    ? "needs_coordinator"
+    : logResult === "ok" || logResult === "đạt"
+      ? "ok"
+      : "needs_fix";
+
+  appendRunLog(
+    courseDir,
+    sNum,
+    null,
+    step,
+    `${res.provider}:${res.model}`,
+    "end",
+    endLogResult,
+    res.tokens,
+    res.duration_ms,
+    res.permission_denials,
+  );
 
   return {
     slug,
@@ -1073,7 +1264,7 @@ async function runLessonVerifyAndReviewLoop(params: {
     const revBundle = buildPromptBundle(repoRoot, slug, lessonId, "review", [], {
       reviewRound: nextReviewRound,
     });
-    const revRes = await executeLoggedAttempt(
+    const revRes = await runLoggedStepWithSchemaRetry(
       opts,
       profile,
       courseDir,
@@ -1083,11 +1274,7 @@ async function runLessonVerifyAndReviewLoop(params: {
       "lesson-review",
       "lesson-review",
       revBundle.prompt,
-      undefined,
-      (parsed) =>
-        isPlainObject(parsed)
-          ? null
-          : `Output lesson-review cho ${lessonId} phải là JSON object ở cấp root.`,
+      "lesson-review",
     );
     writeReviewWithHistory(courseDir, lessonId, revRes.parsed_json);
 

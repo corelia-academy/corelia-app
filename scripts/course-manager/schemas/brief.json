@@ -1,5 +1,80 @@
 {
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "CourseBriefStepOutput",
   "type": "object",
   "required": ["metadata", "brief"],
-  "additionalProperties": true
+  "additionalProperties": true,
+  "properties": {
+    "metadata": {
+      "type": "object",
+      "additionalProperties": true,
+      "properties": {
+        "slug": { "type": "string", "minLength": 1, "pattern": "\\S" },
+        "title": { "type": "string", "minLength": 1, "pattern": "\\S" },
+        "description": { "type": ["string", "null"] },
+        "level": { "type": ["string", "null"] },
+        "language": { "type": ["string", "null"] },
+        "estimated_hours": { "type": ["number", "null"] },
+        "priority_tier": { "type": ["string", "null"] },
+        "created_at": { "type": ["string", "null"] },
+        "demand": {
+          "type": ["object", "null"],
+          "additionalProperties": true,
+          "properties": {
+            "level": { "type": ["string", "number", "null"] },
+            "basis": { "type": "string" },
+            "urls": { "type": "array", "items": { "type": "string" } }
+          }
+        },
+        "trend": {
+          "type": ["object", "null"],
+          "additionalProperties": true,
+          "properties": {
+            "level": { "type": ["string", "number", "null"] },
+            "basis": { "type": "string" },
+            "urls": { "type": "array", "items": { "type": "string" } }
+          }
+        },
+        "risks": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "brief": {
+      "type": "object",
+      "required": ["status"],
+      "additionalProperties": true,
+      "properties": {
+        "status": { "type": "string", "enum": ["ready", "needs_research"] },
+        "slug": { "type": "string", "minLength": 1, "pattern": "\\S" },
+        "title": { "type": "string", "minLength": 1, "pattern": "\\S" },
+        "audience": { "type": ["string", "null"] },
+        "level": { "type": ["string", "null"] },
+        "language": { "type": ["string", "null"] },
+        "code_language": { "type": ["string", "null"] },
+        "mental_models": {
+          "type": ["array", "null"],
+          "items": { "type": "string" }
+        },
+        "reasoning_outcomes": {
+          "type": ["array", "null"],
+          "items": { "type": "string" }
+        },
+        "misconceptions": {
+          "type": ["array", "null"],
+          "items": { "type": "string" }
+        },
+        "scope_in": {
+          "type": ["array", "null"],
+          "items": { "type": "string" }
+        },
+        "scope_out": {
+          "type": ["array", "null"],
+          "items": { "type": "string" }
+        },
+        "missing": {
+          "type": "array",
+          "items": { "type": "string" }
+        }
+      }
+    }
+  }
 }

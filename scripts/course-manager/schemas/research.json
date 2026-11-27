@@ -1,5 +1,116 @@
 {
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "CourseResearchStepOutput",
   "type": "object",
   "required": ["status", "sources", "topics"],
-  "additionalProperties": true
+  "additionalProperties": true,
+  "properties": {
+    "status": {
+      "type": "string",
+      "enum": ["ready", "needs_research"]
+    },
+    "sources": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["source_id", "url", "title", "type", "access"],
+        "additionalProperties": true,
+        "properties": {
+          "source_id": { "type": "string", "minLength": 1, "pattern": "\\S" },
+          "url": { "type": "string", "minLength": 1, "pattern": "\\S" },
+          "title": { "type": "string", "minLength": 1, "pattern": "\\S" },
+          "type": { "type": "string", "minLength": 1, "pattern": "\\S" },
+          "access": { "type": "string", "minLength": 1, "pattern": "\\S" },
+          "version": { "type": ["string", "null"] },
+          "checked_at": { "type": ["string", "null"] },
+          "phase_id": { "type": "string" }
+        }
+      }
+    },
+    "topics": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["title"],
+        "additionalProperties": true,
+        "properties": {
+          "topic_id": { "type": "string", "minLength": 1, "pattern": "\\S" },
+          "id": { "type": "string", "minLength": 1, "pattern": "\\S" },
+          "title": { "type": "string", "minLength": 1, "pattern": "\\S" },
+          "mark": { "type": "string" },
+          "key_points": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["text", "source_ids"],
+              "additionalProperties": true,
+              "properties": {
+                "text": { "type": "string", "minLength": 1, "pattern": "\\S" },
+                "source_ids": {
+                  "type": "array",
+                  "items": { "type": "string", "minLength": 1 }
+                }
+              }
+            }
+          },
+          "phase_id": { "type": "string" }
+        }
+      }
+    },
+    "prerequisites": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "misconceptions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": true,
+        "properties": {
+          "topic_id": { "type": "string" },
+          "wrong": { "type": "string" },
+          "correct": { "type": "string" },
+          "source_ids": { "type": "array", "items": { "type": "string" } },
+          "phase_id": { "type": "string" }
+        }
+      }
+    },
+    "tool_versions": {
+      "type": "array",
+      "items": { "type": "object", "additionalProperties": true }
+    },
+    "setup_steps": {
+      "type": "array",
+      "items": { "type": ["string", "object"] }
+    },
+    "stack_choice": {
+      "type": ["object", "null"],
+      "additionalProperties": true,
+      "properties": {
+        "tools": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": true,
+            "properties": {
+              "tool_type": { "type": "string" },
+              "selected": { "type": "string" }
+            }
+          }
+        }
+      }
+    },
+    "videos": {
+      "type": "array",
+      "items": { "type": "object", "additionalProperties": true }
+    },
+    "open_questions": {
+      "type": "array",
+      "items": { "type": ["string", "object"] }
+    },
+    "missing": {
+      "type": "array",
+      "items": { "type": "string" }
+    }
+  }
 }

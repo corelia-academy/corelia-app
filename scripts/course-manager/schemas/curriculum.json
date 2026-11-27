@@ -1,5 +1,104 @@
 {
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "CourseCurriculumStepOutput",
   "type": "object",
   "required": ["curriculum"],
-  "additionalProperties": true
+  "additionalProperties": true,
+  "properties": {
+    "curriculum": {
+      "type": "object",
+      "required": ["outcomes", "modules"],
+      "additionalProperties": true,
+      "properties": {
+        "status": {
+          "type": "string",
+          "enum": ["draft", "ready", "approved", "needs_research"]
+        },
+        "outcomes": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["outcome_id", "text", "check_lesson_ids"],
+            "additionalProperties": true,
+            "properties": {
+              "outcome_id": { "type": "string", "minLength": 1, "pattern": "\\S" },
+              "text": { "type": "string", "minLength": 1, "pattern": "\\S" },
+              "check_lesson_ids": {
+                "type": "array",
+                "items": { "type": "string", "minLength": 1 }
+              },
+              "phase_id": { "type": "string" }
+            }
+          }
+        },
+        "modules": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["module_id", "title", "lessons"],
+            "additionalProperties": true,
+            "properties": {
+              "module_id": { "type": "string", "minLength": 1, "pattern": "\\S" },
+              "title": { "type": "string", "minLength": 1, "pattern": "\\S" },
+              "model_ref": { "type": ["string", "null"] },
+              "mental_model": { "type": ["string", "null"] },
+              "phase_id": { "type": "string" },
+              "lessons": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": ["lesson_id", "title", "type"],
+                  "additionalProperties": true,
+                  "properties": {
+                    "lesson_id": { "type": "string", "minLength": 1, "pattern": "\\S" },
+                    "title": { "type": "string", "minLength": 1, "pattern": "\\S" },
+                    "type": {
+                      "type": "string",
+                      "enum": ["video", "article", "quiz", "code_exercise", "practice"]
+                    },
+                    "code_mode": {
+                      "type": ["string", "null"],
+                      "enum": ["fill", "edit", null]
+                    },
+                    "target_minutes": { "type": ["number", "null"] },
+                    "source_ids": {
+                      "type": "array",
+                      "items": { "type": "string", "minLength": 1 }
+                    },
+                    "topic_ids": {
+                      "type": "array",
+                      "items": { "type": "string", "minLength": 1 }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "unused_primary_videos": {
+          "type": "array",
+          "items": {}
+        },
+        "no_video_reason": { "type": ["string", "null"] },
+        "no_code_reason": { "type": ["string", "null"] },
+        "missing": {
+          "type": "array",
+          "items": { "type": "string" }
+        }
+      }
+    },
+    "final_assignment": {
+      "type": ["object", "null"],
+      "additionalProperties": true,
+      "properties": {
+        "title": { "type": "string", "minLength": 1, "pattern": "\\S" },
+        "summary": { "type": ["string", "null"] },
+        "deliverables": { "type": "array" },
+        "rubric": { "type": "array" }
+      }
+    },
+    "frame_md": {
+      "type": ["string", "null"]
+    }
+  }
 }

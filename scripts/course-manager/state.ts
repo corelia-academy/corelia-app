@@ -5,32 +5,19 @@ import {
   normalizeMaxCycles,
 } from "../../.claude/skills/course-author/scripts/course-status-lib.mjs";
 import { runLintScript } from "../../.claude/skills/course-author/scripts/lint-runner.mjs";
+import {
+  normalizeRunLogRole,
+  summarizeRunLog,
+} from "../../.claude/skills/course-author/scripts/run-log-lib.mjs";
 import { getPhaseLessonIds, resolveCoursePhaseState } from "./phase.ts";
 import type {
-  CostRow,
-  CostTotals,
   CourseStatusReport,
   GateSummary,
   LessonSummary,
-  OpenCall,
   PhaseGateStatus,
   PhaseStatusInfo,
   StatusCounts,
 } from "./types.ts";
-
-interface RawRunLogEntry {
-  timestamp?: string;
-  step?: unknown;
-  lesson_id?: string | null;
-  role?: string;
-  model?: string;
-  action?: string;
-  event?: string;
-  result?: string | null;
-  tokens?: number | null;
-  tool_uses?: number | null;
-  duration_ms?: number | null;
-}
 
 export function listCourseDirs(repoRoot: string): string[] {
   const runsDir = path.join(repoRoot, ".course-runs");
@@ -43,128 +30,7 @@ export function listCourseDirs(repoRoot: string): string[] {
 }
 
 export function normalizeRole(raw: string): string {
-  const lower = raw.trim().toLowerCase();
-  if (lower === "brief" || lower === "01-brief") return "brief";
-  if (lower === "research" || lower === "02-research") return "research";
-  if (lower === "curriculum" || lower === "03-curriculum") return "curriculum";
-  if (lower === "curriculum-review" || lower === "04-curriculum-review") {
-    return "curriculum-review";
-  }
-  if (lower === "lesson" || lower === "05-lesson" || lower === "lesson-patch") return "lesson";
-  if (lower === "lesson-review" || lower === "06-lesson-review") return "lesson-review";
-  if (lower === "course-review" || lower === "07-course-review") return "course-review";
-  return lower || "unknown";
-}
-
-function stepLabel(step: unknown): string {
-  if (typeof step === "number") return String(step);
-  if (typeof step === "string" && step.trim()) return step.trim();
-  return "-";
-}
-
-function analyzeRunLog(courseDir: string, nowMs: number) {
-  const costRowsMap = new Map<string, CostRow>();
-  const openMap = new Map<string, OpenCall>();
-  const costTotals: CostTotals = {
-    calls: 0,
-    measured_calls: 0,
-    tokens: 0,
-    tool_uses: 0,
-    duration_ms: 0,
-    retries: 0,
-  };
-
-  const logPath = path.join(courseDir, "run-log.jsonl");
-  if (!fs.existsSync(logPath)) {
-    return { costRows: [], costTotals, openCalls: [] };
-  }
-
-  const lines = fs.readFileSync(logPath, "utf8").split(/\r?\n/);
-  for (const line of lines) {
-    const trimmed = line.trim();
-    if (!trimmed) continue;
-    let entry: RawRunLogEntry;
-    try {
-      entry = JSON.parse(trimmed) as RawRunLogEntry;
-    } catch {
-      continue;
-    }
-
-    const kind = (entry.action || entry.event || "").trim().toLowerCase();
-    const lid =
-      entry.lesson_id && entry.lesson_id !== "-" && entry.lesson_id.trim()
-        ? entry.lesson_id.trim()
-        : null;
-    const step = stepLabel(entry.step);
-    const rawRole = entry.role?.trim() || "unknown";
-    const normRole = normalizeRole(rawRole);
-    const model = entry.model?.trim() || "-";
-    const callKey = `${step}|${lid ?? "-"}|${rawRole}`;
-
-    if (kind === "start") {
-      const startedMs = entry.timestamp ? Date.parse(entry.timestamp) : nowMs;
-      const elapsed_ms = Number.isFinite(startedMs) ? Math.max(0, nowMs - startedMs) : 0;
-      openMap.set(callKey, {
-        step,
-        lesson_id: lid,
-        raw_role: rawRole,
-        normalized_role: normRole,
-        model,
-        started_at: entry.timestamp ?? "",
-        elapsed_ms,
-        likely_orphan: elapsed_ms > 30 * 60 * 1000,
-      });
-      continue;
-    }
-
-    if (kind === "end") {
-      openMap.delete(callKey);
-      const result = entry.result ?? "";
-
-      const rowKey = `${step}|${normRole}|${model}`;
-      const existing = costRowsMap.get(rowKey) ?? {
-        step,
-        normalized_role: normRole,
-        raw_role: rawRole,
-        model,
-        calls: 0,
-        measured_calls: 0,
-        tokens: 0,
-        tool_uses: 0,
-        duration_ms: 0,
-        retries: 0,
-      };
-      existing.calls += 1;
-      costTotals.calls += 1;
-      if (typeof entry.tokens === "number") {
-        existing.measured_calls += 1;
-        existing.tokens += entry.tokens;
-        costTotals.measured_calls += 1;
-        costTotals.tokens += entry.tokens;
-      }
-      if (typeof entry.tool_uses === "number") {
-        existing.tool_uses += entry.tool_uses;
-        costTotals.tool_uses += entry.tool_uses;
-      }
-      if (typeof entry.duration_ms === "number" && entry.duration_ms > 0) {
-        existing.duration_ms += entry.duration_ms;
-        costTotals.duration_ms += entry.duration_ms;
-      }
-      if (result === "needs_fix" || result === "rerun" || result === "fail") {
-        existing.retries += 1;
-        costTotals.retries += 1;
-      }
-      costRowsMap.set(rowKey, existing);
-    }
-  }
-
-  return {
-    costRows: Array.from(costRowsMap.values()).sort(
-      (a, b) => a.step.localeCompare(b.step) || a.normalized_role.localeCompare(b.normalized_role),
-    ),
-    costTotals,
-    openCalls: Array.from(openMap.values()),
-  };
+  return normalizeRunLogRole(raw);
 }
 
 function readJsonOptional(filePath: string): Record<string, unknown> | null {
@@ -379,7 +245,7 @@ export function inspectCourse(
     course_review: statusResult.course_review,
   };
 
-  const logData = analyzeRunLog(courseDir, Date.now());
+  const logSummary = summarizeRunLog(courseDir, { nowMs: Date.now() });
   const lessons: LessonSummary[] = statusResult.lessons.map((l) => ({
     lesson_id: l.lesson_id,
     module_id: l.module_id,
@@ -434,9 +300,9 @@ export function inspectCourse(
     gates,
     summary,
     lessons,
-    cost_rows: logData.costRows,
-    cost_totals: logData.costTotals,
-    open_calls: logData.openCalls,
+    cost_rows: logSummary.rows,
+    cost_totals: logSummary.totals,
+    open_calls: logSummary.openCalls,
     lint_checked: runLint,
     lint_error: null,
     ...(phaseInfo ? { phase: phaseInfo } : {}),

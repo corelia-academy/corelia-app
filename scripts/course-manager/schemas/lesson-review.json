@@ -1,5 +1,55 @@
 {
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "LessonReviewOutput",
   "type": "object",
   "required": ["verdict", "checks"],
-  "additionalProperties": true
+  "additionalProperties": true,
+  "properties": {
+    "lesson_id": { "type": "string", "minLength": 1, "pattern": "\\S" },
+    "round": { "type": "integer", "minimum": 1 },
+    "verdict": {
+      "type": "string",
+      "enum": ["pass", "needs_fix"]
+    },
+    "checks": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["criterion", "result", "basis"],
+        "additionalProperties": true,
+        "properties": {
+          "criterion": { "type": "string", "minLength": 1, "pattern": "\\S" },
+          "result": {
+            "type": "string",
+            "enum": ["ok", "pass", "issue", "needs_fix", "unverified", "skip", "fail"]
+          },
+          "basis": { "type": "string", "minLength": 1, "pattern": "\\S" },
+          "refs": { "type": "array", "items": { "type": "string" } },
+          "verified_by": { "type": "string" }
+        }
+      }
+    },
+    "issues": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["severity", "problem"],
+        "additionalProperties": true,
+        "properties": {
+          "severity": { "type": "string", "enum": ["blocking", "minor"] },
+          "problem": { "type": "string", "minLength": 1, "pattern": "\\S" },
+          "fix": { "type": ["string", "null"] },
+          "location": {
+            "type": ["string", "array"],
+            "items": { "type": "string" }
+          },
+          "criterion": { "type": "string" },
+          "category": { "type": "string" },
+          "rule_ref": { "type": "string" },
+          "upstream": { "type": ["string", "null"] },
+          "verified_by": { "type": "string" }
+        }
+      }
+    }
+  }
 }

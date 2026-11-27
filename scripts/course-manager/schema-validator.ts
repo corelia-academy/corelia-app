@@ -35,15 +35,115 @@ function getCompiledLessonValidator(lessonType: string): {
 } | null {
   const norm = normalizeLessonTypeKey(lessonType);
   if (!norm) return null;
-  const cached = validatorCache.get(norm);
+  const cacheKey = `lesson:${norm}`;
+  const cached = validatorCache.get(cacheKey);
   if (cached) return { normType: norm, validate: cached };
 
   const schemaPath = getLessonSchemaPath(norm);
   if (!schemaPath) return null;
   const schemaJson = JSON.parse(fs.readFileSync(schemaPath, "utf8")) as Record<string, unknown>;
   const compiled = ajv.compile(schemaJson);
-  validatorCache.set(norm, compiled);
+  validatorCache.set(cacheKey, compiled);
   return { normType: norm, validate: compiled };
+}
+
+export type StepSchemaKey =
+  | "brief"
+  | "research"
+  | "curriculum"
+  | "curriculum-review"
+  | "lesson-review"
+  | "course-review";
+
+/**
+ * Resolves the JSON Schema file path for a pipeline step (`brief`, `research`,
+ * `curriculum`, `curriculum-review`, `lesson-review`, `course-review`).
+ */
+export function getStepSchemaPath(stepKey: string): string | null {
+  const key = stepKey.trim().toLowerCase();
+  const allowed = new Set([
+    "brief",
+    "research",
+    "curriculum",
+    "curriculum-review",
+    "lesson-review",
+    "course-review",
+  ]);
+  if (!allowed.has(key)) return null;
+  const candidate = path.join(SCHEMAS_DIR, `${key}.json`);
+  return fs.existsSync(candidate) ? candidate : null;
+}
+
+function getCompiledStepValidator(stepKey: StepSchemaKey): ValidateFunction | null {
+  const cacheKey = `step:${stepKey}`;
+  const cached = validatorCache.get(cacheKey);
+  if (cached) return cached;
+  const schemaPath = getStepSchemaPath(stepKey);
+  if (!schemaPath) return null;
+  const schemaJson = JSON.parse(fs.readFileSync(schemaPath, "utf8")) as Record<string, unknown>;
+  const compiled = ajv.compile(schemaJson);
+  validatorCache.set(cacheKey, compiled);
+  return compiled;
+}
+
+function hasNonEmptyStringItems(arr: unknown): boolean {
+  return Array.isArray(arr) && arr.some((item) => typeof item === "string" && item.trim().length > 0);
+}
+
+/**
+ * Validates step output (`brief`, `research`, `curriculum`, `curriculum-review`,
+ * `lesson-review`, `course-review`) against its Draft-07 JSON Schema and `needs_research` invariants.
+ */
+export function validateStepSchema(
+  stepKey: StepSchemaKey,
+  data: unknown,
+): { ok: boolean; errors: string[] } {
+  if (!isPlainObject(data)) {
+    return {
+      ok: false,
+      errors: [`root: Output bước '${stepKey}' phải là JSON object ở cấp root.`],
+    };
+  }
+  const compiled = getCompiledStepValidator(stepKey);
+  if (!compiled) {
+    return {
+      ok: false,
+      errors: [`Không tìm thấy schema cho bước "${stepKey}".`],
+    };
+  }
+
+  const errors: string[] = [];
+  const valid = compiled(data);
+  if (!valid && Array.isArray(compiled.errors)) {
+    for (const err of compiled.errors) {
+      errors.push(formatAjvError(err));
+    }
+  }
+
+  if (stepKey === "brief" && isPlainObject(data.brief) && data.brief.status === "needs_research") {
+    if (!hasNonEmptyStringItems(data.brief.missing)) {
+      errors.push("brief.missing: khi status=\"needs_research\" bắt buộc phải liệt kê ít nhất một mục thiếu.");
+    }
+  }
+  if (stepKey === "research" && data.status === "needs_research") {
+    if (!hasNonEmptyStringItems(data.missing)) {
+      errors.push("missing: khi status=\"needs_research\" bắt buộc phải liệt kê ít nhất một mục thiếu.");
+    }
+  }
+  if (
+    stepKey === "curriculum" &&
+    isPlainObject(data.curriculum) &&
+    data.curriculum.status === "needs_research"
+  ) {
+    if (!hasNonEmptyStringItems(data.curriculum.missing)) {
+      errors.push(
+        "curriculum.missing: khi status=\"needs_research\" bắt buộc phải liệt kê ít nhất một mục thiếu.",
+      );
+    }
+  }
+
+  const unique = Array.from(new Set(errors));
+  return { ok: unique.length === 0, errors: unique };
 }
 
 function formatInstancePath(instancePath: string): string {

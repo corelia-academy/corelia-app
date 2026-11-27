@@ -157,7 +157,11 @@ export interface MergeResult {
   problems: string[];
 }
 
-export function mergeResearchPhases(courseDir: string, phases: readonly HandoffPhase[]): MergeResult {
+export function mergeResearchPhases(
+  courseDir: string,
+  phases: readonly HandoffPhase[],
+  overrides?: ReadonlyMap<string, Record<string, unknown>>,
+): MergeResult {
   const seenSources = new Map<string, string>();
   const seenTopics = new Map<string, string>();
   const seenPrimaryVideos = new Map<string, string>();
@@ -177,7 +181,7 @@ export function mergeResearchPhases(courseDir: string, phases: readonly HandoffP
 
   for (const ph of phases) {
     const phaseFile = path.join(courseDir, "research", `${ph.id}.json`);
-    const data = readJsonOptional(phaseFile);
+    const data = overrides?.get(ph.id) ?? readJsonOptional(phaseFile);
     if (!data) continue;
 
     if (data.status === "needs_research") anyNeedsResearch = true;
@@ -266,7 +270,11 @@ export function mergeResearchPhases(courseDir: string, phases: readonly HandoffP
   };
 }
 
-export function mergeCurriculumPhases(courseDir: string, phases: readonly HandoffPhase[]): MergeResult {
+export function mergeCurriculumPhases(
+  courseDir: string,
+  phases: readonly HandoffPhase[],
+  overrides?: ReadonlyMap<string, Record<string, unknown>>,
+): MergeResult {
   const seenOutcomes = new Map<string, string>();
   const seenModules = new Map<string, string>();
   const seenLessons = new Map<string, string>();
@@ -282,7 +290,7 @@ export function mergeCurriculumPhases(courseDir: string, phases: readonly Handof
 
   for (const ph of phases) {
     const phaseFile = path.join(courseDir, "curriculum", `${ph.id}.json`);
-    const data = readJsonOptional(phaseFile);
+    const data = overrides?.get(ph.id) ?? readJsonOptional(phaseFile);
     if (!data) continue;
 
     if (data.status === "needs_research") anyNeedsResearch = true;
