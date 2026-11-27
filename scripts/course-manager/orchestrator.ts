@@ -16,6 +16,8 @@ import {
   buildPromptBundle,
   computeJsonDiffPaths,
   curriculumReviewAckPath,
+  extractResearchIdSets,
+  resolveResearchSupplementContext,
   stepNumber,
 } from "./context.ts";
 import {
@@ -709,6 +711,50 @@ async function runLoggedStepWithSchemaRetry(
   throw new Error(`Không thực thi được bước '${schemaKey}' sau retry schema.`);
 }
 
+function checkResearchIdStability(
+  courseDir: string,
+  phaseId: string | null,
+  candidate: Record<string, unknown>,
+  force: boolean,
+): string[] {
+  const supCtx = resolveResearchSupplementContext(courseDir, phaseId);
+  if (!supCtx) return [];
+  const { sourceIds: candSourceIds, topicIds: candTopicIds } = extractResearchIdSets(candidate);
+  const candSourceSet = new Set(candSourceIds);
+  const candTopicSet = new Set(candTopicIds);
+  const refSourceSet = new Set(supCtx.referencedSourceIds);
+  const refTopicSet = new Set(supCtx.referencedTopicIds);
+  const problems: string[] = [];
+
+  for (const sid of supCtx.existingSourceIds) {
+    if (candSourceSet.has(sid)) continue;
+    if (refSourceSet.has(sid)) {
+      problems.push(
+        `research-id-stability: source_id "${sid}" đang được curriculum/lesson tham chiếu nhưng bị xóa hoặc đổi`,
+      );
+    } else if (!force) {
+      problems.push(
+        `research-id-stability: source_id "${sid}" bị xóa hoặc đổi (bổ sung phải giữ ID cũ, hoặc dùng --force nếu chưa có bài tham chiếu)`,
+      );
+    }
+  }
+
+  for (const tid of supCtx.existingTopicIds) {
+    if (candTopicSet.has(tid)) continue;
+    if (refTopicSet.has(tid)) {
+      problems.push(
+        `research-id-stability: topic_id "${tid}" đang được curriculum tham chiếu nhưng bị xóa hoặc đổi`,
+      );
+    } else if (!force) {
+      problems.push(
+        `research-id-stability: topic_id "${tid}" bị xóa hoặc đổi (bổ sung phải giữ ID cũ, hoặc dùng --force nếu chưa có bài tham chiếu)`,
+      );
+    }
+  }
+
+  return problems;
+}
+
 export async function runCourseStep(
   repoRoot: string,
   slug: string,
@@ -770,20 +816,25 @@ export async function runCourseStep(
     writtenFiles.push(writeJson(path.join(courseDir, "metadata.json"), parsed.metadata));
     writtenFiles.push(writeJson(path.join(courseDir, "brief.json"), parsed.brief));
   } else if (step === "research") {
+    const idProblems = checkResearchIdStability(courseDir, phaseId, parsed, opts.force);
     if (activePhase && phaseId) {
       const mergedRes = mergeResearchPhases(
         courseDir,
         activePhase.phases,
         new Map([[phaseId, parsed]]),
       );
-      if (!mergedRes.ok) {
-        lintProblems = mergedRes.problems;
+      if (idProblems.length > 0 || !mergedRes.ok) {
+        lintProblems = [...idProblems, ...(mergedRes.ok ? [] : mergedRes.problems)];
         logResult = "cần_sửa";
         saveRawStepFailureArtifact(courseDir, `research.${phaseId}`, lintProblems, parsed);
       } else {
         writtenFiles.push(writeJson(path.join(courseDir, "research", `${phaseId}.json`), parsed));
         writtenFiles.push(writeJson(path.join(courseDir, "research.json"), mergedRes.merged));
       }
+    } else if (idProblems.length > 0) {
+      lintProblems = idProblems;
+      logResult = "cần_sửa";
+      saveRawStepFailureArtifact(courseDir, "research", lintProblems, parsed);
     } else {
       writtenFiles.push(writeJson(path.join(courseDir, "research.json"), parsed));
     }

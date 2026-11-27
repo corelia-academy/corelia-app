@@ -32,6 +32,7 @@ import {
   extractChangedMarkdownSections,
   filterPlatformForStep,
   resolveCurriculumFixContext,
+  resolveResearchSupplementContext,
 } from "./context.ts";
 import {
   detectCoordinatorException,
@@ -7177,6 +7178,282 @@ test("S5: unified run-log-lib writer/reader parity, A-08 result enum, A-09 token
     assert.equal(stateReport.cost_totals.retries, 3);
     assert.equal(stateReport.open_calls.length, costSummary.open_calls);
     assert.equal(stateReport.open_calls.length, 1);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+  }
+});
+
+test("S6: A-10 research supplement mode injects existing research/refs/requests and blocks dropping existing or referenced IDs", async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "cm-s6-"));
+  try {
+    createMinimalSkillRepo(tmp);
+    const profile = defaultAgentProfile();
+
+    // Legacy course tests (a)-(e)
+    const slug = "demo-s6";
+    const courseDir = path.join(tmp, ".course-runs", slug);
+    fs.mkdirSync(path.join(courseDir, "lessons"), { recursive: true });
+    fs.mkdirSync(path.join(courseDir, "reviews"), { recursive: true });
+    fs.writeFileSync(path.join(courseDir, "handoff.json"), JSON.stringify({ slug, title: "Demo S6" }));
+    fs.writeFileSync(path.join(courseDir, "brief.json"), JSON.stringify({ slug, status: "ready" }));
+    saveProfile(tmp, slug, profile, { includeDefaults: true });
+
+    // (a) Initial research run -> no supplement section
+    assert.equal(resolveResearchSupplementContext(courseDir, null), null);
+    const initialBundle = buildCourseStepBundle(tmp, slug, "research");
+    assert.equal(/CHẾ ĐỘ BỔ SUNG/.test(initialBundle.prompt), false);
+
+    // Seed initial research, downstream curriculum/lesson references, and upstream review requests
+    const initialResearch = {
+      status: "ready",
+      sources: [
+        { source_id: "S01", url: "https://example.com/1", title: "Src 1", type: "official", access: "read" },
+        { source_id: "S02", url: "https://example.com/2", title: "Src 2", type: "official", access: "read" },
+      ],
+      topics: [
+        { topic_id: "T01", title: "Topic 1", key_points: [{ text: "k1", source_ids: ["S01"] }] },
+        { topic_id: "T02", title: "Topic 2", key_points: [{ text: "k2", source_ids: ["S02"] }] },
+      ],
+    };
+    fs.writeFileSync(path.join(courseDir, "research.json"), JSON.stringify(initialResearch, null, 2));
+    fs.writeFileSync(
+      path.join(courseDir, "curriculum.json"),
+      JSON.stringify({
+        outcomes: [{ outcome_id: "O1", text: "O1", check_lesson_ids: ["L1-1"] }],
+        modules: [
+          {
+            module_id: "M1",
+            title: "Nen tang",
+            lessons: [{ lesson_id: "L1-1", title: "Bai 1", type: "article", source_ids: ["S01"], topic_ids: ["T01"] }],
+          },
+        ],
+      }),
+    );
+    fs.writeFileSync(
+      path.join(courseDir, "lessons", "L1-1.json"),
+      JSON.stringify({ lesson_id: "L1-1", title: "Bai 1", source_ids: ["S01"] }),
+    );
+    fs.writeFileSync(
+      path.join(courseDir, "reviews", "curriculum.json"),
+      JSON.stringify({
+        verdict: "needs_fix",
+        checks: [{ criterion: "sources_by_topic", result: "issue", basis: "Thieu nguon T03" }],
+        issues: [{ severity: "blocking", upstream: "research", problem: "Bo sung nguon S03 cho API moi" }],
+        needs_research: ["Kiem tra phien ban SDK v2"],
+      }),
+    );
+
+    // (b) Rerun injects existing research, referenced IDs, and upstream review hints
+    const supCtx = resolveResearchSupplementContext(courseDir, null);
+    assert.ok(supCtx);
+    assert.deepEqual(supCtx.referencedSourceIds, ["S01"]);
+    assert.deepEqual(supCtx.referencedTopicIds, ["T01"]);
+    assert.ok(supCtx.upstreamRequests.some((r) => r.includes("Kiem tra phien ban SDK v2")));
+    assert.ok(supCtx.upstreamRequests.some((r) => r.includes("Bo sung nguon S03")));
+
+    const rerunBundle = buildCourseStepBundle(tmp, slug, "research");
+    assert.ok(rerunBundle.prompt.includes("CHẾ ĐỘ BỔ SUNG / CẬP NHẬT RESEARCH"));
+    assert.ok(rerunBundle.prompt.includes("research.json hiện tại"));
+    assert.ok(rerunBundle.prompt.includes("S01"));
+    assert.ok(rerunBundle.prompt.includes("ID đang được tham chiếu downstream"));
+    assert.ok(rerunBundle.prompt.includes("Kiem tra phien ban SDK v2"));
+
+    // (c) Dropping existing unreferenced source S02 or topic T02 without --force -> blocked before write, logs needs_fix
+    const dropRes = await runCourseStep(tmp, slug, "research", {
+      dry_run: false,
+      max_cycles: 3,
+      timeout_secs: 30,
+      force: false,
+      execute: async () => ({
+        provider: "claude",
+        model: "haiku",
+        raw_output: "{}",
+        parsed_json: {
+          status: "ready",
+          sources: [{ source_id: "S01", url: "https://example.com/1", title: "Src 1", type: "official", access: "read" }],
+          topics: [{ topic_id: "T01", title: "Topic 1", key_points: [{ text: "k1", source_ids: ["S01"] }] }],
+        },
+        tokens: 40,
+        duration_ms: 12,
+      }),
+    });
+    assert.equal(dropRes.result, "cần_sửa");
+    assert.ok(dropRes.lint_problems.some((p) => p.includes('source_id "S02"')));
+    assert.ok(dropRes.lint_problems.some((p) => p.includes('topic_id "T02"')));
+    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(courseDir, "research.json"), "utf8")), initialResearch);
+    assert.ok(fs.readdirSync(path.join(courseDir, ".cm-cache")).some((f) => f.startsWith("research.failed-")));
+    const logLinesAfterDrop = fs
+      .readFileSync(path.join(courseDir, "run-log.jsonl"), "utf8")
+      .trim()
+      .split(/\r?\n/)
+      .map((l) => JSON.parse(l) as { action?: string; result?: string });
+    assert.equal(logLinesAfterDrop.at(-1)?.action, "end");
+    assert.equal(logLinesAfterDrop.at(-1)?.result, "needs_fix");
+
+    // (d) Keeping all existing IDs + appending S03/T03 -> succeeds
+    const keepRes = await runCourseStep(tmp, slug, "research", {
+      dry_run: false,
+      max_cycles: 3,
+      timeout_secs: 30,
+      force: false,
+      execute: async () => ({
+        provider: "claude",
+        model: "haiku",
+        raw_output: "{}",
+        parsed_json: {
+          status: "ready",
+          sources: [
+            ...initialResearch.sources,
+            { source_id: "S03", url: "https://example.com/3", title: "Src 3", type: "official", access: "read" },
+          ],
+          topics: [
+            ...initialResearch.topics,
+            { topic_id: "T03", title: "Topic 3", key_points: [{ text: "k3", source_ids: ["S03"] }] },
+          ],
+        },
+        tokens: 50,
+        duration_ms: 15,
+      }),
+    });
+    assert.equal(keepRes.result, "ok");
+    const updatedResearch = JSON.parse(fs.readFileSync(path.join(courseDir, "research.json"), "utf8")) as {
+      sources: Array<{ source_id: string }>;
+    };
+    assert.equal(updatedResearch.sources.length, 3);
+
+    // (e) With --force: dropping unreferenced S03/S02/T02/T03 succeeds, while dropping referenced S01 STILL fails
+    const forceDropRef = await runCourseStep(tmp, slug, "research", {
+      dry_run: false,
+      max_cycles: 3,
+      timeout_secs: 30,
+      force: true,
+      execute: async () => ({
+        provider: "claude",
+        model: "haiku",
+        raw_output: "{}",
+        parsed_json: {
+          status: "ready",
+          sources: [{ source_id: "S99", url: "https://example.com/99", title: "Src 99", type: "official", access: "read" }],
+          topics: [{ topic_id: "T01", title: "Topic 1", key_points: [{ text: "k1", source_ids: ["S99"] }] }],
+        },
+        tokens: 30,
+        duration_ms: 10,
+      }),
+    });
+    assert.equal(forceDropRef.result, "cần_sửa");
+    assert.ok(forceDropRef.lint_problems.some((p) => p.includes('source_id "S01"') && p.includes("tham chiếu")));
+
+    const forceDropUnref = await runCourseStep(tmp, slug, "research", {
+      dry_run: false,
+      max_cycles: 3,
+      timeout_secs: 30,
+      force: true,
+      execute: async () => ({
+        provider: "claude",
+        model: "haiku",
+        raw_output: "{}",
+        parsed_json: {
+          status: "ready",
+          sources: [{ source_id: "S01", url: "https://example.com/1", title: "Src 1", type: "official", access: "read" }],
+          topics: [{ topic_id: "T01", title: "Topic 1", key_points: [{ text: "k1", source_ids: ["S01"] }] }],
+        },
+        tokens: 30,
+        duration_ms: 10,
+      }),
+    });
+    assert.equal(forceDropUnref.result, "ok");
+
+    // (f) Phased mode: supplement context and ID stability work on research/<phaseId>.json
+    const pSlug = "demo-s6-phased";
+    const pDir = path.join(tmp, ".course-runs", pSlug);
+    fs.mkdirSync(path.join(pDir, "research"), { recursive: true });
+    fs.mkdirSync(path.join(pDir, "curriculum"), { recursive: true });
+    fs.mkdirSync(path.join(tmp, ".course-plan"), { recursive: true });
+    fs.writeFileSync(
+      path.join(pDir, "handoff.json"),
+      JSON.stringify({
+        slug: pSlug,
+        phases: [
+          { id: "p1", title: "Phase 1", summary: "s1", target_topics: ["T1"] },
+          { id: "p2", title: "Phase 2", summary: "s2", target_topics: ["T2"] },
+        ],
+      }),
+    );
+    fs.writeFileSync(
+      path.join(tmp, ".course-plan", "backlog.json"),
+      JSON.stringify({ proposals: [{ slug: pSlug, produced_phases: ["p1"] }] }),
+    );
+    fs.writeFileSync(path.join(pDir, "brief.json"), JSON.stringify({ slug: pSlug, status: "ready" }));
+    fs.writeFileSync(
+      path.join(pDir, "research", "p1.json"),
+      JSON.stringify({
+        status: "ready",
+        sources: [{ source_id: "S01", url: "https://example.com/p1", title: "P1", type: "official", access: "read" }],
+        topics: [{ topic_id: "T01", title: "T1", key_points: [{ text: "k", source_ids: ["S01"] }] }],
+      }),
+    );
+    const p2Initial = {
+      status: "ready",
+      sources: [{ source_id: "S02", url: "https://example.com/p2", title: "P2", type: "official", access: "read" }],
+      topics: [{ topic_id: "T02", title: "T2", key_points: [{ text: "k2", source_ids: ["S02"] }] }],
+    };
+    fs.writeFileSync(path.join(pDir, "research", "p2.json"), JSON.stringify(p2Initial));
+    saveProfile(tmp, pSlug, profile, { includeDefaults: true });
+
+    const p2Bundle = buildCourseStepBundle(tmp, pSlug, "research");
+    assert.ok(p2Bundle.prompt.includes("research/p2.json hiện tại"));
+    assert.ok(p2Bundle.prompt.includes("S02"));
+
+    const p2Drop = await runCourseStep(tmp, pSlug, "research", {
+      dry_run: false,
+      max_cycles: 3,
+      timeout_secs: 30,
+      force: false,
+      execute: async () => ({
+        provider: "claude",
+        model: "haiku",
+        raw_output: "{}",
+        parsed_json: {
+          status: "ready",
+          sources: [{ source_id: "S03", url: "https://example.com/p3", title: "P3", type: "official", access: "read" }],
+          topics: [{ topic_id: "T02", title: "T2", key_points: [{ text: "k2", source_ids: ["S03"] }] }],
+        },
+        tokens: 20,
+        duration_ms: 8,
+      }),
+    });
+    assert.equal(p2Drop.result, "cần_sửa");
+    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(pDir, "research", "p2.json"), "utf8")), p2Initial);
+
+    const p2Keep = await runCourseStep(tmp, pSlug, "research", {
+      dry_run: false,
+      max_cycles: 3,
+      timeout_secs: 30,
+      force: false,
+      execute: async () => ({
+        provider: "claude",
+        model: "haiku",
+        raw_output: "{}",
+        parsed_json: {
+          status: "ready",
+          sources: [
+            ...p2Initial.sources,
+            { source_id: "S03", url: "https://example.com/p3", title: "P3", type: "official", access: "read" },
+          ],
+          topics: p2Initial.topics,
+        },
+        tokens: 22,
+        duration_ms: 9,
+      }),
+    });
+    assert.equal(p2Keep.result, "ok");
+    const mergedP2 = JSON.parse(fs.readFileSync(path.join(pDir, "research.json"), "utf8")) as {
+      sources: Array<{ source_id: string }>;
+    };
+    assert.deepEqual(
+      mergedP2.sources.map((s) => s.source_id),
+      ["S01", "S02", "S03"],
+    );
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }

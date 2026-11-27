@@ -420,6 +420,235 @@ function appendCurriculumFixSections(
   );
 }
 
+export interface ResearchSupplementContext {
+  researchPath: string;
+  researchRaw: string;
+  existingSourceIds: string[];
+  existingTopicIds: string[];
+  referencedSourceIds: string[];
+  referencedTopicIds: string[];
+  upstreamRequests: string[];
+}
+
+export function extractResearchIdSets(data: Record<string, unknown>): {
+  sourceIds: string[];
+  topicIds: string[];
+} {
+  const sourceIds: string[] = [];
+  const seenSources = new Set<string>();
+  for (const s of Array.isArray(data.sources) ? data.sources : []) {
+    if (!isPlainObj(s)) continue;
+    const sid = typeof s.source_id === "string" ? s.source_id.trim() : "";
+    if (sid && !seenSources.has(sid)) {
+      seenSources.add(sid);
+      sourceIds.push(sid);
+    }
+  }
+  const topicIds: string[] = [];
+  const seenTopics = new Set<string>();
+  for (const t of Array.isArray(data.topics) ? data.topics : []) {
+    if (!isPlainObj(t)) continue;
+    const tid =
+      typeof t.topic_id === "string" && t.topic_id.trim()
+        ? t.topic_id.trim()
+        : typeof t.id === "string" && t.id.trim()
+          ? t.id.trim()
+          : "";
+    if (tid && !seenTopics.has(tid)) {
+      seenTopics.add(tid);
+      topicIds.push(tid);
+    }
+  }
+  return { sourceIds, topicIds };
+}
+
+function collectUpstreamResearchRequests(revPath: string, label: string, out: string[]): void {
+  if (!fs.existsSync(revPath)) return;
+  try {
+    const rev = JSON.parse(fs.readFileSync(revPath, "utf8")) as unknown;
+    if (!isPlainObj(rev)) return;
+    if (Array.isArray(rev.needs_research)) {
+      for (const item of rev.needs_research) {
+        if (typeof item === "string" && item.trim()) {
+          out.push(`[${label}] ${item.trim()}`);
+        } else if (isPlainObj(item)) {
+          out.push(`[${label}] ${JSON.stringify(item)}`);
+        }
+      }
+    }
+    if (Array.isArray(rev.issues)) {
+      for (const iss of rev.issues) {
+        if (!isPlainObj(iss)) continue;
+        if (iss.severity === "blocking" && iss.upstream === "research") {
+          const prob =
+            typeof iss.problem === "string" && iss.problem.trim()
+              ? iss.problem.trim()
+              : "thiếu nguồn/ngữ cảnh research";
+          out.push(`[${label}] ${prob}`);
+        }
+      }
+    }
+  } catch {
+    // ignore invalid review JSON
+  }
+}
+
+/**
+ * Resolves existing research and downstream references/upstream requests for Step 2 supplement mode.
+ */
+export function resolveResearchSupplementContext(
+  courseDir: string,
+  phaseId: string | null,
+): ResearchSupplementContext | null {
+  const researchPath = phaseId
+    ? path.join(courseDir, "research", `${phaseId}.json`)
+    : path.join(courseDir, "research.json");
+  if (!fs.existsSync(researchPath)) return null;
+  const researchRaw = fs.readFileSync(researchPath, "utf8");
+  if (!researchRaw.trim()) return null;
+
+  let researchObj: Record<string, unknown>;
+  try {
+    const parsed = JSON.parse(researchRaw) as unknown;
+    if (!isPlainObj(parsed)) return null;
+    researchObj = parsed;
+  } catch {
+    return null;
+  }
+
+  const { sourceIds: existingSourceIds, topicIds: existingTopicIds } =
+    extractResearchIdSets(researchObj);
+  const existingSourceSet = new Set(existingSourceIds);
+  const existingTopicSet = new Set(existingTopicIds);
+
+  const refSourceSet = new Set<string>();
+  const refTopicSet = new Set<string>();
+  const scopedLessonIds = new Set<string>();
+
+  const currPath = phaseId
+    ? path.join(courseDir, "curriculum", `${phaseId}.json`)
+    : path.join(courseDir, "curriculum.json");
+  if (fs.existsSync(currPath)) {
+    try {
+      const currObj = JSON.parse(fs.readFileSync(currPath, "utf8")) as unknown;
+      if (isPlainObj(currObj) && Array.isArray(currObj.modules)) {
+        for (const mod of currObj.modules) {
+          if (!isPlainObj(mod) || !Array.isArray(mod.lessons)) continue;
+          for (const l of mod.lessons) {
+            if (!isPlainObj(l)) continue;
+            if (typeof l.lesson_id === "string" && l.lesson_id.trim()) {
+              scopedLessonIds.add(l.lesson_id.trim());
+            }
+            if (Array.isArray(l.source_ids)) {
+              for (const sid of l.source_ids) {
+                if (typeof sid === "string" && existingSourceSet.has(sid.trim())) {
+                  refSourceSet.add(sid.trim());
+                }
+              }
+            }
+            if (Array.isArray(l.topic_ids)) {
+              for (const tid of l.topic_ids) {
+                if (typeof tid === "string" && existingTopicSet.has(tid.trim())) {
+                  refTopicSet.add(tid.trim());
+                }
+              }
+            }
+          }
+        }
+      }
+    } catch {
+      // ignore invalid curriculum JSON
+    }
+  }
+
+  const lessonsDir = path.join(courseDir, "lessons");
+  if (fs.existsSync(lessonsDir)) {
+    for (const file of fs.readdirSync(lessonsDir)) {
+      if (!file.endsWith(".json")) continue;
+      const lid = file.slice(0, -".json".length);
+      if (phaseId && scopedLessonIds.size > 0 && !scopedLessonIds.has(lid)) continue;
+      try {
+        const lessonObj = JSON.parse(
+          fs.readFileSync(path.join(lessonsDir, file), "utf8"),
+        ) as unknown;
+        if (!isPlainObj(lessonObj)) continue;
+        if (Array.isArray(lessonObj.source_ids)) {
+          for (const sid of lessonObj.source_ids) {
+            if (typeof sid === "string" && existingSourceSet.has(sid.trim())) {
+              refSourceSet.add(sid.trim());
+            }
+          }
+        }
+      } catch {
+        // ignore invalid lesson JSON
+      }
+    }
+  }
+
+  const upstreamRequests: string[] = [];
+  const currRevPath = phaseId
+    ? path.join(courseDir, "reviews", `curriculum.${phaseId}.json`)
+    : path.join(courseDir, "reviews", "curriculum.json");
+  collectUpstreamResearchRequests(currRevPath, phaseId ? `curriculum.${phaseId}` : "curriculum", upstreamRequests);
+  const courseRevPath = phaseId
+    ? path.join(courseDir, "reviews", `course.${phaseId}.json`)
+    : path.join(courseDir, "reviews", "course.json");
+  collectUpstreamResearchRequests(courseRevPath, phaseId ? `course.${phaseId}` : "course", upstreamRequests);
+
+  const reviewsDir = path.join(courseDir, "reviews");
+  if (fs.existsSync(reviewsDir)) {
+    for (const lid of scopedLessonIds) {
+      collectUpstreamResearchRequests(path.join(reviewsDir, `${lid}.json`), lid, upstreamRequests);
+    }
+  }
+
+  return {
+    researchPath,
+    researchRaw,
+    existingSourceIds,
+    existingTopicIds,
+    referencedSourceIds: Array.from(refSourceSet),
+    referencedTopicIds: Array.from(refTopicSet),
+    upstreamRequests: Array.from(new Set(upstreamRequests)),
+  };
+}
+
+function appendResearchSupplementSections(
+  parts: string[],
+  researchLabel: string,
+  supCtx: ResearchSupplementContext,
+): void {
+  parts.push(
+    `\n\n# CHẾ ĐỘ BỔ SUNG / CẬP NHẬT RESEARCH (GIỮ ỔN ĐỊNH ID)\n`,
+    `- Khóa đã có \`${researchLabel}\`. Bắt buộc giữ nguyên toàn bộ \`source_id\` và \`topic_id\` hiện có (tuyệt đối không đánh số lại hoặc đổi ID cũ).\n`,
+    `- Chỉ bổ sung/cập nhật nội dung còn thiếu và đặt ID nối tiếp cho nguồn/chủ đề mới.\n\n`,
+    `# ${researchLabel} hiện tại\n\`\`\`json\n`,
+    supCtx.researchRaw.trim(),
+    "\n```\n",
+  );
+  if (supCtx.referencedSourceIds.length > 0 || supCtx.referencedTopicIds.length > 0) {
+    parts.push(
+      "\n\n# ID đang được tham chiếu downstream (curriculum/lessons — KHÔNG ĐƯỢC XÓA)\n```json\n",
+      JSON.stringify(
+        {
+          source_ids: supCtx.referencedSourceIds,
+          topic_ids: supCtx.referencedTopicIds,
+        },
+        null,
+        2,
+      ),
+      "\n```\n",
+    );
+  }
+  if (supCtx.upstreamRequests.length > 0) {
+    parts.push(
+      "\n\n# Yêu cầu bổ sung research từ review\n",
+      supCtx.upstreamRequests.map((r) => `- ${r}`).join("\n"),
+      "\n",
+    );
+  }
+}
+
 export function buildCourseStepBundle(
   repoRoot: string,
   slug: string,
@@ -451,8 +680,9 @@ export function buildCourseStepBundle(
       const brief = readOptional(path.join(courseDir, "brief.json"));
       if (!brief.trim()) throw new Error("Chưa có brief.json — cần chạy Bước 1 trước");
       const usedIds = collectUsedResearchIds(courseDir, previousPhases);
+      const supCtx = resolveResearchSupplementContext(courseDir, phaseId);
       parts.push(
-        `Bạn là child Bước 2 (Research) cho phase "${phaseId}" (${active.current_phase_index + 1}/${active.phases.length}). Chỉ research các topic thuộc phase hiện tại và đặt id nối tiếp các id đã dùng. Trả về DUY NHẤT JSON của \`research/${phaseId}.json\` (không ghi file trực tiếp).\n\n`,
+        `Bạn là child Bước 2 (Research${supCtx ? " — chế độ bổ sung giữ ID" : ""}) cho phase "${phaseId}" (${active.current_phase_index + 1}/${active.phases.length}). Chỉ research các topic thuộc phase hiện tại và đặt id nối tiếp các id đã dùng. Trả về DUY NHẤT JSON của \`research/${phaseId}.json\` (không ghi file trực tiếp).\n\n`,
         role,
         "\n\n# Chuẩn nguyên tắc & nền tảng\n",
         principles,
@@ -466,6 +696,9 @@ export function buildCourseStepBundle(
         JSON.stringify(usedIds, null, 2),
         "\n```\n",
       );
+      if (supCtx) {
+        appendResearchSupplementSections(parts, `research/${phaseId}.json`, supCtx);
+      }
     } else if (step === "curriculum") {
       const role = readOptional(path.join(skillDir, "roles", "03-curriculum.md"));
       const brief = readOptional(path.join(courseDir, "brief.json"));
@@ -636,8 +869,9 @@ export function buildCourseStepBundle(
     const role = readOptional(path.join(skillDir, "roles", "02-research.md"));
     const brief = readOptional(path.join(courseDir, "brief.json"));
     if (!brief.trim()) throw new Error("Chưa có brief.json — cần chạy Bước 1 trước");
+    const supCtx = resolveResearchSupplementContext(courseDir, null);
     parts.push(
-      "Bạn là child Bước 2 (Research). Trả về DUY NHẤT JSON của `research.json` (không ghi file trực tiếp).\n\n",
+      `Bạn là child Bước 2 (Research${supCtx ? " — chế độ bổ sung giữ ID" : ""}). Trả về DUY NHẤT JSON của \`research.json\` (không ghi file trực tiếp).\n\n`,
       role,
       "\n\n# Chuẩn nguyên tắc & nền tảng\n",
       principles,
@@ -647,6 +881,9 @@ export function buildCourseStepBundle(
       brief.trim(),
       "\n```\n",
     );
+    if (supCtx) {
+      appendResearchSupplementSections(parts, "research.json", supCtx);
+    }
   } else if (step === "curriculum") {
     const role = readOptional(path.join(skillDir, "roles", "03-curriculum.md"));
     const brief = readOptional(path.join(courseDir, "brief.json"));
