@@ -25,6 +25,7 @@ import {
   resolveCoursePhaseState,
 } from "./phase.ts";
 import { loadProfile, resolveStepTarget } from "./profile.ts";
+import { validateLessonSchema } from "./schema-validator.ts";
 import { inspectCourse } from "./state.ts";
 import type {
   AgentProfile,
@@ -771,6 +772,26 @@ export async function runCourseStep(
   };
 }
 
+function lookupCurriculumCodeMode(courseDir: string, lessonId: string): string | null {
+  const currPath = path.join(courseDir, "curriculum.json");
+  if (!fs.existsSync(currPath)) return null;
+  try {
+    const curr = JSON.parse(fs.readFileSync(currPath, "utf8")) as {
+      modules?: Array<{ lessons?: Array<Record<string, unknown>> }>;
+    };
+    for (const mod of curr.modules ?? []) {
+      for (const l of mod.lessons ?? []) {
+        if (l?.lesson_id === lessonId && (l.code_mode === "fill" || l.code_mode === "edit")) {
+          return l.code_mode;
+        }
+      }
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
 async function applyLessonPatchStep(params: {
   repoRoot: string;
   slug: string;
@@ -844,7 +865,12 @@ async function applyLessonPatchStep(params: {
     guardErrors = ["Output sau khi áp JSON Patch phải là JSON object ở cấp root."];
   } else {
     merged = applyRes.value;
-    guardErrors = validatePatchedLessonStructure(beforePatch, merged);
+    const structErrors = validatePatchedLessonStructure(beforePatch, merged);
+    const schemaRes = validateLessonSchema(lessonType, merged, {
+      lessonId,
+      expectedCodeMode: lookupCurriculumCodeMode(courseDir, lessonId),
+    });
+    guardErrors = Array.from(new Set([...structErrors, ...schemaRes.errors]));
   }
   const applied = guardErrors.length === 0 && merged !== null;
   const rawPatchPath = saveRawPatchTurnArtifact(
@@ -1585,7 +1611,7 @@ export async function runLesson(
   const humanNotes = opts.notes_file ? loadHumanReviewNotes(repoRoot, opts.notes_file) : null;
   const courseDir = path.join(repoRoot, ".course-runs", slug);
   const { profile } = loadProfile(repoRoot, slug);
-  const report = inspectCourse(repoRoot, courseDir, false);
+  const report = inspectCourse(repoRoot, courseDir, false, { maxCycles: opts.max_cycles });
   const current = report.lessons.find((l) => l.lesson_id === lessonId);
   if (!current) {
     throw new Error(`Không tìm thấy bài ${lessonId} trong curriculum của ${slug}`);
@@ -1734,30 +1760,64 @@ export async function runLesson(
 
   if (!fs.existsSync(lessonPath)) {
     const bundle = buildPromptBundle(repoRoot, slug, lessonId, "write", []);
-    const res = await executeLoggedAttempt(
-      opts,
-      profile,
-      courseDir,
-      repoRoot,
-      5,
-      lessonId,
-      "lesson",
-      "lesson",
-      bundle.prompt,
-      lessonType,
-      (parsed) => {
-        if (!isPlainObject(parsed)) {
-          return `Output lesson cho ${lessonId} phải là JSON object ở cấp root.`;
+    const expectedCodeMode = lookupCurriculumCodeMode(courseDir, lessonId);
+    let writePrompt = bundle.prompt;
+    let res: Awaited<ReturnType<typeof executeLoggedAttempt>> | null = null;
+
+    for (let writeAttempt = 1; writeAttempt <= 2; writeAttempt++) {
+      let lastSchemaErrors: string[] | null = null;
+      try {
+        res = await executeLoggedAttempt(
+          opts,
+          profile,
+          courseDir,
+          repoRoot,
+          5,
+          lessonId,
+          "lesson",
+          "lesson",
+          writePrompt,
+          lessonType,
+          (parsed) => {
+            if (!isPlainObject(parsed)) {
+              lastSchemaErrors = null;
+              return `Output lesson cho ${lessonId} phải là JSON object ở cấp root.`;
+            }
+            const schemaRes = validateLessonSchema(lessonType, parsed, {
+              lessonId,
+              expectedCodeMode,
+            });
+            if (!schemaRes.ok) {
+              lastSchemaErrors = schemaRes.errors;
+              return `Output lesson ${lessonId} vi phạm schema (${lessonType}): ${schemaRes.errors.join(" | ")}`;
+            }
+            lastSchemaErrors = null;
+            return null;
+          },
+        );
+        break;
+      } catch (err) {
+        if (writeAttempt === 1 && lastSchemaErrors && lastSchemaErrors.length > 0) {
+          const wt = resolveStepTarget(profile, "lesson", lessonType);
+          traces.push({
+            phase: "write_schema_retry_1",
+            provider: wt.provider,
+            model: wt.model,
+            result: "fail",
+            detail: `Output write vi phạm schema (1/2): ${lastSchemaErrors.join(" | ")}`,
+          });
+          writePrompt =
+            `${bundle.prompt}\n\n# Lỗi schema ở lượt viết trước (bắt buộc sửa đúng theo schema)\n` +
+            lastSchemaErrors.map((e) => `- ${e}`).join("\n");
+          continue;
         }
-        if (parsed.lesson_id !== lessonId) {
-          return `Output lesson có lesson_id=${String(parsed.lesson_id ?? "(thiếu)")}, không khớp ${lessonId}.`;
-        }
-        if (typeof parsed.title !== "string" || parsed.title.trim().length === 0) {
-          return `Output lesson ${lessonId} thiếu trường title hợp lệ.`;
-        }
-        return null;
-      },
-    );
+        throw err;
+      }
+    }
+
+    if (!res) {
+      throw new Error(`Không ghi được lesson ${lessonId} sau retry schema.`);
+    }
     fs.mkdirSync(path.dirname(lessonPath), { recursive: true });
     fs.writeFileSync(lessonPath, `${JSON.stringify(res.parsed_json, null, 2)}\n`, "utf8");
     appendRunLog(
@@ -1831,7 +1891,7 @@ export async function runCourse(
     const active = assertActivePhase(phaseState, slug);
     phaseLessonIds = getPhaseLessonIds(courseDir, active.current_phase!.id);
   }
-  const report = inspectCourse(repoRoot, courseDir, false);
+  const report = inspectCourse(repoRoot, courseDir, false, { maxCycles: opts.max_cycles });
   const pendingIds = report.lessons
     .filter((l) => !phaseLessonIds || phaseLessonIds.has(l.lesson_id))
     .filter((l) => opts.force || (l.status !== "đạt" && l.status !== "quá_trần"))

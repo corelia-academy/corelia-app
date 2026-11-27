@@ -61,14 +61,14 @@ test("E-05: course-status chạy trên bản sao fixture course-a phân loại �
   }
 });
 
-test("E-05: course-status trên fixture dở dang nhận diện đủ 5 trạng thái và trần vòng 3", () => {
+test("E-05: course-status trên fixture dở dang nhận diện đủ 6 trạng thái rời nhau và trần vòng 3", () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "author-status-fixture-"));
   try {
     fs.mkdirSync(path.join(tmpDir, "lessons"), { recursive: true });
     fs.mkdirSync(path.join(tmpDir, "reviews"), { recursive: true });
     fs.mkdirSync(path.join(tmpDir, "verification"), { recursive: true });
 
-    // curriculum với 5 bài
+    // curriculum với 6 bài tương ứng 6 trạng thái rời nhau
     const curriculum = {
       modules: [
         {
@@ -78,8 +78,9 @@ test("E-05: course-status trên fixture dở dang nhận diện đủ 5 trạng 
             { lesson_id: "L1-1", title: "Bài chưa viết", type: "article" },
             { lesson_id: "L1-2", title: "Bài chờ kiểm chứng", type: "code_exercise" },
             { lesson_id: "L1-3", title: "Bài chờ review", type: "article" },
-            { lesson_id: "L1-4", title: "Bài cần sửa", type: "article" },
+            { lesson_id: "L1-4", title: "Bài quá trần", type: "article" },
             { lesson_id: "L1-5", title: "Bài đạt", type: "article" },
+            { lesson_id: "L1-6", title: "Bài cần sửa", type: "article" },
           ],
         },
       ],
@@ -105,12 +106,12 @@ test("E-05: course-status trên fixture dở dang nhận diện đủ 5 trạng 
     );
     fs.writeFileSync(path.join(tmpDir, "verification", "L1-3.md"), "# Verification Report: L1-3\n\n- `lint` — status: pass (ok)\n");
 
-    // L1-4: có review verdict needs_fix và đủ 3 file reviews/L1-4.r1..r3.json -> cần_sửa và capped = true
+    // L1-4: có review verdict needs_fix và đủ 3 file reviews/L1-4.r1..r3.json -> quá_trần và capped = true
     fs.writeFileSync(
       path.join(tmpDir, "lessons", "L1-4.json"),
       JSON.stringify({
         lesson_id: "L1-4",
-        title: "Bài cần sửa",
+        title: "Bài quá trần",
         article: { description_markdown: "Bạn hãy làm bài này." },
       })
     );
@@ -159,11 +160,24 @@ test("E-05: course-status trên fixture dở dang nhận diện đủ 5 trạng 
       })
     );
 
+    // L1-6: có review verdict needs_fix và 1 vòng (r1) -> cần_sửa và capped = false
+    fs.writeFileSync(
+      path.join(tmpDir, "lessons", "L1-6.json"),
+      JSON.stringify({
+        lesson_id: "L1-6",
+        title: "Bài cần sửa",
+        article: { description_markdown: "Bạn hãy sửa bài này." },
+      })
+    );
+    fs.writeFileSync(path.join(tmpDir, "reviews", "L1-6.json"), l14Review);
+    fs.writeFileSync(path.join(tmpDir, "reviews", "L1-6.r1.json"), l14Review);
+
     const res = run(`node ${path.join(scriptsDir, "course-status.mjs")} ${tmpDir} --json`);
     assert.equal(res.status, 0);
 
     const data = JSON.parse(res.stdout);
-    assert.equal(data.summary.total, 5);
+    assert.equal(data.status, "có_bài_quá_trần");
+    assert.equal(data.summary.total, 6);
     assert.equal(data.summary.chưa_viết, 1);
     assert.equal(data.summary.chờ_kiểm_chứng, 1);
     assert.equal(data.summary.chờ_review, 1);
@@ -181,12 +195,16 @@ test("E-05: course-status trên fixture dở dang nhận diện đủ 5 trạng 
     assert.equal(l13.status, "chờ_review");
 
     const l14 = data.lessons.find((l) => l.lesson_id === "L1-4");
-    assert.equal(l14.status, "cần_sửa");
+    assert.equal(l14.status, "quá_trần");
     assert.equal(l14.capped, true);
     assert.ok(l14.next_step.includes("quá trần 3 vòng"));
 
     const l15 = data.lessons.find((l) => l.lesson_id === "L1-5");
     assert.equal(l15.status, "đạt");
+
+    const l16 = data.lessons.find((l) => l.lesson_id === "L1-6");
+    assert.equal(l16.status, "cần_sửa");
+    assert.equal(l16.capped, false);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

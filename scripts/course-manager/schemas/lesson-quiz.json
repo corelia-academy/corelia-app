@@ -1,0 +1,101 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "required": [
+    "lesson_id",
+    "title",
+    "short_description",
+    "summary",
+    "duration_seconds",
+    "source_ids",
+    "resources",
+    "suggested_videos",
+    "quiz"
+  ],
+  "properties": {
+    "lesson_id": { "type": "string", "minLength": 1, "pattern": "\\S" },
+    "title": { "type": "string", "minLength": 1, "pattern": "\\S" },
+    "short_description": { "type": "string", "minLength": 1, "pattern": "\\S" },
+    "summary": { "type": "string", "minLength": 1, "pattern": "\\S" },
+    "duration_seconds": { "type": "number", "minimum": 1 },
+    "source_ids": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1, "pattern": "\\S" }
+    },
+    "resources": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["title", "url"],
+        "properties": {
+          "title": { "type": "string", "minLength": 1, "pattern": "\\S" },
+          "url": { "type": "string", "minLength": 1, "pattern": "\\S" }
+        },
+        "additionalProperties": false
+      }
+    },
+    "suggested_videos": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1, "pattern": "\\S" }
+    },
+    "type": { "enum": ["article", "video", "quiz", "code_exercise", "practice"] },
+    "reinforces": { "type": ["string", "null"] },
+    "verification_plan": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "kind", "action", "expected", "not_run_reason"],
+        "properties": {
+          "id": { "type": "string", "minLength": 1, "pattern": "\\S" },
+          "kind": { "enum": ["shell", "gui"] },
+          "tier": { "enum": [1, 2] },
+          "action": { "type": "string", "minLength": 1, "pattern": "\\S" },
+          "expected": { "type": "string", "minLength": 1, "pattern": "\\S" },
+          "not_run_reason": { "type": ["string", "null"] }
+        },
+        "additionalProperties": false
+      }
+    },
+    "quiz": {
+      "type": "object",
+      "required": ["questions"],
+      "properties": {
+        "questions": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "required": ["id", "prompt", "options", "correct_index", "explanation"],
+            "properties": {
+              "id": { "type": "string", "minLength": 1, "pattern": "\\S" },
+              "prompt": { "type": "string", "minLength": 1, "pattern": "\\S" },
+              "options": {
+                "type": "array",
+                "minItems": 2,
+                "items": {
+                  "type": "object",
+                  "required": ["id", "text"],
+                  "properties": {
+                    "id": { "type": "string", "minLength": 1, "pattern": "\\S" },
+                    "text": { "type": "string", "minLength": 1, "pattern": "\\S" }
+                  },
+                  "additionalProperties": false
+                }
+              },
+              "correct_index": { "type": "integer", "minimum": 0 },
+              "explanation": { "type": "string", "minLength": 1, "pattern": "\\S" },
+              "outcome_id": { "type": "string", "minLength": 1, "pattern": "\\S" }
+            },
+            "additionalProperties": false
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "article": { "type": "null" },
+    "video": { "type": "null" },
+    "code": { "type": "null" },
+    "practice": { "type": "null" }
+  },
+  "additionalProperties": false
+}

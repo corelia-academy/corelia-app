@@ -278,7 +278,7 @@ export async function runQueuedCourses(
       }
     }
 
-    const report = inspectCourse(repoRoot, courseDir, false);
+    const report = inspectCourse(repoRoot, courseDir, false, { maxCycles: opts.max_cycles });
     const currPhaseId = report.phase?.current_phase?.id ?? null;
     const hasResearch = currPhaseId
       ? fs.existsSync(path.join(courseDir, "research", `${currPhaseId}.json`))
@@ -339,7 +339,7 @@ export async function runQueuedCourses(
       break;
     }
 
-    const updated = inspectCourse(repoRoot, courseDir, false);
+    const updated = inspectCourse(repoRoot, courseDir, false, { maxCycles: opts.max_cycles });
     const readyFinal =
       updated.summary.total > 0 &&
       updated.summary.đạt === updated.summary.total &&
@@ -372,11 +372,15 @@ export interface PhaseDoneOutcome {
   all_done: boolean;
 }
 
-export function completeCoursePhase(repoRoot: string, slug: string): PhaseDoneOutcome {
+export function completeCoursePhase(
+  repoRoot: string,
+  slug: string,
+  options?: { maxCycles?: number },
+): PhaseDoneOutcome {
   const active = assertActivePhase(resolveCoursePhaseState(repoRoot, slug), slug);
   const currentPhase = active.current_phase!;
   const courseDir = path.join(repoRoot, ".course-runs", slug);
-  const report = inspectCourse(repoRoot, courseDir, true);
+  const report = inspectCourse(repoRoot, courseDir, true, { maxCycles: options?.maxCycles });
   const gate = evaluatePhaseGates(repoRoot, courseDir, currentPhase.id, report.lessons);
 
   if (!gate.passed) {

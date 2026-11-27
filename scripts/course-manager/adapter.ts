@@ -4,6 +4,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { findExecutable, runCmd } from "./exec.ts";
 import { resolveStepTarget } from "./profile.ts";
+import { getLessonSchemaPath } from "./schema-validator.ts";
 import type { AgentProfile, AgentTarget } from "./types.ts";
 
 export interface ExecutionResult {
@@ -33,6 +34,7 @@ export interface StepCapability {
 export interface StepCapabilityOptions {
   hasHandoff?: boolean;
   schemaKey?: string;
+  lessonType?: string;
 }
 
 const BASE_TOOLS = ["Read", "Glob", "Grep"] as const;
@@ -847,6 +849,20 @@ export function selectAgySchemaFile(
       ? options.schemaKey.trim().toLowerCase()
       : canonicalCapabilityKey(stepKey);
   if (!rawKey) return null;
+  if (rawKey === "lesson" || rawKey.startsWith("lesson:")) {
+    const stepLower = stepKey.trim().toLowerCase();
+    const candidateType =
+      options?.lessonType?.trim() ||
+      (rawKey.startsWith("lesson:")
+        ? rawKey.slice("lesson:".length).trim()
+        : stepLower.startsWith("lesson:")
+          ? stepLower.slice("lesson:".length).trim()
+          : "");
+    if (candidateType) {
+      const perTypePath = getLessonSchemaPath(candidateType);
+      if (perTypePath) return perTypePath;
+    }
+  }
   const normalizedKey = rawKey.startsWith("lesson:") ? "lesson" : rawKey;
   const filename = AGY_SCHEMA_FILES[normalizedKey];
   if (!filename) return null;
@@ -1330,6 +1346,7 @@ export async function executeWithProfile(
   const capOptions: StepCapabilityOptions = {
     hasHandoff: hooks.hasHandoff,
     schemaKey: hooks.schemaKey,
+    lessonType: hooks.lessonType,
   };
   const primary = resolveStepTarget(profile, stepKey, hooks.lessonType);
   hooks.onAttemptStart?.(primary);

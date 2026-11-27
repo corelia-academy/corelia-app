@@ -1,0 +1,116 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "required": [
+    "lesson_id",
+    "title",
+    "short_description",
+    "summary",
+    "duration_seconds",
+    "source_ids",
+    "resources",
+    "suggested_videos",
+    "article"
+  ],
+  "properties": {
+    "lesson_id": { "type": "string", "minLength": 1, "pattern": "\\S" },
+    "title": { "type": "string", "minLength": 1, "pattern": "\\S" },
+    "short_description": { "type": "string", "minLength": 1, "pattern": "\\S" },
+    "summary": { "type": "string", "minLength": 1, "pattern": "\\S" },
+    "duration_seconds": { "type": "number", "minimum": 1 },
+    "source_ids": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1, "pattern": "\\S" }
+    },
+    "resources": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["title", "url"],
+        "properties": {
+          "title": { "type": "string", "minLength": 1, "pattern": "\\S" },
+          "url": { "type": "string", "minLength": 1, "pattern": "\\S" }
+        },
+        "additionalProperties": false
+      }
+    },
+    "suggested_videos": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1, "pattern": "\\S" }
+    },
+    "type": { "enum": ["article", "video", "quiz", "code_exercise", "practice"] },
+    "reinforces": { "type": ["string", "null"] },
+    "verification_plan": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "kind", "action", "expected", "not_run_reason"],
+        "properties": {
+          "id": { "type": "string", "minLength": 1, "pattern": "\\S" },
+          "kind": { "enum": ["shell", "gui"] },
+          "tier": { "enum": [1, 2] },
+          "action": { "type": "string", "minLength": 1, "pattern": "\\S" },
+          "expected": { "type": "string", "minLength": 1, "pattern": "\\S" },
+          "not_run_reason": { "type": ["string", "null"] }
+        },
+        "additionalProperties": false
+      }
+    },
+    "article": {
+      "type": "object",
+      "required": ["description_markdown"],
+      "properties": {
+        "description_markdown": { "type": "string", "minLength": 1, "pattern": "\\S" },
+        "diagrams": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["id", "alt", "nodes", "edges"],
+            "properties": {
+              "id": { "type": "string", "minLength": 1, "pattern": "\\S" },
+              "alt": { "type": "string", "minLength": 1, "pattern": "\\S" },
+              "nodes": {
+                "type": "array",
+                "minItems": 1,
+                "items": {
+                  "type": "object",
+                  "required": ["id", "label", "col", "row"],
+                  "properties": {
+                    "id": { "type": "string", "minLength": 1, "pattern": "\\S" },
+                    "label": { "type": "string", "minLength": 1, "pattern": "\\S" },
+                    "col": { "type": "integer" },
+                    "row": { "type": "integer" }
+                  },
+                  "additionalProperties": false
+                }
+              },
+              "edges": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": ["from", "to", "label", "route", "style", "crossed"],
+                  "properties": {
+                    "from": { "type": "string", "minLength": 1, "pattern": "\\S" },
+                    "to": { "type": "string", "minLength": 1, "pattern": "\\S" },
+                    "label": { "type": "string" },
+                    "route": { "enum": ["straight", "arc_above", "arc_below"] },
+                    "style": { "enum": ["solid", "dashed"] },
+                    "crossed": { "type": "boolean" }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            },
+            "additionalProperties": false
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "video": { "type": "null" },
+    "quiz": { "type": "null" },
+    "code": { "type": "null" },
+    "practice": { "type": "null" }
+  },
+  "additionalProperties": false
+}

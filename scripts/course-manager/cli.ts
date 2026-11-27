@@ -1,5 +1,9 @@
 import fs from "node:fs";
 import path from "node:path";
+import {
+  DEFAULT_MAX_CYCLES,
+  normalizeMaxCycles,
+} from "../../.claude/skills/course-author/scripts/course-status-lib.mjs";
 import { buildPromptBundle, parseCourseStepKind } from "./context.ts";
 import { runCourse, runCourseStep, runLesson } from "./orchestrator.ts";
 import {
@@ -72,7 +76,7 @@ function parseRunOpts(args: readonly string[]): {
 } {
   const opts: RunOptions = {
     dry_run: false,
-    max_cycles: 3,
+    max_cycles: DEFAULT_MAX_CYCLES,
     timeout_secs: 600,
     force: false,
   };
@@ -89,7 +93,9 @@ function parseRunOpts(args: readonly string[]): {
     else if (a === "--lint") lint = true;
     else if (a === "--write") write = true;
     else if (a === "--max-cycles" && args[i + 1]) {
-      opts.max_cycles = Number(args[++i]) || 3;
+      opts.max_cycles = normalizeMaxCycles(Number(args[++i]));
+    } else if (a.startsWith("--max-cycles=")) {
+      opts.max_cycles = normalizeMaxCycles(Number(a.slice("--max-cycles=".length)));
     } else if (a === "--timeout" && args[i + 1]) {
       opts.timeout_secs = Number(args[++i]) || 600;
     } else if (a === "--limit" && args[i + 1]) {
@@ -122,7 +128,7 @@ Cách dùng: pnpm cm [--repo <path>] [--json] <command> ...
 
 Lệnh:
   providers                              Kiểm tra CLI (claude, codex, agy) & LiteLLM
-  status [slug] [--lint]                 Xem trạng thái các khóa trong .course-runs/
+  status [slug] [--lint] [--max-cycles N] Xem trạng thái các khóa trong .course-runs/
   profile show|init|set [slug] ...       Xem / tạo / đổi routing model & effort
   verify <slug> <lesson_id> [--write]    Kiểm chứng Tầng 1 + lesson-lint (0 token)
   context <slug> <lesson_id> [--mode ..] Đóng gói prompt bundle (write|review|patch)
@@ -171,7 +177,9 @@ async function main(): Promise<void> {
     const slug = parsed.positionals[0];
     if (slug) {
       const courseDir = path.join(repoRoot, ".course-runs", slug);
-      const rep = inspectCourse(repoRoot, courseDir, parsed.lint);
+      const rep = inspectCourse(repoRoot, courseDir, parsed.lint, {
+        maxCycles: parsed.opts.max_cycles,
+      });
       if (json) {
         console.log(JSON.stringify(rep, null, 2));
         return;
@@ -205,7 +213,9 @@ async function main(): Promise<void> {
       return;
     }
     const dirs = listCourseDirs(repoRoot);
-    const reports = dirs.map((d) => inspectCourse(repoRoot, d, parsed.lint));
+    const reports = dirs.map((d) =>
+      inspectCourse(repoRoot, d, parsed.lint, { maxCycles: parsed.opts.max_cycles }),
+    );
     if (json) {
       console.log(JSON.stringify(reports, null, 2));
       return;
@@ -403,7 +413,7 @@ async function main(): Promise<void> {
     const parsed = parseRunOpts(subArgs);
     const [slug] = parsed.positionals;
     if (!slug) throw new Error("Dùng: phase-done <slug>");
-    const res = completeCoursePhase(repoRoot, slug);
+    const res = completeCoursePhase(repoRoot, slug, { maxCycles: parsed.opts.max_cycles });
     if (json) {
       console.log(JSON.stringify(res, null, 2));
       if (!res.ok) process.exitCode = 1;

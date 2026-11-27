@@ -61,6 +61,8 @@ import {
   saveProfile,
 } from "./profile.ts";
 import { inspectCourse } from "./state.ts";
+import { getLessonSchemaPath, validateLessonSchema } from "./schema-validator.ts";
+import { getCourseStatus } from "../../.claude/skills/course-author/scripts/course-status-lib.mjs";
 import type { RunOptions } from "./types.ts";
 import {
   classifyBatchTscOutput,
@@ -1241,6 +1243,10 @@ test("T3-F: preserves ## Tầng 2 byte-for-byte, validates tier lint, stops run-
       title,
       short_description: "Bạn học ngắn gọn.",
       summary: "Tóm tắt.",
+      duration_seconds: 120,
+      source_ids: ["S01"],
+      resources: [],
+      suggested_videos: [],
       article: { description_markdown: "Bạn bắt đầu bài học với ví dụ cụ thể." },
       ...(plan ? { verification_plan: plan } : {}),
     });
@@ -3165,8 +3171,28 @@ test("V-06: course-review blocking patches only pointed lessons + re-reviews the
         ],
       }),
     );
-    const l1Initial = { lesson_id: "L1-1", title: "Bài 1", short_description: "D1", article: { description_markdown: "Nội dung cũ" } };
-    const l2Initial = { lesson_id: "L1-2", title: "Bài 2", short_description: "D2", article: { description_markdown: "Không được sửa bài này" } };
+    const l1Initial = {
+      lesson_id: "L1-1",
+      title: "Bài 1",
+      short_description: "D1",
+      summary: "T1",
+      duration_seconds: 120,
+      source_ids: ["S01"],
+      resources: [],
+      suggested_videos: [],
+      article: { description_markdown: "Nội dung cũ" },
+    };
+    const l2Initial = {
+      lesson_id: "L1-2",
+      title: "Bài 2",
+      short_description: "D2",
+      summary: "T2",
+      duration_seconds: 120,
+      source_ids: ["S01"],
+      resources: [],
+      suggested_videos: [],
+      article: { description_markdown: "Không được sửa bài này" },
+    };
     fs.writeFileSync(path.join(courseDir, "lessons", "L1-1.json"), JSON.stringify(l1Initial, null, 2));
     fs.writeFileSync(path.join(courseDir, "lessons", "L1-2.json"), JSON.stringify(l2Initial, null, 2));
     fs.writeFileSync(path.join(courseDir, "reviews", "L1-1.json"), JSON.stringify(makePassReview("article")));
@@ -3570,8 +3596,28 @@ test("V-10: phased course-review never patches committed phase lessons, handles 
       }),
     );
 
-    const l1Initial = { lesson_id: "L1-1", title: "Bai p1", short_description: "D1", article: { description_markdown: "Da chot o p1" } };
-    const l2Initial = { lesson_id: "L2-1", title: "Bai p2", short_description: "D2", article: { description_markdown: "Bai p2 cu" } };
+    const l1Initial = {
+      lesson_id: "L1-1",
+      title: "Bai p1",
+      short_description: "D1",
+      summary: "T1",
+      duration_seconds: 120,
+      source_ids: ["S01"],
+      resources: [],
+      suggested_videos: [],
+      article: { description_markdown: "Da chot o p1" },
+    };
+    const l2Initial = {
+      lesson_id: "L2-1",
+      title: "Bai p2",
+      short_description: "D2",
+      summary: "T2",
+      duration_seconds: 120,
+      source_ids: ["S01"],
+      resources: [],
+      suggested_videos: [],
+      article: { description_markdown: "Bai p2 cu" },
+    };
     fs.writeFileSync(path.join(courseDir, "lessons", "L1-1.json"), JSON.stringify(l1Initial, null, 2));
     fs.writeFileSync(path.join(courseDir, "lessons", "L2-1.json"), JSON.stringify(l2Initial, null, 2));
     fs.writeFileSync(path.join(courseDir, "reviews", "L1-1.json"), JSON.stringify(makePassReview("article")));
@@ -3859,6 +3905,10 @@ test("V-12 & V-13: runLesson write/patch guards reject invalid shapes without mo
               title: "Bai B",
               short_description: "Tom tat",
               summary: "Ket luan",
+              duration_seconds: 120,
+              source_ids: ["S01"],
+              resources: [],
+              suggested_videos: [],
               article: { description_markdown: "Ban bat dau bai B." },
             },
             tokens: 10,
@@ -3988,6 +4038,10 @@ test("V-17b & V-22: lesson-patch schema uses RFC 6902 array wrapper, orchestrato
       title: "X",
       short_description: "Tom tat",
       summary: "Ket luan",
+      duration_seconds: 120,
+      source_ids: ["S01"],
+      resources: [],
+      suggested_videos: [],
       extra_field: "to-be-deleted",
       article: { description_markdown: "Noi dung ban dau." },
     };
@@ -4555,7 +4609,7 @@ test("V-17: buildAgyArgs passes --json-schema file path for JSON steps/patch and
     { stepKey: "curriculum", expectedFile: "curriculum.json" },
     { stepKey: "curriculum-review", expectedFile: "curriculum-review.json" },
     { stepKey: "lesson", expectedFile: "lesson.json" },
-    { stepKey: "lesson:quiz", expectedFile: "lesson.json" },
+    { stepKey: "lesson:quiz", expectedFile: "lesson-quiz.json" },
     { stepKey: "lesson", schemaKey: "lesson-patch", expectedFile: "lesson-patch.json" },
     { stepKey: "lesson-review", expectedFile: "lesson-review.json" },
     { stepKey: "course-review", expectedFile: "course-review.json" },
@@ -4805,7 +4859,10 @@ test("V-20: patch bundle includes write rules and array semantics; structural gu
       title: "Thuc hanh",
       short_description: "Tom tat",
       summary: "Ket luan",
+      duration_seconds: 120,
       source_ids: ["S01"],
+      resources: [],
+      suggested_videos: [],
       extra_field: "delete-me",
       practice: {
         mode: "checklist",
@@ -5325,13 +5382,16 @@ test("V-22: RFC 6902 JSON Patch ops, atomic rejection, ~1/~0 escapes, and protec
       title: "Code Fill",
       short_description: "Tom tat",
       summary: "Tong ket",
+      duration_seconds: 120,
+      source_ids: ["S01"],
+      resources: [],
+      suggested_videos: [],
       code: {
         mode: "fill",
         language: "typescript",
         file_path: "prompt.ts",
         instructions: "Dien vai tro vao cho trong.",
         starter_source: "export const role = {{blank:b1}};\n",
-        solution_source: "export const role = \"developer\";\n",
         reference_solution: "export const role = \"developer\";\n",
         blanks: [
           { id: "b1", accepted_answers: ["\"developer\"", "'developer'"], feedback: "Part B, Bai 1 va Part B, Bai 2" },
@@ -5717,7 +5777,7 @@ test("V-23: inspectCourse(..., true) skips lesson-lint without lessons/*.json an
     assert.equal(rNoReviews.summary.total, 2);
     assert.equal(rNoReviews.lessons.find((l) => l.lesson_id === "L1-1")?.status, "chờ_review");
     const l2 = rNoReviews.lessons.find((l) => l.lesson_id === "L1-2");
-    assert.equal(l2?.status, "chờ_kiểm_chứng");
+    assert.equal(l2?.status, "cần_sửa");
     assert.ok((l2?.lint_problems.length ?? 0) > 0);
 
     // 4. Khi lessons/ có file .json báo id ngoài curriculum -> vẫn throw fail-closed
@@ -5788,8 +5848,13 @@ test("V-24: runLesson --notes patches a đạt lesson (including finished phase)
         lesson_id: "L1-1",
         title: "Bài 1",
         short_description: "D1",
+        summary: "Tóm tắt bài 1.",
+        duration_seconds: 120,
+        source_ids: ["S01"],
+        resources: [],
+        suggested_videos: [],
         article: { description_markdown: "Lời cũ chưa chính xác." },
-        verification_plan: [{ id: "v2", tier: 2, action: "Chạy", expected: "OK", not_run_reason: null }],
+        verification_plan: [{ id: "v2", kind: "shell", tier: 2, action: "Chạy", expected: "OK", not_run_reason: null }],
       }),
     );
     fs.writeFileSync(
@@ -5955,6 +6020,752 @@ test("V-24: runLesson --notes patches a đạt lesson (including finished phase)
     assert.equal(finishRes.final_status, "đạt");
     assert.equal(finishRes.cycles_used, 2);
     assert.ok(fs.existsSync(path.join(courseDir, "reviews", "L1-1.r2.json")));
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+  }
+});
+
+test("S2: parity between course-status.mjs and inspectCourse on incomplete/capped courses, phased course-review, and unified maxCycles", async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "cm-s2-"));
+  try {
+    createMinimalSkillRepo(tmp);
+    const realScripts = path.join(REPO_ROOT, ".claude", "skills", "course-author", "scripts");
+    const skillScripts = path.join(tmp, ".claude", "skills", "course-author", "scripts");
+    for (const s of [
+      "lesson-lint.mjs",
+      "review-lint.mjs",
+      "code-blocks.mjs",
+      "lint-runner.mjs",
+      "course-status-lib.mjs",
+      "course-status.mjs",
+    ]) {
+      fs.copyFileSync(path.join(realScripts, s), path.join(skillScripts, s));
+    }
+    const statusCli = path.join(skillScripts, "course-status.mjs");
+    const runStatusCli = (courseDir: string, extraArgs: string[] = []) => {
+      const out = spawnSync("node", [statusCli, courseDir, "--json", ...extraArgs], {
+        encoding: "utf8",
+      });
+      assert.equal(out.status, 0, `${out.stdout}\n${out.stderr}`);
+      return JSON.parse(out.stdout) as {
+        status: string;
+        max_cycles: number;
+        curriculum_review: string;
+        course_review: string;
+        summary: Record<string, unknown>;
+        lessons: Array<{
+          lesson_id: string;
+          status: string;
+          cycles: number;
+          capped: boolean;
+        }>;
+      };
+    };
+
+    const currRevChecks = [
+      "alignment",
+      "outcome_coverage",
+      "learning_flow",
+      "practice_and_feedback",
+      "review_and_application",
+      "final_assignment",
+      "sources_by_topic",
+      "platform_formats",
+    ].map((c) => ({ criterion: c, result: "ok", basis: "ok", refs: ["M1"] }));
+    const courseRevChecks = [
+      "terminology_consistency",
+      "cross_lesson_contradiction",
+      "recall_validity",
+      "no_duplicate_teaching",
+      "concept_order",
+    ].map((c) => ({ criterion: c, result: "ok", basis: "ok", refs: ["L1-1"] }));
+
+    // 1. Parity on incomplete legacy course (chưa_viết, chờ_review, cần_sửa from lint without review, đạt)
+    const parityDir = path.join(tmp, ".course-runs", "s2-parity");
+    fs.mkdirSync(path.join(parityDir, "lessons"), { recursive: true });
+    fs.mkdirSync(path.join(parityDir, "reviews"), { recursive: true });
+    fs.writeFileSync(path.join(parityDir, "brief.json"), JSON.stringify({ audience: "devs" }));
+    fs.writeFileSync(path.join(parityDir, "research.json"), JSON.stringify({ status: "ready", sources: [], topics: [] }));
+    fs.writeFileSync(
+      path.join(parityDir, "curriculum.json"),
+      JSON.stringify({
+        modules: [
+          {
+            module_id: "M1",
+            title: "Module 1",
+            lessons: [
+              { lesson_id: "L1-1", title: "Bài chưa viết", type: "article" },
+              { lesson_id: "L1-2", title: "Bài chờ review", type: "article" },
+              { lesson_id: "L1-3", title: "Bài lỗi lint", type: "article" },
+              { lesson_id: "L1-4", title: "Bài đạt", type: "article" },
+            ],
+          },
+        ],
+      }),
+    );
+    fs.writeFileSync(
+      path.join(parityDir, "lessons", "L1-2.json"),
+      JSON.stringify({ lesson_id: "L1-2", title: "Bài chờ review", article: { description_markdown: "Bạn hãy học." } }),
+    );
+    fs.writeFileSync(
+      path.join(parityDir, "lessons", "L1-3.json"),
+      JSON.stringify({ lesson_id: "L1-3", title: "Tiêu đề lệch", article: { description_markdown: "Bạn hãy học." } }),
+    );
+    fs.writeFileSync(
+      path.join(parityDir, "lessons", "L1-4.json"),
+      JSON.stringify({ lesson_id: "L1-4", title: "Bài đạt", article: { description_markdown: "Bạn hãy học." } }),
+    );
+    fs.writeFileSync(path.join(parityDir, "reviews", "L1-4.json"), JSON.stringify(makePassReview("article")));
+
+    const cliParity1 = runStatusCli(parityDir);
+    const cmParity1 = inspectCourse(tmp, parityDir, true);
+    assert.equal(cliParity1.status, "cần_sửa");
+    assert.equal(cmParity1.overall_status, cliParity1.status);
+    assert.deepEqual(
+      cliParity1.lessons.map((l) => ({ id: l.lesson_id, status: l.status, cycles: l.cycles, capped: l.capped })),
+      cmParity1.lessons.map((l) => ({ id: l.lesson_id, status: l.status, cycles: l.cycles, capped: l.capped })),
+    );
+
+    // Removing L1-3 file leaves chưa_viết + chờ_review + đạt -> both must say đang_chạy, NEVER đạt!
+    fs.rmSync(path.join(parityDir, "lessons", "L1-3.json"));
+    const cliParity2 = runStatusCli(parityDir);
+    const cmParity2 = inspectCourse(tmp, parityDir, true);
+    assert.equal(cliParity2.status, "đang_chạy");
+    assert.equal(cmParity2.overall_status, "đang_chạy");
+    assert.equal(cmParity2.summary.đạt, cliParity2.summary.đạt);
+    assert.equal(cmParity2.summary.chưa_viết, cliParity2.summary.chưa_viết);
+    assert.equal(cmParity2.summary.chờ_review, cliParity2.summary.chờ_review);
+
+    // 2. Phased course-review across active phase, intermediate phase, and all_done
+    fs.mkdirSync(path.join(tmp, ".course-plan", "paths"), { recursive: true });
+    fs.writeFileSync(
+      path.join(tmp, ".course-plan", "paths", "s2-map.json"),
+      JSON.stringify({
+        map: "s2-map",
+        phases: [
+          { id: "p1", title: "Phase 1" },
+          { id: "p2", title: "Phase 2" },
+        ],
+      }),
+    );
+    const writeBacklog = (producedPhases: string[]) => {
+      fs.writeFileSync(
+        path.join(tmp, ".course-plan", "backlog.json"),
+        JSON.stringify({
+          proposals: [{ slug: "s2-phased", map: "s2-map", status: "chosen", produced_phases: producedPhases }],
+        }),
+      );
+    };
+    writeBacklog([]);
+
+    const phasedDir = path.join(tmp, ".course-runs", "s2-phased");
+    fs.mkdirSync(path.join(phasedDir, "curriculum"), { recursive: true });
+    fs.mkdirSync(path.join(phasedDir, "lessons"), { recursive: true });
+    fs.mkdirSync(path.join(phasedDir, "reviews"), { recursive: true });
+    fs.writeFileSync(
+      path.join(phasedDir, "handoff.json"),
+      JSON.stringify({
+        slug: "s2-phased",
+        title: "S2 Phased",
+        map: "s2-map",
+        phases: [
+          { id: "p1", title: "Phase 1" },
+          { id: "p2", title: "Phase 2" },
+        ],
+      }),
+    );
+    fs.writeFileSync(path.join(phasedDir, "brief.json"), JSON.stringify({ audience: "devs" }));
+    fs.writeFileSync(path.join(phasedDir, "research.json"), JSON.stringify({ status: "ready", sources: [], topics: [] }));
+    fs.writeFileSync(
+      path.join(phasedDir, "curriculum", "p1.json"),
+      JSON.stringify({
+        modules: [{ module_id: "M1", phase_id: "p1", title: "M1", lessons: [{ lesson_id: "L1-1", title: "Bài P1", type: "article" }] }],
+      }),
+    );
+    fs.writeFileSync(
+      path.join(phasedDir, "curriculum.json"),
+      JSON.stringify({
+        modules: [{ module_id: "M1", phase_id: "p1", title: "M1", lessons: [{ lesson_id: "L1-1", title: "Bài P1", type: "article" }] }],
+      }),
+    );
+    fs.writeFileSync(
+      path.join(phasedDir, "lessons", "L1-1.json"),
+      JSON.stringify({ lesson_id: "L1-1", title: "Bài P1", article: { description_markdown: "Bạn hãy học." } }),
+    );
+    fs.writeFileSync(path.join(phasedDir, "reviews", "L1-1.json"), JSON.stringify(makePassReview("article")));
+    fs.writeFileSync(
+      path.join(phasedDir, "reviews", "curriculum.p1.json"),
+      JSON.stringify({ verdict: "pass", checks: currRevChecks, issues: [] }),
+    );
+    fs.writeFileSync(
+      path.join(phasedDir, "reviews", "course.p1.json"),
+      JSON.stringify({ verdict: "pass", checks: courseRevChecks, issues: [] }),
+    );
+
+    // 2a. p1 active with course.p1.json pass -> course_review = đạt, overall_status = đang_chạy (p2 remains)
+    const cliPhased1 = runStatusCli(phasedDir);
+    const cmPhased1 = inspectCourse(tmp, phasedDir, true);
+    assert.equal(cliPhased1.course_review, "đạt");
+    assert.equal(cmPhased1.gates.course_review, "đạt");
+    assert.equal(cliPhased1.status, "đang_chạy");
+    assert.equal(cmPhased1.overall_status, "đang_chạy");
+
+    // 2b. p1 done, p2 active with 0 lessons -> course_review = chưa_chạy, overall_status = đang_chạy
+    writeBacklog(["p1"]);
+    const cliPhased2 = runStatusCli(phasedDir);
+    const cmPhased2 = inspectCourse(tmp, phasedDir, true);
+    assert.equal(cliPhased2.course_review, "chưa_chạy");
+    assert.equal(cmPhased2.gates.course_review, "chưa_chạy");
+    assert.equal(cliPhased2.status, "đang_chạy");
+    assert.equal(cmPhased2.overall_status, "đang_chạy");
+
+    // 2c. p1 & p2 done (all_done = true), all lessons & reviews pass -> both report đạt
+    fs.writeFileSync(
+      path.join(phasedDir, "curriculum", "p2.json"),
+      JSON.stringify({
+        modules: [{ module_id: "M2", phase_id: "p2", title: "M2", lessons: [{ lesson_id: "L2-1", title: "Bài P2", type: "article" }] }],
+      }),
+    );
+    fs.writeFileSync(
+      path.join(phasedDir, "curriculum.json"),
+      JSON.stringify({
+        modules: [
+          { module_id: "M1", phase_id: "p1", title: "M1", lessons: [{ lesson_id: "L1-1", title: "Bài P1", type: "article" }] },
+          { module_id: "M2", phase_id: "p2", title: "M2", lessons: [{ lesson_id: "L2-1", title: "Bài P2", type: "article" }] },
+        ],
+      }),
+    );
+    fs.writeFileSync(
+      path.join(phasedDir, "lessons", "L2-1.json"),
+      JSON.stringify({ lesson_id: "L2-1", title: "Bài P2", article: { description_markdown: "Bạn hãy học tiếp." } }),
+    );
+    fs.writeFileSync(path.join(phasedDir, "reviews", "L2-1.json"), JSON.stringify(makePassReview("article")));
+    fs.writeFileSync(
+      path.join(phasedDir, "reviews", "curriculum.p2.json"),
+      JSON.stringify({ verdict: "pass", checks: currRevChecks, issues: [] }),
+    );
+    fs.writeFileSync(
+      path.join(phasedDir, "reviews", "course.p2.json"),
+      JSON.stringify({ verdict: "pass", checks: courseRevChecks, issues: [] }),
+    );
+    writeBacklog(["p1", "p2"]);
+    const cliPhased3 = runStatusCli(phasedDir);
+    const cmPhased3 = inspectCourse(tmp, phasedDir, true);
+    assert.equal(cliPhased3.course_review, "đạt");
+    assert.equal(cmPhased3.gates.course_review, "đạt");
+    assert.equal(cliPhased3.status, "đạt");
+    assert.equal(cmPhased3.overall_status, "đạt");
+
+    // 3. Unified maxCycles across getCourseStatus, course-status.mjs, inspectCourse, and runLesson
+    const capDir = path.join(tmp, ".course-runs", "s2-cap");
+    fs.mkdirSync(path.join(capDir, "lessons"), { recursive: true });
+    fs.mkdirSync(path.join(capDir, "reviews"), { recursive: true });
+    fs.writeFileSync(path.join(capDir, "brief.json"), JSON.stringify({ audience: "devs" }));
+    fs.writeFileSync(path.join(capDir, "research.json"), JSON.stringify({ status: "ready", sources: [], topics: [] }));
+    fs.writeFileSync(
+      path.join(capDir, "curriculum.json"),
+      JSON.stringify({
+        modules: [{ module_id: "M1", title: "M1", lessons: [{ lesson_id: "L1-1", title: "Bài thử trần", type: "article" }] }],
+      }),
+    );
+    fs.writeFileSync(
+      path.join(capDir, "lessons", "L1-1.json"),
+      JSON.stringify({ lesson_id: "L1-1", title: "Bài thử trần", article: { description_markdown: "Bạn hãy học." } }),
+    );
+    const needsFix = JSON.stringify({
+      verdict: "needs_fix",
+      checks: [{ criterion: "language", result: "needs_fix", basis: "thiếu ví dụ", refs: [] }],
+      issues: [
+        {
+          category: "language",
+          severity: "blocking",
+          rule_ref: "roles/05-lesson/common.md: ví dụ",
+          problem: "Cần bổ sung ví dụ",
+          fix: "Thêm một câu ví dụ",
+        },
+      ],
+    });
+    fs.writeFileSync(path.join(capDir, "reviews", "L1-1.json"), needsFix);
+    fs.writeFileSync(path.join(capDir, "reviews", "L1-1.r1.json"), needsFix);
+    fs.writeFileSync(path.join(capDir, "reviews", "L1-1.r2.json"), needsFix);
+    fs.writeFileSync(path.join(capDir, "reviews", "L1-1.r3.json"), needsFix);
+
+    // 3a. Default maxCycles=3 -> quá_trần everywhere
+    const libDefault = getCourseStatus(capDir, { scriptsDir: skillScripts, repoRoot: tmp });
+    const cliDefault = runStatusCli(capDir);
+    const cmDefault = inspectCourse(tmp, capDir, true);
+    assert.equal(libDefault.lessons[0]?.status, "quá_trần");
+    assert.equal(libDefault.lessons[0]?.capped, true);
+    assert.equal(cliDefault.lessons[0]?.status, "quá_trần");
+    assert.equal(cliDefault.lessons[0]?.capped, true);
+    assert.equal(cmDefault.lessons[0]?.status, "quá_trần");
+    assert.equal(cmDefault.lessons[0]?.capped, true);
+
+    // 3b. maxCycles=5 -> cần_sửa & capped=false everywhere
+    const lib5 = getCourseStatus(capDir, { scriptsDir: skillScripts, repoRoot: tmp, maxCycles: 5 });
+    const cli5 = runStatusCli(capDir, ["--max-cycles", "5"]);
+    const cm5 = inspectCourse(tmp, capDir, true, { maxCycles: 5 });
+    assert.equal(lib5.lessons[0]?.status, "cần_sửa");
+    assert.equal(lib5.lessons[0]?.capped, false);
+    assert.equal(cli5.lessons[0]?.status, "cần_sửa");
+    assert.equal(cli5.lessons[0]?.capped, false);
+    assert.equal(cm5.lessons[0]?.status, "cần_sửa");
+    assert.equal(cm5.lessons[0]?.capped, false);
+
+    // 3c. runLesson with max_cycles=5 does not skip as quá_trần and reaches đạt on r4
+    const runRes = await runLesson(tmp, "s2-cap", "L1-1", {
+      dry_run: false,
+      max_cycles: 5,
+      timeout_secs: 30,
+      force: false,
+      execute: async (_profile, stepKey) => {
+        if (stepKey === "lesson") {
+          return {
+            provider: "agy",
+            model: "gemini-4-hydrogen-high",
+            raw_output: "{}",
+            parsed_json: {
+              patch: [{ op: "replace", path: "/article/description_markdown", value: "Bạn hãy học với ví dụ cụ thể." }],
+            },
+            tokens: 10,
+            duration_ms: 5,
+          };
+        }
+        if (stepKey === "lesson-review") {
+          return {
+            provider: "agy",
+            model: "gemini-4-hydrogen-high",
+            raw_output: "{}",
+            parsed_json: makePassReview("article"),
+            tokens: 12,
+            duration_ms: 5,
+          };
+        }
+        throw new Error(`Unexpected stepKey: ${stepKey}`);
+      },
+    });
+    assert.equal(runRes.final_status, "đạt");
+    assert.equal(runRes.cycles_used, 4);
+    assert.ok(fs.existsSync(path.join(capDir, "reviews", "L1-1.r4.json")));
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+  }
+});
+
+test("S3: per-type lesson schemas (ajv), selectAgySchemaFile, and validate-before-write on write & patch", async () => {
+  // 1. selectAgySchemaFile per-type resolution + fallback
+  assert.match(selectAgySchemaFile("lesson", { lessonType: "code_exercise" }) ?? "", /lesson-code_exercise\.json$/);
+  assert.match(selectAgySchemaFile("lesson:practice") ?? "", /lesson-practice\.json$/);
+  assert.match(selectAgySchemaFile("lesson") ?? "", /schemas[\\/]lesson\.json$/);
+  assert.ok(getLessonSchemaPath("article")?.endsWith("lesson-article.json"));
+
+  const baseCommon = {
+    lesson_id: "L1-1",
+    title: "Tieu de hop le",
+    short_description: "Mo ta ngan",
+    summary: "Tom tat",
+    duration_seconds: 180,
+    source_ids: ["S01"],
+    resources: [{ title: "Docs", url: "https://example.com" }],
+    suggested_videos: [],
+  };
+
+  // 2. Valid payloads across all 5 lesson types (including video fallback + practice snippet/empty record)
+  const validArticle = {
+    ...baseCommon,
+    article: { description_markdown: "Ban hay xem vi du." },
+    video: null,
+    quiz: null,
+    code: null,
+    practice: null,
+  };
+  assert.deepEqual(validateLessonSchema("article", validArticle, { lessonId: "L1-1" }), { ok: true, errors: [] });
+
+  const validVideo = {
+    ...baseCommon,
+    video: {
+      youtube_url: "https://youtu.be/dQw4w9WgXcQ",
+      video_id: "dQw4w9WgXcQ",
+      start_seconds: 10,
+      end_seconds: 90,
+      caption_evidence: {
+        start_seconds: 10,
+        end_seconds: 90,
+        cue_count: 3,
+        cue_text_sha256: "abc123",
+        excerpt: "Hello world",
+      },
+      description_markdown: "## Muc tieu\nNoi dung tom luoc.",
+    },
+    article: null,
+    quiz: null,
+    code: null,
+    practice: null,
+  };
+  assert.deepEqual(validateLessonSchema("video", validVideo, { lessonId: "L1-1" }), { ok: true, errors: [] });
+
+  const validVideoFallback = {
+    ...baseCommon,
+    video: null,
+    article: { description_markdown: "Bai article thay the khi video khong nhung duoc." },
+    quiz: null,
+    code: null,
+    practice: null,
+  };
+  assert.deepEqual(validateLessonSchema("video", validVideoFallback, { lessonId: "L1-1" }), { ok: true, errors: [] });
+
+  const validQuiz = {
+    ...baseCommon,
+    quiz: {
+      questions: [
+        {
+          id: "q1",
+          prompt: "Ket qua la gi?",
+          options: [
+            { id: "a", text: "1" },
+            { id: "b", text: "2" },
+          ],
+          correct_index: 0,
+          explanation: "Giai thich chi tiet vi sao dap an a dung.",
+        },
+      ],
+    },
+    article: null,
+    video: null,
+    code: null,
+    practice: null,
+  };
+  assert.deepEqual(validateLessonSchema("quiz", validQuiz, { lessonId: "L1-1" }), { ok: true, errors: [] });
+
+  const validCodeFill = {
+    ...baseCommon,
+    code: {
+      mode: "fill",
+      language: "typescript",
+      instructions: "Dien gia tri dung.",
+      file_path: "sum.ts",
+      starter_source: "export const n = {{blank:b1}};\n",
+      reference_solution: "export const n = 1;\n",
+      hints: ["Nho kieu so."],
+      blanks: [{ id: "b1", accepted_answers: ["1"], feedback: "Gia tri la 1." }],
+      tests: [],
+    },
+    article: null,
+    video: null,
+    quiz: null,
+    practice: null,
+  };
+  assert.deepEqual(
+    validateLessonSchema("code_exercise", validCodeFill, { lessonId: "L1-1", expectedCodeMode: "fill" }),
+    { ok: true, errors: [] },
+  );
+
+  const validCodeEdit = {
+    ...baseCommon,
+    code: {
+      mode: "edit",
+      language: "typescript",
+      instructions: "Sua ham tra ve a + b.",
+      file_path: "sum.ts",
+      starter_source: "export function add(a: number, b: number) { return 0; }\n",
+      reference_solution: "export function add(a: number, b: number) { return a + b; }\n",
+      hints: ["Dung toan tu +."],
+      blanks: [],
+      tests: [
+        {
+          id: "t1",
+          kind: "contains",
+          value: "a + b",
+          required: true,
+          description: "Cong hai so",
+          failure_message: "Chua cong a + b",
+          hint: "Tra ve a + b",
+        },
+      ],
+    },
+    article: null,
+    video: null,
+    quiz: null,
+    practice: null,
+  };
+  assert.deepEqual(
+    validateLessonSchema("code_exercise", validCodeEdit, { lessonId: "L1-1", expectedCodeMode: "edit" }),
+    { ok: true, errors: [] },
+  );
+
+  const validPractice = {
+    ...baseCommon,
+    practice: {
+      mode: "checklist",
+      instructions_markdown: "Lam theo tung buoc.",
+      checklist_items: [
+        {
+          id: "p1",
+          title: "Kiem tra Node",
+          action: "Chay node -v",
+          expected: "Hien v22+",
+          record: "",
+          common_errors: ["Loi khac: dan vao AI Summary."],
+          snippet: { language: "bash", code: "node -v" },
+        },
+      ],
+    },
+    article: null,
+    video: null,
+    quiz: null,
+    code: null,
+  };
+  assert.deepEqual(validateLessonSchema("practice", validPractice, { lessonId: "L1-1" }), { ok: true, errors: [] });
+
+  // 3. Invalid cases rejected with clear field paths
+  assert.equal(
+    validateLessonSchema("code_exercise", { ...validCodeFill, code: { ...validCodeFill.code, instructions: 0 } }).ok,
+    false,
+  );
+  assert.equal(validateLessonSchema("article", { ...validArticle, title: "" }).ok, false);
+  assert.equal(validateLessonSchema("article", { ...validArticle, title: "   " }).ok, false);
+  assert.equal(validateLessonSchema("article", { ...validArticle, title: 5 }).ok, false);
+  assert.equal(
+    validateLessonSchema("code_exercise", {
+      ...validCodeFill,
+      code: { ...validCodeFill.code, tests: validCodeEdit.code.tests },
+    }).ok,
+    false,
+  );
+  assert.equal(
+    validateLessonSchema("code_exercise", { ...validCodeFill, code: { ...validCodeFill.code, blanks: [] } }).ok,
+    false,
+  );
+  assert.equal(
+    validateLessonSchema("code_exercise", {
+      ...validCodeEdit,
+      code: { ...validCodeEdit.code, blanks: validCodeFill.code.blanks },
+    }).ok,
+    false,
+  );
+  assert.equal(
+    validateLessonSchema("code_exercise", { ...validCodeEdit, code: { ...validCodeEdit.code, tests: [] } }).ok,
+    false,
+  );
+  assert.equal(
+    validateLessonSchema("code_exercise", validCodeFill, { expectedCodeMode: "edit" }).ok,
+    false,
+  );
+  assert.equal(
+    validateLessonSchema("quiz", {
+      ...validQuiz,
+      quiz: { questions: [{ ...validQuiz.quiz.questions[0], correct_index: 2 }] },
+    }).ok,
+    false,
+  );
+  assert.equal(
+    validateLessonSchema("practice", {
+      ...validPractice,
+      practice: {
+        ...validPractice.practice,
+        checklist_items: [{ ...validPractice.practice.checklist_items[0], common_errors: [] }],
+      },
+    }).ok,
+    false,
+  );
+  assert.equal(validateLessonSchema("article", { ...validArticle, unexpected_field: 1 }).ok, false);
+  assert.equal(validateLessonSchema("article", { ...validArticle, quiz: { questions: [] } }).ok, false);
+  assert.equal(validateLessonSchema("video", { ...validVideoFallback, article: null }).ok, false);
+
+  // 4. End-to-end runLesson patch-before-write (A-02) & write-before-write + schema retry (A-05)
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "cm-s3-"));
+  try {
+    createMinimalSkillRepo(tmp);
+    const skillDir = path.join(tmp, ".claude", "skills", "course-author");
+    fs.writeFileSync(path.join(skillDir, "scripts", "lesson-lint.mjs"), "process.exit(0);\n", "utf8");
+    fs.writeFileSync(path.join(skillDir, "scripts", "review-lint.mjs"), "process.exit(0);\n", "utf8");
+
+    const courseDir = path.join(tmp, ".course-runs", "demo");
+    fs.mkdirSync(path.join(courseDir, "lessons"), { recursive: true });
+    fs.mkdirSync(path.join(courseDir, "reviews"), { recursive: true });
+    fs.writeFileSync(path.join(courseDir, "metadata.json"), JSON.stringify({ slug: "demo", title: "Demo" }));
+    fs.writeFileSync(path.join(courseDir, "brief.json"), JSON.stringify({ audience: "devs", code_language: "typescript" }));
+    fs.writeFileSync(path.join(courseDir, "research.json"), JSON.stringify({ status: "ready", sources: [], topics: [] }));
+    fs.writeFileSync(
+      path.join(courseDir, "curriculum.json"),
+      JSON.stringify({
+        modules: [
+          {
+            module_id: "M1",
+            title: "M1",
+            lessons: [
+              { lesson_id: "L1-1", title: "Tieu de hop le", type: "article" },
+              { lesson_id: "L1-2", title: "Bai fail 2 lan", type: "article" },
+              { lesson_id: "L2-3", title: "Tieu de hop le", type: "code_exercise", code_mode: "fill" },
+            ],
+          },
+        ],
+      }),
+    );
+
+    // 4a. Patch-before-write on L2-3 (A-02: replace /code/instructions 0)
+    const l23Path = path.join(courseDir, "lessons", "L2-3.json");
+    const l23Initial = { ...validCodeFill, lesson_id: "L2-3" };
+    fs.writeFileSync(l23Path, `${JSON.stringify(l23Initial, null, 2)}\n`, "utf8");
+    const l23BeforeBytes = fs.readFileSync(l23Path);
+
+    let l23Reviews = 0;
+    let l23Patches = 0;
+    let sawInstrErrInRetryPrompt = false;
+    const l23Res = await runLesson(tmp, "demo", "L2-3", {
+      dry_run: false,
+      max_cycles: 3,
+      timeout_secs: 30,
+      force: false,
+      execute: async (_p, stepKey, _cwd, prompt) => {
+        if (stepKey === "lesson-review") {
+          l23Reviews += 1;
+          if (l23Reviews === 1) {
+            return {
+              provider: "agy",
+              model: "gemini-4-hydrogen-high",
+              raw_output: "{}",
+              parsed_json: {
+                verdict: "needs_fix",
+                checks: [{ criterion: "language", result: "issue", basis: "can ro hon", refs: ["code"] }],
+                issues: [
+                  {
+                    location: "code.instructions",
+                    criterion: "language",
+                    problem: "Can ghi ro hon",
+                    fix: "Sua instructions",
+                    category: "clarity",
+                    severity: "blocking",
+                    rule_ref: "roles/05-lesson/code.md",
+                  },
+                ],
+              },
+              tokens: 10,
+              duration_ms: 5,
+            };
+          }
+          return {
+            provider: "agy",
+            model: "gemini-4-hydrogen-high",
+            raw_output: "{}",
+            parsed_json: makePassReview("code_exercise"),
+            tokens: 10,
+            duration_ms: 5,
+          };
+        }
+        l23Patches += 1;
+        if (l23Patches === 1) {
+          assert.deepEqual(fs.readFileSync(l23Path), l23BeforeBytes);
+          const badOps = [{ op: "replace", path: "/code/instructions", value: 0 }];
+          return {
+            provider: "agy",
+            model: "gemini-4-hydrogen-high",
+            raw_output: JSON.stringify({ patch: badOps }),
+            parsed_json: { patch: badOps },
+            tokens: 10,
+            duration_ms: 5,
+          };
+        }
+        sawInstrErrInRetryPrompt = /instructions/i.test(prompt);
+        const goodOps = [{ op: "replace", path: "/code/instructions", value: "Dien so 1 vao cho trong." }];
+        return {
+          provider: "agy",
+          model: "gemini-4-hydrogen-high",
+          raw_output: JSON.stringify({ patch: goodOps }),
+          parsed_json: { patch: goodOps },
+          tokens: 10,
+          duration_ms: 5,
+        };
+      },
+    });
+    assert.equal(l23Patches, 2);
+    assert.equal(sawInstrErrInRetryPrompt, true);
+    assert.equal(l23Res.final_status, "đạt");
+    const turn1Cache = JSON.parse(
+      fs.readFileSync(path.join(courseDir, ".cm-cache", "L2-3.patch.turn-1.json"), "utf8"),
+    ) as { applied: boolean; guard_errors: string[] };
+    assert.equal(turn1Cache.applied, false);
+    assert.ok(turn1Cache.guard_errors.some((e) => e.includes("instructions")));
+
+    // 4b. Write-before-write + 1 schema retry on L1-1
+    const l11Path = path.join(courseDir, "lessons", "L1-1.json");
+    let l11WriteCalls = 0;
+    let l11SawSchemaErrInPrompt = false;
+    const l11Res = await runLesson(tmp, "demo", "L1-1", {
+      dry_run: false,
+      max_cycles: 3,
+      timeout_secs: 30,
+      force: false,
+      execute: async (_p, stepKey, _cwd, prompt) => {
+        if (stepKey === "lesson") {
+          l11WriteCalls += 1;
+          if (l11WriteCalls === 1) {
+            assert.equal(fs.existsSync(l11Path), false);
+            return {
+              provider: "agy",
+              model: "gemini-4-hydrogen-high",
+              raw_output: "{}",
+              parsed_json: {
+                ...validArticle,
+                title: "   ",
+                article: { description_markdown: 123 },
+              },
+              tokens: 10,
+              duration_ms: 5,
+            };
+          }
+          assert.equal(fs.existsSync(l11Path), false);
+          l11SawSchemaErrInPrompt =
+            /description_markdown/i.test(prompt) && /title/i.test(prompt);
+          return {
+            provider: "agy",
+            model: "gemini-4-hydrogen-high",
+            raw_output: "{}",
+            parsed_json: validArticle,
+            tokens: 15,
+            duration_ms: 5,
+          };
+        }
+        return {
+          provider: "agy",
+          model: "gemini-4-hydrogen-high",
+          raw_output: "{}",
+          parsed_json: makePassReview("article"),
+          tokens: 10,
+          duration_ms: 5,
+        };
+      },
+    });
+    assert.equal(l11WriteCalls, 2);
+    assert.equal(l11SawSchemaErrInPrompt, true);
+    assert.equal(l11Res.final_status, "đạt");
+    assert.ok(fs.existsSync(l11Path));
+
+    // 4c. Both write attempts fail schema -> throws with .raw.txt and file NOT created
+    const l12Path = path.join(courseDir, "lessons", "L1-2.json");
+    let l12WriteCalls = 0;
+    await assert.rejects(
+      runLesson(tmp, "demo", "L1-2", {
+        dry_run: false,
+        max_cycles: 3,
+        timeout_secs: 30,
+        force: false,
+        execute: async () => {
+          l12WriteCalls += 1;
+          return {
+            provider: "agy",
+            model: "gemini-4-hydrogen-high",
+            raw_output: '{"lesson_id":"L1-2","title":"   "}',
+            parsed_json: { ...validArticle, lesson_id: "L1-2", title: "   " },
+            tokens: 10,
+            duration_ms: 5,
+          };
+        },
+      }),
+      /L1-2\.lesson\.raw\.txt/,
+    );
+    assert.equal(l12WriteCalls, 2);
+    assert.equal(fs.existsSync(l12Path), false);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }

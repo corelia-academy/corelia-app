@@ -1,9 +1,8 @@
 import fs from "node:fs";
 import path from "node:path";
-import { computeLessonNeedsRun } from "../../.claude/skills/course-author/scripts/code-blocks.mjs";
 import {
-  countReviewRounds,
-  shouldRunLintScript,
+  getCourseStatus,
+  normalizeMaxCycles,
 } from "../../.claude/skills/course-author/scripts/course-status-lib.mjs";
 import { runLintScript } from "../../.claude/skills/course-author/scripts/lint-runner.mjs";
 import { getPhaseLessonIds, resolveCoursePhaseState } from "./phase.ts";
@@ -168,41 +167,6 @@ function analyzeRunLog(courseDir: string, nowMs: number) {
   };
 }
 
-function parseLintScriptOutput(
-  repoRoot: string,
-  courseDir: string,
-  scriptName: string,
-  validLessonIds?: ReadonlySet<string>,
-): { map: Map<string, string[]>; error: string | null } {
-  if (!shouldRunLintScript(courseDir, scriptName)) {
-    return { map: new Map(), error: null };
-  }
-  const scriptPath = path.join(
-    repoRoot,
-    ".claude",
-    "skills",
-    "course-author",
-    "scripts",
-    scriptName,
-  );
-  const res = runLintScript(scriptPath, [courseDir], { cwd: repoRoot });
-  if (!res.ok) {
-    return { map: new Map(), error: res.error };
-  }
-  if (validLessonIds) {
-    const allowCourseScope = scriptName === "review-lint.mjs";
-    for (const [id, errs] of res.problems.entries()) {
-      if (validLessonIds.has(id)) continue;
-      if (allowCourseScope && /^(?:curriculum|course)(?:\..+)?$/.test(id)) continue;
-      return {
-        map: new Map(),
-        error: `Lint script ${scriptName} báo lỗi cấp khóa (${id}): ${errs.join(" | ")}`,
-      };
-    }
-  }
-  return { map: res.problems, error: null };
-}
-
 function readJsonOptional(filePath: string): Record<string, unknown> | null {
   try {
     return JSON.parse(fs.readFileSync(filePath, "utf8")) as Record<string, unknown>;
@@ -323,178 +287,124 @@ export function inspectCourse(
   repoRoot: string,
   courseDir: string,
   runLint: boolean,
+  options?: { maxCycles?: number },
 ): CourseStatusReport {
   const slug = path.basename(courseDir);
+  const maxCycles = normalizeMaxCycles(options?.maxCycles);
+  const phaseRes = resolveCoursePhaseState(repoRoot, slug);
   const handoff = readJsonOptional(path.join(courseDir, "handoff.json"));
   const meta = readJsonOptional(path.join(courseDir, "metadata.json"));
-  const curr = readJsonOptional(path.join(courseDir, "curriculum.json"));
-  const currRev = readJsonOptional(path.join(courseDir, "reviews", "curriculum.json"));
-  const courseRev = readJsonOptional(path.join(courseDir, "reviews", "course.json"));
 
   const title =
     (typeof meta?.title === "string" ? meta.title : null) ??
     (typeof handoff?.title === "string" ? handoff.title : null);
+
+  if (!fs.existsSync(courseDir)) {
+    const emptyGates: GateSummary = {
+      has_handoff: false,
+      has_metadata: false,
+      has_brief: false,
+      has_research: false,
+      has_curriculum: false,
+      has_frame: false,
+      has_labels: false,
+      has_final_assignment: false,
+      curriculum_review: "chưa_chạy",
+      course_review: "chưa_chạy",
+    };
+    const emptySummary: StatusCounts = {
+      total: 0,
+      chưa_viết: 0,
+      chờ_kiểm_chứng: 0,
+      chờ_review: 0,
+      cần_sửa: 0,
+      đạt: 0,
+      quá_trần: 0,
+    };
+    let phaseInfo: PhaseStatusInfo | undefined;
+    if (phaseRes.mode === "phased") {
+      let gateStatus: PhaseGateStatus | null = null;
+      if (phaseRes.current_phase) {
+        const gateEval = evaluatePhaseGates(repoRoot, courseDir, phaseRes.current_phase.id, []);
+        gateStatus = gateEval.status;
+      }
+      phaseInfo = {
+        current_phase: phaseRes.current_phase
+          ? { id: phaseRes.current_phase.id, title: phaseRes.current_phase.title }
+          : null,
+        phases_done: phaseRes.produced_phases.length,
+        phases_total: phaseRes.phases.length,
+        all_done: phaseRes.all_done,
+        proposal_error: phaseRes.proposal_error,
+        gates: gateStatus,
+      };
+    }
+    return {
+      slug,
+      title,
+      course_dir: courseDir,
+      overall_status: "chưa_có_brief",
+      gates: emptyGates,
+      summary: emptySummary,
+      lessons: [],
+      cost_rows: [],
+      cost_totals: { calls: 0, measured_calls: 0, tokens: 0, tool_uses: 0, duration_ms: 0, retries: 0 },
+      open_calls: [],
+      lint_checked: runLint,
+      lint_error: null,
+      ...(phaseInfo ? { phase: phaseInfo } : {}),
+    };
+  }
+
+  const scriptsDir = path.join(repoRoot, ".claude", "skills", "course-author", "scripts");
+  const statusResult = getCourseStatus(courseDir, {
+    scriptsDir,
+    runLint,
+    maxCycles,
+    repoRoot,
+    cwd: repoRoot,
+    phase: phaseRes,
+  });
 
   const gates: GateSummary = {
     has_handoff: handoff !== null,
     has_metadata: meta !== null,
     has_brief: fs.existsSync(path.join(courseDir, "brief.json")),
     has_research: fs.existsSync(path.join(courseDir, "research.json")),
-    has_curriculum: curr !== null,
+    has_curriculum: fs.existsSync(path.join(courseDir, "curriculum.json")),
     has_frame: fs.existsSync(path.join(courseDir, "frame.md")),
     has_labels: fs.existsSync(path.join(courseDir, "labels.json")),
     has_final_assignment: fs.existsSync(path.join(courseDir, "final_assignment.json")),
-    curriculum_review:
-      currRev?.verdict === "pass"
-        ? "đạt"
-        : currRev !== null
-          ? "cần_sửa"
-          : "chưa_chạy",
-    course_review:
-      courseRev?.verdict === "pass"
-        ? "đạt"
-        : courseRev !== null
-          ? "cần_sửa"
-          : "chưa_chạy",
+    curriculum_review: statusResult.curriculum_review,
+    course_review: statusResult.course_review,
   };
 
   const logData = analyzeRunLog(courseDir, Date.now());
-  const modules = Array.isArray(curr?.modules) ? curr.modules : [];
-  const validLessonIds = new Set<string>();
-  for (const mod of modules) {
-    const modObj = mod as { lessons?: Array<Record<string, unknown>> };
-    for (const l of modObj.lessons ?? []) {
-      if (typeof l.lesson_id === "string" && l.lesson_id) {
-        validLessonIds.add(l.lesson_id);
-      }
-    }
-  }
+  const lessons: LessonSummary[] = statusResult.lessons.map((l) => ({
+    lesson_id: l.lesson_id,
+    module_id: l.module_id,
+    title: l.title,
+    lesson_type: l.lesson_type,
+    status: l.status,
+    cycles: l.cycles,
+    capped: l.capped,
+    blocking_issues: l.blocking_issues,
+    minor_issues: l.minor_issues,
+    lint_problems: l.lint_problems,
+    review_problems: l.review_problems,
+    next_step: l.next_step,
+  }));
 
-  let lintMap = new Map<string, string[]>();
-  let revLintMap = new Map<string, string[]>();
-  let lintError: string | null = null;
-
-  if (runLint && gates.has_curriculum) {
-    const l1 = parseLintScriptOutput(repoRoot, courseDir, "lesson-lint.mjs", validLessonIds);
-    const l2 = parseLintScriptOutput(repoRoot, courseDir, "review-lint.mjs", validLessonIds);
-    lintMap = l1.map;
-    revLintMap = l2.map;
-    lintError = l1.error ?? l2.error;
-    if (lintError) {
-      throw new Error(lintError);
-    }
-  }
-
-  const lessons: LessonSummary[] = [];
   const summary: StatusCounts = {
-    total: 0,
-    chưa_viết: 0,
-    chờ_kiểm_chứng: 0,
-    chờ_review: 0,
-    cần_sửa: 0,
-    đạt: 0,
-    quá_trần: 0,
+    total: statusResult.summary.total,
+    chưa_viết: statusResult.summary.chưa_viết,
+    chờ_kiểm_chứng: statusResult.summary.chờ_kiểm_chứng,
+    chờ_review: statusResult.summary.chờ_review,
+    cần_sửa: statusResult.summary.cần_sửa,
+    đạt: statusResult.summary.đạt,
+    quá_trần: statusResult.summary.quá_trần,
   };
 
-  for (const mod of modules) {
-    const modObj = mod as { module_id?: string; lessons?: Array<Record<string, unknown>> };
-    const moduleId = modObj.module_id ?? "-";
-    for (const l of modObj.lessons ?? []) {
-      const lessonId = typeof l.lesson_id === "string" ? l.lesson_id : "";
-      if (!lessonId) continue;
-      summary.total += 1;
-
-      const lessonType =
-        typeof l.type === "string"
-          ? l.type
-          : typeof l.lesson_type === "string"
-            ? l.lesson_type
-            : "article";
-      const lessonTitle = typeof l.title === "string" ? l.title : lessonId;
-      const lessonFile = path.join(courseDir, "lessons", `${lessonId}.json`);
-      const verFile = path.join(courseDir, "verification", `${lessonId}.md`);
-      const revFile = path.join(courseDir, "reviews", `${lessonId}.json`);
-
-      const hasLesson = fs.existsSync(lessonFile);
-      const hasVerification = fs.existsSync(verFile);
-      const revJson = readJsonOptional(revFile);
-      const cycles = countReviewRounds(courseDir, lessonId);
-      const lintProblems = lintMap.get(lessonId) ?? [];
-      const reviewProblems = revLintMap.get(lessonId) ?? [];
-
-      const issuesList = Array.isArray(revJson?.issues) ? revJson.issues : [];
-      const blocking = issuesList.filter(
-        (i) => i && typeof i === "object" && (i as { severity?: unknown }).severity === "blocking",
-      ).length;
-      const minor = issuesList.filter(
-        (i) => i && typeof i === "object" && (i as { severity?: unknown }).severity === "minor",
-      ).length;
-
-      const needsRun = (() => {
-        if (!hasLesson) return false;
-        const lj = readJsonOptional(lessonFile);
-        return computeLessonNeedsRun(lj);
-      })();
-
-      let status = "chưa_viết";
-      let nextStep = "Viết bài (Bước 5)";
-      let capped = false;
-
-      if (!hasLesson) {
-        status = "chưa_viết";
-        summary.chưa_viết += 1;
-      } else if ((needsRun && !hasVerification) || lintProblems.length > 0) {
-        status = "chờ_kiểm_chứng";
-        nextStep = "Chạy verify & lint";
-        summary.chờ_kiểm_chứng += 1;
-      } else if (!revJson || reviewProblems.length > 0) {
-        status = "chờ_review";
-        nextStep = "Review bài học (Bước 6)";
-        summary.chờ_review += 1;
-      } else if (revJson.verdict === "pass" && blocking === 0) {
-        status = "đạt";
-        nextStep = "Hoàn tất";
-        summary.đạt += 1;
-      } else if (cycles >= 3) {
-        status = "quá_trần";
-        capped = true;
-        nextStep = "Coordinator xử lý (quá trần 3 vòng)";
-        summary.quá_trần += 1;
-      } else {
-        status = "cần_sửa";
-        nextStep = "Patch lỗi review & verify lại";
-        summary.cần_sửa += 1;
-      }
-
-      lessons.push({
-        lesson_id: lessonId,
-        module_id: moduleId,
-        title: lessonTitle,
-        lesson_type: lessonType,
-        status,
-        cycles,
-        capped,
-        blocking_issues: blocking,
-        minor_issues: minor,
-        lint_problems: lintProblems,
-        review_problems: reviewProblems,
-        next_step: nextStep,
-      });
-    }
-  }
-
-  let overallStatus = "đang_chạy";
-  if (!gates.has_curriculum) {
-    overallStatus = gates.has_brief ? "chưa_có_curriculum" : "chưa_có_brief";
-  } else if (summary.quá_trần > 0) {
-    overallStatus = "có_bài_quá_trần";
-  } else if (summary.total > 0 && summary.đạt === summary.total) {
-    overallStatus = gates.course_review === "đạt" ? "đạt" : "chờ_course_review";
-  } else if (summary.cần_sửa > 0) {
-    overallStatus = "cần_sửa";
-  }
-
-  const phaseRes = resolveCoursePhaseState(repoRoot, slug);
   let phaseInfo: PhaseStatusInfo | undefined;
   if (phaseRes.mode === "phased") {
     let gateStatus: PhaseGateStatus | null = null;
@@ -520,7 +430,7 @@ export function inspectCourse(
     slug,
     title,
     course_dir: courseDir,
-    overall_status: overallStatus,
+    overall_status: statusResult.status,
     gates,
     summary,
     lessons,
@@ -528,7 +438,7 @@ export function inspectCourse(
     cost_totals: logData.costTotals,
     open_calls: logData.openCalls,
     lint_checked: runLint,
-    lint_error: lintError,
+    lint_error: null,
     ...(phaseInfo ? { phase: phaseInfo } : {}),
   };
 }
