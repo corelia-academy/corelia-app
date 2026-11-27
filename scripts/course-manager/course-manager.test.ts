@@ -2814,8 +2814,16 @@ test("T8b: buildAgyArgs enforces step-scoped --settings, drops --dangerously-ski
   const briefHandoffArgs = buildAgyArgs({ model: "gemini-4-hydrogen", effort: "medium" }, "brief", { hasHandoff: true });
   assert.match(briefHandoffArgs[briefHandoffArgs.indexOf("--settings") + 1], /agy-settings-readonly\.json$/);
 
-  const lessonArgs = buildAgyArgs({ model: "gemini-4-hydrogen", effort: "high" }, "lesson:quiz");
-  assert.match(lessonArgs[lessonArgs.indexOf("--settings") + 1], /agy-settings-lesson\.json$/);
+  const videoLessonArgs = buildAgyArgs({ model: "gemini-4-hydrogen", effort: "high" }, "lesson:video");
+  assert.match(videoLessonArgs[videoLessonArgs.indexOf("--settings") + 1], /agy-settings-lesson\.json$/);
+  const quizLessonArgs = buildAgyArgs({ model: "gemini-4-hydrogen", effort: "high" }, "lesson:quiz");
+  assert.match(quizLessonArgs[quizLessonArgs.indexOf("--settings") + 1], /agy-settings-readonly\.json$/);
+  const articleLessonArgs = buildAgyArgs(
+    { model: "gemini-4-hydrogen", effort: "high" },
+    "lesson",
+    { lessonType: "article" },
+  );
+  assert.match(articleLessonArgs[articleLessonArgs.indexOf("--settings") + 1], /agy-settings-readonly\.json$/);
 
   assert.equal(fs.existsSync(path.join(REPO_ROOT, "scripts/course-manager/agy-settings-research.json")), false);
 

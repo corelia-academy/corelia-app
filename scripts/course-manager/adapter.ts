@@ -119,8 +119,18 @@ export function getStepCapability(
   if (!entry) {
     throw new Error(`Không có cấu hình capability cho bước '${stepKey}'.`);
   }
+  let allowed = entry.allowed;
+  if (key === "lesson") {
+    const stepLower = stepKey.trim().toLowerCase();
+    const effectiveLessonType =
+      options?.lessonType?.trim().toLowerCase() ||
+      (stepLower.startsWith("lesson:") ? stepLower.slice("lesson:".length).trim() : "");
+    if (effectiveLessonType && effectiveLessonType !== "video") {
+      allowed = [...BASE_TOOLS];
+    }
+  }
   return {
-    allowed: entry.allowed,
+    allowed,
     required: entry.required(options),
   };
 }
