@@ -4,6 +4,7 @@ import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { EditProfileModal } from "./EditProfileModal";
 import { updateProfileForUser } from "@/lib/profile";
+import { queryClient } from "@/lib/queryClient";
 import { toast } from "sonner";
 
 const refreshProfile = vi.fn(async () => undefined);
@@ -28,6 +29,7 @@ vi.mock("@/stores/authStore", () => {
   return { useAuth: () => value };
 });
 vi.mock("@/lib/profile", () => ({ updateProfileForUser: vi.fn() }));
+vi.mock("@/features/profiles/publicProfileQueries", () => ({ publicProfileKeys: { all: ["public-profiles"] } }));
 vi.mock("@/lib/queryClient", () => ({ queryClient: { invalidateQueries: vi.fn(async () => undefined) } }));
 vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
 
@@ -72,6 +74,7 @@ describe("edit profile modal", () => {
       { full_name: "Admin Local", bio: null, website: null },
     );
     expect(refreshProfile).toHaveBeenCalled();
+    expect(queryClient.invalidateQueries).toHaveBeenCalledWith({ queryKey: ["public-profiles"] });
     expect(onOpenChange).toHaveBeenCalledWith(false);
     expect(toast.success).toHaveBeenCalledWith("profile.success.updated");
   });

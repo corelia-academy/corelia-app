@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { act } from "react";
 import { createRoot } from "react-dom/client";
-import { QueryClient, QueryClientProvider, queryOptions } from "@tanstack/react-query";
+import { keepPreviousData, QueryClient, QueryClientProvider, queryOptions } from "@tanstack/react-query";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { UserProfileProjectsSection } from "./UserProfileProjectsSection";
 import type { PublicProfile } from "@/types/database";
@@ -23,7 +23,8 @@ vi.mock("@/features/projects/projectSaveQueries", () => ({
 }));
 vi.mock("@/features/projects/projectQueries", () => ({
   publicProjectEntriesByIdsQueryOptions: (ids: string[]) =>
-    queryOptions({ queryKey: ["t", "entries", ids.length], queryFn: async () => (ids.length ? saved : []), enabled: ids.length > 0 }),
+    // keepPreviousData như query thật
+    queryOptions({ queryKey: ["t", "entries", ids.length], queryFn: async () => (ids.length ? saved : []), enabled: ids.length > 0, placeholderData: keepPreviousData }),
   publicProjectTeamsQueryOptions: () => queryOptions({ queryKey: ["t", "teams"], queryFn: async () => ({}) }),
 }));
 vi.mock("@/features/projects/projectSocialQueries", () => ({
@@ -88,5 +89,17 @@ describe("UserProfileProjectsSection", () => {
     const section = owner.querySelector('section[aria-label="userProfile.projects.saved"]')!;
     expect(section.textContent).toContain("userProfile.projects.savedEmpty");
     expect(titles(section)).toHaveLength(0);
+  });
+
+  it("drops the cards once the owner has no saved project left", async () => {
+    const owner = await render(true);
+    const section = owner.querySelector('section[aria-label="userProfile.projects.saved"]')!;
+    expect(titles(section)).toHaveLength(4);
+    state.savedIds = [];
+    // Bất kỳ lần render lại nào cũng đọc danh sách mã đã lưu mới
+    await act(async () => [...section.querySelectorAll("button")].find((b) => b.textContent === "userProfile.xpHistory.viewAll")!.click());
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 60)); });
+    expect(titles(section)).toHaveLength(0);
+    expect(section.textContent).toContain("userProfile.projects.savedEmpty");
   });
 });
