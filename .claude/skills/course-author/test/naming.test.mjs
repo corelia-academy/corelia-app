@@ -383,3 +383,18 @@ test("T7: lesson-lint nhận Part AA, Bài 1 hợp lệ trong labels.json và ch
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("N-05: Lint từ chối tiền tố thao tác UI (Điền ...) và chi tiết số thứ tự ví dụ hẹp (ở lượt hai)", () => {
+  const curr = loadFixtureCurriculum();
+  curr.modules[0].lessons[0].title = "Điền logic tính token và cắt lịch sử";
+  const p1 = lintCurriculumData(curr, { videos: [] });
+  assert.ok(p1.some((p) => p.includes("L1-1") && p.includes("thao-tác-ui-tiêu-đề")));
+
+  curr.modules[0].lessons[0].title = "Vì sao LLM quên hội thoại ở lượt hai";
+  const p2 = lintCurriculumData(curr, { videos: [] });
+  assert.ok(p2.some((p) => p.includes("L1-1") && p.includes("ví-dụ-cố-định-tiêu-đề")));
+
+  curr.modules[0].lessons[0].title = "Cách LLM API xử lý hội thoại stateless";
+  const p3 = lintCurriculumData(curr, { videos: [] });
+  assert.equal(p3.some((p) => p.includes("L1-1") && (p.includes("thao-tác-ui-tiêu-đề") || p.includes("ví-dụ-cố-định-tiêu-đề"))), false);
+});

@@ -14,6 +14,8 @@ export const MAX_LESSON_TITLE_LENGTH = MAX_LESSON_TITLE_CHARS;
 
 export const LABEL_COLON_REGEX = /^[^:]{1,40}:\s/;
 export const BRACKET_TAG_REGEX = /^\[.*?\]/;
+export const UI_ACTION_PREFIX_REGEX = /^(?:Điền|Chọn đáp án|Khoanh|Nối ô|Làm bài)(?![\p{L}\p{N}_])(?:\s|$|[:\-–—])/iu;
+export const EXAMPLE_ORDINAL_REGEX = /(?<![\p{L}\p{N}_])(?:ở|tại|sau|trước)\s+(?:lượt|bước|vòng|lần|ca)\s+(?:hai|ba|tư|bốn|năm|nhất|thứ\s+\d+|\d+)(?![\p{L}\p{N}_])/iu;
 export const NUMBERING_MODULE_REGEX = /^(?:Module|Chương|Phần)\s*\d+|^\d+[\.:\-–—]/i;
 export const NUMBERING_LESSON_REGEX = /^(?:Bài|Lesson)\s*\d+|^(?:Bài|Lesson|L\d+[\-.]\d+)\s*[:\-–—\d]+|^\d+[\.:\-–—]|^\d+\.\d+[\.:\-–—]/i;
 
@@ -227,6 +229,20 @@ export function lintCurriculumData(curriculum, research, options = {}) {
               l.lesson_id,
               "đánh-số-tiêu-đề",
               `tiêu đề lesson "${lTitle}" không được chứa tiền tố đánh số (UI đã hiển thị vị trí bài học)`,
+            );
+          }
+          if (UI_ACTION_PREFIX_REGEX.test(lTitle)) {
+            add(
+              l.lesson_id,
+              "thao-tác-ui-tiêu-đề",
+              `tiêu đề lesson "${lTitle}" mở đầu bằng thao tác làm bài trên UI (nêu cơ chế/năng lực thay cho "Điền ...", "Khoanh ...")`,
+            );
+          }
+          if (EXAMPLE_ORDINAL_REGEX.test(lTitle)) {
+            add(
+              l.lesson_id,
+              "ví-dụ-cố-định-tiêu-đề",
+              `tiêu đề lesson "${lTitle}" gắn cứng số thứ tự ví dụ hẹp vào tên bài (đưa vào mô tả thay cho tiêu đề)`,
             );
           }
           if (usedLessonTitles.has(lTitle)) {

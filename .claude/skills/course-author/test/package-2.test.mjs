@@ -137,12 +137,12 @@ test("AC2.4: bảng Các bước và bảng Model trong SKILL.md nhất quán v�
 
   // Kiểm tra chế độ 1 model hydrogen với effort đồng bộ P-01 (ngoại lệ research qua claude xhigh)
   assert.match(skillContent, /Chế độ 1 model \(`hydrogen`\)/);
-  assert.match(skillContent, /\| Bước 2: research \| `haiku` \(`claude`\) \| `xhigh` \|/);
-  assert.match(skillContent, /\| Bước 3: curriculum \| `hydrogen` \| `high` \|/);
-  assert.match(skillContent, /\| Bước 5: viết lesson \| `hydrogen` \| `high` \|/);
-  assert.match(skillContent, /\| Bước 5 \(Tầng 2\): chạy kiểm chứng \(`## Tầng 2` trong `verification\/<id>\.md`\) \| `hydrogen` \| `medium` \|/);
-  assert.match(skillContent, /\| Bước 6: review lesson \| `hydrogen` \| `high` \|/);
-  assert.match(skillContent, /\| Bước 7: review cấp khóa \| `hydrogen` \| `high` \|/);
+  assert.match(skillContent, /\| Bước 2: research \| `claude` \/ `haiku` \| `xhigh` \|/);
+  assert.match(skillContent, /\| Bước 3: curriculum \| `agy` \/ `hydrogen` \| `high` \|/);
+  assert.match(skillContent, /\| Bước 5: viết lesson \| `agy` \/ `hydrogen` \| `high` \|/);
+  assert.match(skillContent, /\| Bước 5 \(Tầng 2\): chạy kiểm chứng \(`## Tầng 2` trong `verification\/<id>\.md`\) \| Child Tầng 2 \| `medium` \|/);
+  assert.match(skillContent, /\| Bước 6: review lesson \| `agy` \/ `hydrogen` \| `high` \|/);
+  assert.match(skillContent, /\| Bước 7: review cấp khóa \| `agy` \/ `hydrogen` \| `high` \|/);
 });
 
 test("Edge case 2.3: course-digest thoát mã 1 khi curriculum có lesson thiếu", () => {

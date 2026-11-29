@@ -32,16 +32,26 @@ Outcome dạng "tự viết/tự làm trọn vẹn" mà nền tảng chỉ kiể
   - Không chứa mẫu nhãn kèm dấu hai chấm ở đầu (`^[^:]{1,40}:\s`).
   - Không trùng tên với bất kỳ module nào khác trong toàn khóa.
 - **Tên lesson (`lesson.title`)**:
-  - Nêu việc người học làm được hoặc tình huống bài giải quyết.
-  - Viết hoa kiểu câu tiếng Việt (sentence case: chỉ viết hoa chữ cái đầu và danh từ riêng), thuật ngữ tiếng Anh giữ nguyên cách viết chuẩn (ví dụ "Kiểm tra quyền với Ownable", không viết hoa mọi từ).
-  - Không dùng mã định danh (như SWC-115, tên detector) trừ khi bài dạy chính mã đó.
-  - Trần độ dài tối đa 60 ký tự (`MAX_LESSON_TITLE_CHARS = 60`, mặc định chưa hiệu chỉnh).
-  - Không chứa mẫu nhãn rồi dấu hai chấm ở đầu tên (`^[^:]{1,40}:\s`, ví dụ "Trắc nghiệm đánh giá: ...", "Bẫy Phishing SWC-115: ...").
-  - Không chứa tiền tố bị cấm ở đầu tên (các nhãn `formats` đọc từ `src/locales/vi/courses.json`: "Bài đọc", "Video", "Trắc nghiệm", "Thực hành", "Bài tập code", cộng thêm "Quiz", "Bài kiểm tra", "Tự kiểm", "Tình huống"). UI đã hiển thị badge định dạng bài học.
-  - Không chứa tiền tố đánh số (không viết "Bài 1:", "Bài 1 -", "Lesson 1:", "L1-1:", "1.", "1.1."). UI đã hiển thị vị trí bài học.
+  - Súc tích, tự nhiên theo **chủ đề/cơ chế + việc người học làm chủ được** (tối đa 60 ký tự, `MAX_LESSON_TITLE_CHARS = 60`).
+  - Mỗi tiêu đề chỉ giữ **một trọng tâm rõ ràng**, không nhồi 2–3 chủ đề rời nhau bằng `,` hay `"và"` (chỉ dùng `"và"` khi hai vế là một cặp khái niệm/cơ chế gắn liền của đúng một bài, như *"Tách stdout và stderr..."*).
+  - **Không dùng động từ thao tác UI hay công thức rập khuôn theo loại bài:** cấm mở đầu bằng `"Điền ..."`, `"Chọn đáp án ..."`, `"Khoanh ..."`, `"Nối ô ..."`, `"Làm bài ..."`, `"Ôn lại ..."`. Mô tả bằng năng lực/cơ chế kỹ thuật chứ không lộ hình thức điền khuyết hay trắc nghiệm.
+  - **Không gắn chi tiết hay con số hẹp của ví dụ mở bài lên tiêu đề** khi quy tắc áp dụng tổng quát (cấm đặt kiểu *"Vì sao ... ở lượt hai"*, *"Xử lý đơn ORD-101"* hay *"trong ca 2"* — ví dụ cụ thể đặt trong `description` và mở bài).
+  - **Thuật ngữ chuẩn giới phát triển dùng (`references/writing.md`):** giữ nguyên tên/thuật ngữ tiếng Anh chuẩn (`LLM`, `API`, `request`, `prompt`, `token`, `SSE`, `tool call`, `agent`, `workflow`), viết hoa kiểu câu tiếng Việt (`sentence case`: chỉ viết hoa chữ cái đầu và danh từ riêng). Không dịch cứng sang `"mô hình"` (khi chỉ `LLM`), `"lời gọi ..."` (dùng `"gọi API"` hoặc `"request"`), `"duyệt mù"`.
+  - Không dùng mã định danh nội bộ (như SWC-115, tên detector) trừ khi bài dạy chính mã đó.
+  - Không chứa mẫu nhãn rồi dấu hai chấm ở đầu tên (`^[^:]{1,40}:\s`, ví dụ `"Trắc nghiệm đánh giá: ..."`, `"Bẫy Phishing SWC-115: ..."`).
+  - Không chứa tiền tố bị cấm ở đầu tên (các nhãn `formats` đọc từ `src/locales/vi/courses.json`: `"Bài đọc"`, `"Video"`, `"Trắc nghiệm"`, `"Thực hành"`, `"Bài tập code"`, cộng thêm `"Quiz"`, `"Bài kiểm tra"`, `"Tự kiểm"`, `"Tình huống"`). UI đã hiển thị badge định dạng bài học.
+  - Không chứa tiền tố đánh số (không viết `"Bài 1:"`, `"Bài 1 -"`, `"Lesson 1:"`, `"L1-1:"`, `"1."`, `"1.1."`). UI đã hiển thị vị trí bài học.
   - Không dùng mẫu nhãn gắn trong ngoặc vuông (như `[Lý thuyết]`, `[Thực hành]`, `[Video]`).
   - Không trùng tên với bất kỳ lesson nào khác trong toàn khóa (mỗi bài có tiêu đề phân biệt duy nhất).
   - Tiêu đề trong file bài học (`lessons/<lesson_id>.json`) phải khớp chính xác với `curriculum.json`.
+
+  | Tên xấu (cấm) | Vì sao sai | Tên đạt chuẩn (nên đặt) |
+  |---|---|---|
+  | `Vì sao mô hình quên hội thoại ở lượt hai` | Đóng cứng số `"lượt hai"` sai phạm vi, dịch `"mô hình"` cứng | `Cách LLM API xử lý hội thoại stateless` |
+  | `Điền logic tính token và cắt lịch sử` | Lộ thao tác UI (`Điền`) | `Cắt ngắn lịch sử hội thoại theo ngưỡng token` |
+  | `Chạy lời gọi Responses API đầu tiên` | Dịch cứng `API call` thành `"lời gọi"` | `Gửi request đầu tiên tới Responses API` |
+  | `Kiểm tra refusal, incomplete và quy tắc code` | Nhồi 3 ý rời vào 1 tiêu đề | `Xử lý refusal và phản hồi bị cắt ngắn` |
+  | `Phát hiện lỗi vòng lặp agent và duyệt mù tool` | Dịch word-by-word (`duyệt mù`), nhồi 2 vế | `Chẩn đoán lỗi vòng lặp và duyệt tool của agent` |
 
 ## Flow trong module
 
