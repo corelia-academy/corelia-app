@@ -8,6 +8,7 @@ import { Button } from "@/components/ui/button";
 import { Field } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Modal } from "@/components/ui/modal";
+import { publicProfileKeys } from "@/features/profiles/publicProfileQueries";
 import { updateProfileForUser } from "@/lib/profile";
 import { PROFILE_NAME_MAX_LENGTH } from "@/lib/profileName";
 import { queryClient } from "@/lib/queryClient";
@@ -82,6 +83,8 @@ export function EditProfileModal({
       });
       await refreshProfile(user);
       void queryClient.invalidateQueries({ queryKey: ["xp"] });
+      // "Xem như khách" đọc hồ sơ công khai từ cache này
+      void queryClient.invalidateQueries({ queryKey: publicProfileKeys.all });
       setConfirmOpen(false);
       onOpenChange(false);
       toast.success(tAccount("profile.success.updated"));
