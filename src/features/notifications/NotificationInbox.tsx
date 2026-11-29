@@ -211,7 +211,7 @@ export function NotificationInbox({ compact = false, drawer = false, onNavigate,
         </div>
       ) : (
         <div className="flex flex-wrap items-center gap-2 border-b border-border-subtle p-3">
-          <Button type="button" size="small" variant="cta" hierarchy={unread ? "tertiary" : "secondary"} aria-pressed={!unread} onClick={() => setUnread(false)}>{t("notifications.all")}</Button><Button type="button" size="small" variant="cta" hierarchy={unread ? "secondary" : "tertiary"} aria-pressed={unread} onClick={() => setUnread(true)}>{t("notifications.unread")}</Button>
+          <Button type="button" size="small" variant="cta" hierarchy={unread ? "tertiary" : "secondary"} className="px-xl" aria-pressed={!unread} onClick={() => setUnread(false)}>{t("notifications.all")}</Button><Button type="button" size="small" variant="cta" hierarchy={unread ? "secondary" : "tertiary"} className="px-xl" aria-pressed={unread} onClick={() => setUnread(true)}>{t("notifications.unread")}</Button>
           <Button type="button" size="xsmall" variant="cta" hierarchy="tertiary" disabled={markingAllRead} onClick={() => markAllRead()}>{t("notifications.markAllRead")}</Button>
         </div>
       )}
@@ -416,7 +416,7 @@ export function NotificationInbox({ compact = false, drawer = false, onNavigate,
                       {n.group_key ? <SocialFollowAction notification={n} /> : null}
                       {isInvite || isCoInstructorInvite ? (
                         !resolved ? (
-                          <div className="mt-2 flex flex-wrap gap-2">
+                          <div className="mt-2 flex flex-wrap gap-lg">
                             <Button
                               type="button"
                               size="small"

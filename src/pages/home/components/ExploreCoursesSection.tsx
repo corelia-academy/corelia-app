@@ -64,7 +64,7 @@ export function ExploreCoursesSection({
           nativeButton={false}
           variant="cta" hierarchy="tertiary"
           size="small"
-          className="-mr-2 px-1 py-1.5 capitalize"
+          className="capitalize"
         >
           {t("home.sections.seeAll")}
         </Button>
