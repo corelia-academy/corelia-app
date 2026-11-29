@@ -31,7 +31,12 @@ export function UserProfileProjectsSection({ profile, isSelf = false }: { profil
   const savedIdsQuery = useQuery(mySavedProjectIdsQueryOptions(user?.id, isSelf));
   const savedIds = useMemo(() => savedIdsQuery.data ?? [], [savedIdsQuery.data]);
   const savedEntriesQuery = useQuery(publicProjectEntriesByIdsQueryOptions(isSelf ? savedIds : [], locale));
-  const savedItems = useMemo(() => (isSelf ? savedEntriesQuery.data ?? [] : []), [isSelf, savedEntriesQuery.data]);
+  // Lọc theo savedIds: query thẻ giữ dữ liệu cũ (keepPreviousData) nên dự án vừa bỏ lưu vẫn còn trong data
+  const savedItems = useMemo(() => {
+    if (!isSelf) return [];
+    const ids = new Set(savedIds);
+    return (savedEntriesQuery.data ?? []).filter(({ project }) => ids.has(project.id));
+  }, [isSelf, savedIds, savedEntriesQuery.data]);
   const savedLoading = savedIdsQuery.isPending || (savedIds.length > 0 && savedEntriesQuery.isPending);
 
   const projectIds = useMemo(() => [...items.map((project) => project.id), ...savedItems.map(({ project }) => project.id)], [items, savedItems]);
