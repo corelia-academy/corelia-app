@@ -2484,8 +2484,16 @@ test("T8a: buildClaudeArgs enforces per-step allowlist, keeps disallowedTools, a
     "Bash(deno run -A --no-config scripts/studio/youtube-captions.ts:*)",
   ]);
   assert.deepEqual(
-    readAllowedToolsFlag(buildClaudeArgs({ model: "haiku" }, "lesson:quiz")),
+    readAllowedToolsFlag(buildClaudeArgs({ model: "haiku" }, "lesson:video")),
     lessonTools,
+  );
+  assert.deepEqual(
+    readAllowedToolsFlag(buildClaudeArgs({ model: "haiku" }, "lesson:quiz")),
+    ["Read", "Glob", "Grep"],
+  );
+  assert.deepEqual(
+    readAllowedToolsFlag(buildClaudeArgs({ model: "haiku" }, "lesson", { lessonType: "article" })),
+    ["Read", "Glob", "Grep"],
   );
   assert.ok(!lessonTools.includes("Bash"));
 
