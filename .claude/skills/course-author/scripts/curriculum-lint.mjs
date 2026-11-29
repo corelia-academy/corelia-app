@@ -7,10 +7,13 @@ import { fileURLToPath } from "node:url";
 export const MAX_VIDEOS_PER_MODULE = 1;
 export const MAX_VIDEO_SEGMENT_SECONDS = 720;
 export const MAX_FULL_VIDEO_SECONDS = 900;
+export const MAX_COURSE_TITLE_CHARS = 45;
 export const MAX_LESSON_TITLE_CHARS = 60; // mặc định chưa hiệu chỉnh
 export const MAX_MODULE_TITLE_CHARS = 50; // mặc định chưa hiệu chỉnh
 export const MAX_MODULE_TITLE_LENGTH = MAX_MODULE_TITLE_CHARS;
 export const MAX_LESSON_TITLE_LENGTH = MAX_LESSON_TITLE_CHARS;
+
+export const COURSE_COLON_LIST_REGEX = /^[^:]{1,45}:\s*[^,]+,\s*/u;
 
 export const LABEL_COLON_REGEX = /^[^:]{1,40}:\s/;
 export const BRACKET_TAG_REGEX = /^\[.*?\]/;
@@ -68,6 +71,27 @@ export function lintCurriculumData(curriculum, research, options = {}) {
 
   // A-08: Chỉ áp dụng luật mental_model khi brief.mental_models có giá trị
   const brief = options?.brief;
+  if (typeof brief?.title === "string") {
+    const cTitle = brief.title.trim();
+    if (cTitle.length === 0) {
+      add("course", "tiêu-đề-khóa-rỗng", "khóa học có tiêu đề rỗng");
+    } else {
+      if (cTitle.length > MAX_COURSE_TITLE_CHARS) {
+        add(
+          "course",
+          "độ-dài-tiêu-đề-khóa",
+          `tiêu đề khóa dài ${cTitle.length} ký tự (tối đa ${MAX_COURSE_TITLE_CHARS})`,
+        );
+      }
+      if (COURSE_COLON_LIST_REGEX.test(cTitle)) {
+        add(
+          "course",
+          "liệt-kê-tiêu-đề-khóa",
+          `tiêu đề khóa "${cTitle}" liệt kê danh sách sau dấu hai chấm (gọi thẳng tên vai trò/chủ đề cốt lõi)`,
+        );
+      }
+    }
+  }
   const mentalModels = Array.isArray(brief?.mental_models)
     ? brief.mental_models.filter((m) => typeof m === "string" && m.trim().length > 0)
     : [];

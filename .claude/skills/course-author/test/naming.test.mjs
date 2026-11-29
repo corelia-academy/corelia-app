@@ -398,3 +398,17 @@ test("N-05: Lint từ chối tiền tố thao tác UI (Điền ...) và chi ti�
   const p3 = lintCurriculumData(curr, { videos: [] });
   assert.equal(p3.some((p) => p.includes("L1-1") && (p.includes("thao-tác-ui-tiêu-đề") || p.includes("ví-dụ-cố-định-tiêu-đề"))), false);
 });
+
+test("N-06: Lint kiểm tra brief.title ngắn gọn (<= 45 ký tự và không liệt kê X: A, B, C)", () => {
+  const curr = loadFixtureCurriculum();
+  const longBad = lintCurriculumData(curr, { videos: [] }, {
+    brief: { title: "Kỹ sư AI Thực chiến: LLM API, Tool Calling, RAG, AI Coding và Vận hành" },
+  });
+  assert.ok(longBad.some((p) => p.includes("độ-dài-tiêu-đề-khóa")));
+  assert.ok(longBad.some((p) => p.includes("liệt-kê-tiêu-đề-khóa")));
+
+  const good = lintCurriculumData(curr, { videos: [] }, {
+    brief: { title: "AI Engineer: Thiết kế & Vận hành" },
+  });
+  assert.equal(good.some((p) => p.includes("tiêu-đề-khóa")), false);
+});
