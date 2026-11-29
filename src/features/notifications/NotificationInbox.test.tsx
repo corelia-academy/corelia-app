@@ -100,4 +100,16 @@ describe("notification history", () => {
   expect(view.container.querySelector('[data-slot="skeleton"]')).toBeNull();
   await view.cleanup();
  });
+ it("spaces the invite actions 12px apart", async () => {
+  state.invite.mockResolvedValue({ p1: { projectTitle: "Pact", projectSlug: "pact", logoUrl: null, hackathonTitle: null, hackathonHref: null } });
+  state.query.mockResolvedValue({ unread_count: 1, items: [{
+   id: "invite", user_id: "me", type: "project_collaboration_invite", group_key: null,
+   activity_at: "2026-10-13T00:00:00Z", created_at: "2026-10-13T00:00:00Z", read_at: null, resolved_at: null,
+   payload: { invite_id: "i1", project_id: "p1" },
+  }] });
+  const view = await mount();
+  const accept = [...view.container.querySelectorAll("button")].find(el => el.textContent === i18n.t("header.accept", { ns: "common" }))!;
+  expect(accept.parentElement!.classList.contains("gap-lg")).toBe(true);
+  await view.cleanup();
+ });
 });
