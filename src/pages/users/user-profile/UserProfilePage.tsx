@@ -94,7 +94,7 @@ function ProfileCount({
   ariaLabel: string;
   onClick?: () => void;
 }) {
-  if (!onClick) return <span className="px-md text-cta-small font-cta text-foreground">{label}</span>;
+  if (!onClick) return <span className="px-xs text-cta-small font-cta text-foreground">{label}</span>;
   return (
     <Button type="button" variant="cta" hierarchy="tertiary" size="xsmall" onClick={onClick} aria-label={ariaLabel}>
       {label}
@@ -316,7 +316,7 @@ export default function UserProfileLayout() {
                 <DropdownMenuTrigger
                   render={
                     <Button type="button" variant="cta" hierarchy="tertiary" size="small" iconOnly className="-mb-2 mt-1 min-[520px]:hidden" aria-label={t("userProfile.actions.more")}>
-                      <DotsThree aria-hidden weight="bold" className="size-5" />
+                      <DotsThree aria-hidden weight="bold" />
                     </Button>
                   }
                 />
@@ -355,7 +355,7 @@ export default function UserProfileLayout() {
                   <h1 data-profile-title className="text-heading-large font-display text-foreground [overflow-wrap:anywhere]">
                     {profileTitle(profile)}
                   </h1>
-                  {renderCounts("-ml-[9px] mt-3 flex md:hidden")}
+                  {renderCounts("-ml-xs mt-3 flex md:hidden")}
                   {bio ? (
                     <p className="mt-2 max-w-[499px] text-body-large font-body text-foreground-subtle [overflow-wrap:anywhere]">
                       {bio}
@@ -383,7 +383,7 @@ export default function UserProfileLayout() {
                     onClick={() => setPreviewAsGuest(!previewAsGuest)}
                     aria-label={previewAsGuest ? t("userProfile.actions.exitPreview") : undefined}
                     className={previewAsGuest
-                      ? "fixed right-2 top-20 z-50 max-w-[calc(100vw-1rem)] gap-1 border-primary bg-surface-base px-2 text-xs text-primary shadow-lg hover:bg-primary/10 hover:text-primary sm:right-3"
+                      ? "fixed right-2 top-20 z-50 max-w-[calc(100vw-1rem)] gap-1 border border-primary bg-surface-base px-2 text-xs text-primary shadow-lg hover:bg-primary/10 hover:text-primary sm:right-3"
                       : "text-foreground-muted"
                     }
                   >
@@ -395,7 +395,7 @@ export default function UserProfileLayout() {
                         </span>
                       </>
                     ) : (
-                      <><Eye className="mr-2 size-4" aria-hidden /> {t("userProfile.actions.previewAsGuest", "Xem tư cách khách")}</>
+                      <><Eye className="size-4" aria-hidden />{t("userProfile.actions.previewAsGuest", "Xem tư cách khách")}</>
                     )}
                   </Button>
                 ) : null}

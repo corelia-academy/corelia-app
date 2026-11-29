@@ -115,7 +115,7 @@ export function OcBadgesByScopeTabs({
             hierarchy={tab === x.key ? "primary" : "tertiary"}
             size="small"
             className={cn(
-              "rounded-full",
+              "rounded-full px-xl",
               tab === x.key ? "" : "text-foreground-muted",
             )}
             onClick={() => setTab(x.key)}
