@@ -42,10 +42,10 @@
 }
 .public-ui .public-content [data-hackathon-overview-body] li { line-height: 1.4; }
 .public-ui .public-content .shadow-card { box-shadow: none; }
-.public-ui .public-content :is(button:not([data-hackathon-share]):not([data-hackathon-control]), select, input:not([type=checkbox]):not([type=radio])) { min-height: 44px; }
+.public-ui .public-content :is(button:not([data-slot=button]):not([data-hackathon-share]):not([data-hackathon-control]), select, input:not([type=checkbox]):not([type=radio])) { min-height: 44px; }
 .public-ui [data-sidebar=menu-button] { min-height: 44px; }
 .public-ui [data-sidebar=menu-button][data-active=true] { box-shadow: none; }
-.public-ui :is(a, button, input:not([data-slot="input"]), select, summary):focus-visible { outline: 2px solid var(--primary); outline-offset: 3px; }
+.public-ui :is(a:not([data-slot="button"]), button:not([data-slot="button"]), input:not([data-slot="input"]), select, summary):focus-visible { outline: 2px solid var(--primary); outline-offset: 3px; }
 .public-ui .public-content [role=tablist] { max-width: 100%; overflow-x: auto; }
 .public-ui .public-content :is(input, select) { min-width: 0; }
 @media (min-width: 640px) {
@@ -86,7 +86,6 @@
 }
 
 .public-ui .public-content h2 { font-size: 22px; }
-.public-ui .public-content [data-slot=button]:not([data-hackathon-share]):not([data-hackathon-control]) { min-height: 44px; }
 .public-ui .public-content [data-slot=card] { box-shadow: none; }
 .public-ui .public-content :is(article, section) { min-width: 0; }
 .public-ui .public-content .prose { max-width: 720px; overflow-wrap: anywhere; }
@@ -99,8 +98,8 @@
 .public-status :is(h1, h2) { font-family: var(--font-display); letter-spacing: -0.025em; line-height: 1.25; }
 .public-status h1 { font-size: 28px; }
 .public-status [data-slot=card] { box-shadow: none; border-radius: 16px; }
-.public-status :is(button, input:not([type=checkbox]):not([type=radio])) { min-height: 44px; }
-.public-status :is(a, button, input):focus-visible { outline: 2px solid var(--primary); outline-offset: 3px; }
+.public-status :is(button:not([data-slot=button]), input:not([type=checkbox]):not([type=radio])) { min-height: 44px; }
+.public-status :is(a:not([data-slot=button]), button:not([data-slot=button]), input):focus-visible { outline: 2px solid var(--primary); outline-offset: 3px; }
 
 .public-ui .public-content article[role=link] { border-radius: 16px; }
 .public-ui .public-content article[role=link] > div:last-child { padding: 20px; }
