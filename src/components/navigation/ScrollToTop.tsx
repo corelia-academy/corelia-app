@@ -4,6 +4,9 @@ import { useLocation } from "react-router";
 export function ScrollToTop() {
   const location = useLocation();
   const prevRef = useRef<{ pathname: string; hash: string } | null>(null);
+  const hasScrollTarget = Boolean(
+    (location.state as { scrollTo?: string } | null)?.scrollTo,
+  );
 
   useEffect(() => {
     const prev = prevRef.current;
@@ -11,6 +14,18 @@ export function ScrollToTop() {
       pathname: location.pathname,
       hash: location.hash,
     };
+
+    if (
+      prev &&
+      prev.pathname === location.pathname &&
+      prev.hash === location.hash
+    ) {
+      return;
+    }
+
+    if (hasScrollTarget) {
+      return;
+    }
 
     const componentPathRe = /^\/components(?:\/[^/]+)?$/;
     const componentDetailPathRe = /^\/components\/[^/]+$/;
@@ -48,7 +63,7 @@ export function ScrollToTop() {
     }
 
     window.scrollTo({ top: 0, behavior: "smooth" });
-  }, [location.pathname, location.hash]);
+  }, [location.pathname, location.hash, hasScrollTarget]);
 
   return null;
 }

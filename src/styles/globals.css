@@ -1903,7 +1903,7 @@
 
 [data-scroll-highlight="true"] {
   outline: 2px solid var(--color-primary);
-  outline-offset: 2px;
+  outline-offset: 8px;
   animation: scrollTargetPulse 1.2s ease-out 1;
 }
 

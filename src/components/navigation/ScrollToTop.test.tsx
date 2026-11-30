@@ -93,4 +93,28 @@ describe("ScrollToTop", () => {
     await act(async () => root.unmount());
     container.remove();
   });
+
+  it("skips scrolling to top when navigation carries a scrollTo target", async () => {
+    const scrollTo = vi.spyOn(window, "scrollTo").mockImplementation(() => undefined);
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+
+    await act(async () => {
+      root.render(
+        <MemoryRouter
+          initialEntries={[
+            { pathname: "/account/settings", state: { scrollTo: "connected-github" } },
+          ]}
+        >
+          <ScrollToTop />
+        </MemoryRouter>,
+      );
+    });
+
+    expect(scrollTo).not.toHaveBeenCalled();
+
+    await act(async () => root.unmount());
+    container.remove();
+  });
 });

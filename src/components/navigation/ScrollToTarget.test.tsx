@@ -17,7 +17,7 @@ async function renderAt(state: { scrollTo: string } | undefined) {
 
   await act(async () => {
     root.render(
-      <MemoryRouter initialEntries={[{ pathname: "/account/profile", state }]}>
+      <MemoryRouter initialEntries={[{ pathname: "/account/settings", state }]}>
         <ScrollToTarget />
         <div id="connected-github" tabIndex={-1} />
       </MemoryRouter>,

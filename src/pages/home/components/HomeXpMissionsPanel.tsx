@@ -37,7 +37,7 @@ type MissionRow = {
   getTarget: (ctx: MissionContext) => MissionTarget;
 };
 
-const ACCOUNT_PROFILE = "/account/profile";
+const ACCOUNT_SETTINGS = "/account/settings";
 const toRecentCourse = ({ recentCoursePath }: MissionContext): MissionTarget => ({
   to: recentCoursePath ?? "/courses",
 });
@@ -57,25 +57,25 @@ const missions: MissionRow[] = [
     id: "ocidConnected",
     repeatable: false,
     statusKey: "ocidConnected",
-    getTarget: () => ({ to: ACCOUNT_PROFILE, scrollTo: "connect-ocid" }),
+    getTarget: () => ({ to: ACCOUNT_SETTINGS, scrollTo: "connect-ocid" }),
   },
   {
     id: "githubConnected",
     repeatable: false,
     statusKey: "githubConnected",
-    getTarget: () => ({ to: ACCOUNT_PROFILE, scrollTo: "connected-github" }),
+    getTarget: () => ({ to: ACCOUNT_SETTINGS, scrollTo: "connected-github" }),
   },
   {
     id: "ethereumWallet",
     repeatable: false,
     statusKey: "ethereumWallet",
-    getTarget: () => ({ to: ACCOUNT_PROFILE, scrollTo: "connected-ethereum" }),
+    getTarget: () => ({ to: ACCOUNT_SETTINGS, scrollTo: "connected-ethereum" }),
   },
   {
     id: "solanaWallet",
     repeatable: false,
     statusKey: "solanaWallet",
-    getTarget: () => ({ to: ACCOUNT_PROFILE, scrollTo: "connected-solana" }),
+    getTarget: () => ({ to: ACCOUNT_SETTINGS, scrollTo: "connected-solana" }),
   },
 ];
 

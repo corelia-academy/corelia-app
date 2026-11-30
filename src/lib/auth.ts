@@ -137,7 +137,7 @@ export async function getConnectedIdentities() {
 export async function connectAccountIdentity(provider: "github" | "google") {
   const { error } = await supabase.auth.linkIdentity({
     provider,
-    options: { redirectTo: appUrl("/account/profile") },
+    options: { redirectTo: appUrl("/account/settings") },
   });
   if (error) throw error;
 }
