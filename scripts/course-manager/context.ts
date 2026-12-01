@@ -10,7 +10,27 @@ import {
   mergeCurriculumPhases,
   resolveCoursePhaseState,
 } from "./phase.ts";
+import { normalizeContentLocale } from "../../.claude/skills/course-author/scripts/labels-lib.mjs";
 import type { ContextMode, CourseStepKind, PatchDiffEntry, PatchRecord, PromptBundle } from "./types.ts";
+
+export function resolveCourseLocale(courseDir: string): string {
+  const briefPath = path.join(courseDir, "brief.json");
+  if (!fs.existsSync(briefPath)) return "en";
+  try {
+    const raw = JSON.parse(fs.readFileSync(briefPath, "utf8")) as { language?: unknown };
+    return normalizeContentLocale(typeof raw?.language === "string" ? raw.language : undefined, "vi");
+  } catch {
+    return "vi";
+  }
+}
+
+export function readLocaleStyleGuide(skillDir: string, locale: string): string {
+  const p = path.join(skillDir, "references", "locales", `${locale}.md`);
+  if (fs.existsSync(p)) {
+    return readOptional(p);
+  }
+  return "";
+}
 
 function isPlainObj(v: unknown): v is Record<string, unknown> {
   return typeof v === "object" && v !== null && !Array.isArray(v);
@@ -658,6 +678,9 @@ export function buildCourseStepBundle(
   const skillDir = path.join(repoRoot, ".claude", "skills", "course-author");
 
   const principles = readOptional(path.join(skillDir, "references", "principles.md"));
+  const courseLocale = resolveCourseLocale(courseDir);
+  const localeGuide = readLocaleStyleGuide(skillDir, courseLocale);
+  const writingAndLocale = localeGuide;
   const platformRaw = readOptional(path.join(skillDir, "references", "platform.md"));
   const hasHandoff = fs.existsSync(path.join(courseDir, "handoff.json"));
   const platform = filterPlatformForStep(platformRaw, step, { hasHandoff });
@@ -725,8 +748,10 @@ export function buildCourseStepBundle(
       parts.push(
         `Bạn là child Bước 3 (Curriculum${fixCtx ? " — chế độ sửa theo review" : ""}) cho phase "${phaseId}" (${active.current_phase_index + 1}/${active.phases.length}, is_last_phase=${isLastPhase}). Chỉ thiết kế module/lesson/outcome cho phase hiện tại; ${isLastPhase ? "đây là phase cuối nên bắt buộc trả về `final_assignment` và bài `final_check`" : "chưa phải phase cuối nên `final_assignment` phải là `null`"}. Trả về DUY NHẤT một JSON object có các key: \`{"curriculum": {...}, "final_assignment": ${isLastPhase ? "{...}" : "null"}, "frame_md": "..."}\` (không ghi file trực tiếp).\n\n`,
         role,
-        "\n\n# Chuẩn nguyên tắc & nền tảng\n",
+        "\n\n# Chuẩn nguyên tắc, văn phong & nền tảng\n",
         principles,
+        "\n",
+        writingAndLocale,
         "\n",
         platform,
         "\n\n# handoff.json (phạm vi phase hiện tại)\n```json\n",
@@ -771,8 +796,10 @@ export function buildCourseStepBundle(
       parts.push(
         `Bạn là child Bước 4 (Curriculum Review) cho phase "${phaseId}" (is_last_phase=${isLastPhase}). Chỉ review module/lesson thuộc phase hiện tại; phần các phase trước là ngữ cảnh chỉ đọc. Trả về DUY NHẤT JSON của \`reviews/curriculum.${phaseId}.json\` (không ghi file trực tiếp).\n\n`,
         role,
-        "\n\n# Chuẩn nguyên tắc & nền tảng\n",
+        "\n\n# Chuẩn nguyên tắc, văn phong & nền tảng\n",
         principles,
+        "\n",
+        writingAndLocale,
         "\n",
         platform,
         "\n\n# Phạm vi phase hiện tại\n```json\n",
@@ -827,8 +854,10 @@ export function buildCourseStepBundle(
       parts.push(
         `Bạn là child Bước 7 (Course Review) cho phase "${phaseId}" (is_last_phase=${isLastPhase}). Review các bài của phase hiện tại (${phaseLessonIds.join(", ") || "theo curriculum phase"}) và đối chiếu digest toàn bộ phần đã có để bắt mâu thuẫn/lệch thuật ngữ với phase trước${isLastPhase ? "; vì là phase cuối, kiểm tra thêm phạm vi toàn khóa (concept_order toàn khóa và bài cuối khóa)" : ""}. Trả về DUY NHẤT JSON của \`reviews/course.${phaseId}.json\` (không ghi file trực tiếp).\n\n`,
         role,
-        "\n\n# Chuẩn nguyên tắc & nền tảng\n",
+        "\n\n# Chuẩn nguyên tắc, văn phong & nền tảng\n",
         principles,
+        "\n",
+        writingAndLocale,
         "\n",
         platform,
         "\n\n# Phạm vi phase hiện tại\n```json\n",
@@ -857,8 +886,10 @@ export function buildCourseStepBundle(
     parts.push(
       'Bạn là child Bước 1 (Metadata & Brief). Trả về DUY NHẤT một JSON object có đúng 2 key cấp 1: `{"metadata": {...}, "brief": {...}}` khớp theo role dưới đây (không ghi file trực tiếp).\n\n',
       role,
-      "\n\n# Chuẩn nguyên tắc & nền tảng\n",
+      "\n\n# Chuẩn nguyên tắc, văn phong & nền tảng\n",
       principles,
+      "\n",
+      writingAndLocale,
       "\n",
       platform,
     );
@@ -898,8 +929,10 @@ export function buildCourseStepBundle(
     parts.push(
       `Bạn là child Bước 3 (Curriculum${fixCtx ? " — chế độ sửa theo review" : ""}). Trả về DUY NHẤT một JSON object có các key: \`{"curriculum": {...}, "final_assignment": {...}, "frame_md": "..."}\` (\`frame_md\` có thể null nếu không dùng; không ghi file trực tiếp).\n\n`,
       role,
-      "\n\n# Chuẩn nguyên tắc & nền tảng\n",
+      "\n\n# Chuẩn nguyên tắc, văn phong & nền tảng\n",
       principles,
+      "\n",
+      writingAndLocale,
       "\n",
       platform,
     );
@@ -929,8 +962,10 @@ export function buildCourseStepBundle(
     parts.push(
       "Bạn là child Bước 4 (Curriculum Review). Trả về DUY NHẤT JSON của `reviews/curriculum.json` (không ghi file trực tiếp).\n\n",
       role,
-      "\n\n# Chuẩn nguyên tắc & nền tảng\n",
+      "\n\n# Chuẩn nguyên tắc, văn phong & nền tảng\n",
       principles,
+      "\n",
+      writingAndLocale,
       "\n",
       platform,
     );
@@ -969,8 +1004,10 @@ export function buildCourseStepBundle(
     parts.push(
       "Bạn là child Bước 7 (Course Review). Trả về DUY NHẤT JSON của `reviews/course.json` (không ghi file trực tiếp).\n\n",
       role,
-      "\n\n# Chuẩn nguyên tắc & nền tảng\n",
+      "\n\n# Chuẩn nguyên tắc, văn phong & nền tảng\n",
       principles,
+      "\n",
+      writingAndLocale,
       "\n",
       platform,
     );
@@ -1048,6 +1085,9 @@ export function buildPromptBundle(
   const roleFile = roleDocName(lessonType);
   const principles = readOptional(path.join(skillDir, "references", "principles.md"));
   const writing = readOptional(path.join(skillDir, "references", "writing.md"));
+  const courseLocale = resolveCourseLocale(courseDir);
+  const localeGuide = readLocaleStyleGuide(skillDir, courseLocale);
+  const writingAndLocale = [writing, localeGuide].filter(Boolean).join("\n\n");
   const platformRaw = readOptional(path.join(skillDir, "references", "platform.md"));
   const platform = filterPlatformForStep(
     platformRaw,
@@ -1066,7 +1106,7 @@ export function buildPromptBundle(
       "\n\n# Chuẩn nguyên tắc, văn phong & nền tảng\n",
       principles,
       "\n",
-      writing,
+      writingAndLocale,
       "\n",
       platform,
     );
@@ -1136,7 +1176,7 @@ export function buildPromptBundle(
         "\n\n# Chuẩn nguyên tắc, văn phong & nền tảng\n",
         principles,
         "\n",
-        writing,
+        writingAndLocale,
         "\n",
         platform,
       );
@@ -1162,7 +1202,7 @@ export function buildPromptBundle(
         "\n\n# Chuẩn nguyên tắc, văn phong & nền tảng\n",
         principles,
         "\n",
-        writing,
+        writingAndLocale,
         "\n",
         platform,
       );

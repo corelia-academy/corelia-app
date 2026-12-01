@@ -3,6 +3,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { normalizeContentLocale } from "./labels-lib.mjs";
 
 export const MAX_VIDEOS_PER_MODULE = 1;
 export const MAX_VIDEO_SEGMENT_SECONDS = 720;
@@ -17,13 +18,15 @@ export const COURSE_COLON_LIST_REGEX = /^[^:]{1,45}:\s*[^,]+,\s*/u;
 
 export const LABEL_COLON_REGEX = /^[^:]{1,40}:\s/;
 export const BRACKET_TAG_REGEX = /^\[.*?\]/;
-export const UI_ACTION_PREFIX_REGEX = /^(?:Điền|Chọn đáp án|Khoanh|Nối ô|Làm bài)(?![\p{L}\p{N}_])(?:\s|$|[:\-–—])/iu;
-export const EXAMPLE_ORDINAL_REGEX = /(?<![\p{L}\p{N}_])(?:ở|tại|sau|trước)\s+(?:lượt|bước|vòng|lần|ca)\s+(?:hai|ba|tư|bốn|năm|nhất|thứ\s+\d+|\d+)(?![\p{L}\p{N}_])/iu;
+export const UI_ACTION_PREFIX_REGEX = /^(?:Điền|Chọn đáp án|Khoanh|Nối ô|Làm bài|Fill in|Choose the|Select the|Complete the quiz|Match the)(?![\p{L}\p{N}_])(?:\s|$|[:\-–—])/iu;
+export const EXAMPLE_ORDINAL_REGEX = /(?<![\p{L}\p{N}_])(?:(?:ở|tại|sau|trước)\s+(?:lượt|bước|vòng|lần|ca)\s+(?:hai|ba|tư|bốn|năm|nhất|thứ\s+\d+|\d+)|(?:in|on|at|after|before)\s+(?:turn|step|round|case)\s+(?:two|three|four|five|\d+))(?![\p{L}\p{N}_])/iu;
 export const NUMBERING_MODULE_REGEX = /^(?:Module|Chương|Phần)\s*\d+|^\d+[\.:\-–—]/i;
 export const NUMBERING_LESSON_REGEX = /^(?:Bài|Lesson)\s*\d+|^(?:Bài|Lesson|L\d+[\-.]\d+)\s*[:\-–—\d]+|^\d+[\.:\-–—]|^\d+\.\d+[\.:\-–—]/i;
 
-export function loadForbiddenPrefixes(customLocalesPath) {
-  const locPath = customLocalesPath || path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../../src/locales/vi/courses.json");
+export function loadForbiddenPrefixes(customLocalesPath, locale = "vi") {
+  const norm = normalizeContentLocale(locale, "vi");
+  const defaultRel = `../../../../src/locales/${norm}/courses.json`;
+  const locPath = customLocalesPath || path.resolve(path.dirname(fileURLToPath(import.meta.url)), defaultRel);
   if (!fs.existsSync(locPath)) {
     throw new Error(`Không đọc được file locales tại ${locPath}`);
   }
@@ -37,12 +40,13 @@ export function loadForbiddenPrefixes(customLocalesPath) {
   if (!formats || typeof formats !== "object") {
     throw new Error(`File locales tại ${locPath} không chứa key learning.formats hợp lệ`);
   }
+  const extraByLocale =
+    norm === "en"
+      ? ["Quiz", "Self-check", "Scenario", "Hands-on", "Check"]
+      : ["Quiz", "Bài kiểm tra", "Tự kiểm", "Tình huống"];
   const prefixes = [
     ...Object.values(formats),
-    "Quiz",
-    "Bài kiểm tra",
-    "Tự kiểm",
-    "Tình huống",
+    ...extraByLocale,
   ];
   return Array.from(new Set(prefixes.filter(Boolean)));
 }
@@ -50,6 +54,9 @@ export function loadForbiddenPrefixes(customLocalesPath) {
 export function lintCurriculumData(curriculum, research, options = {}) {
   const problems = [];
   const add = (id, rule, detail) => problems.push(`${id}: ${rule}: ${detail}`);
+
+  const brief = options?.brief;
+  const courseLocale = normalizeContentLocale(options?.locale ?? brief?.language, "vi");
 
   const researchVideos = research?.videos ?? [];
   const videosById = new Map(researchVideos.map((v) => [v.video_id, v]));
@@ -60,7 +67,7 @@ export function lintCurriculumData(curriculum, research, options = {}) {
 
   let forbiddenPrefixRegex;
   try {
-    const prefixes = loadForbiddenPrefixes(options?.localesPath);
+    const prefixes = loadForbiddenPrefixes(options?.localesPath, courseLocale);
     forbiddenPrefixRegex = new RegExp(`^(?:${prefixes.join("|")})(?:\\s|$|[:\\-–—])`, "iu");
   } catch (err) {
     add("curriculum", "lỗi-locales", err.message);
@@ -70,7 +77,6 @@ export function lintCurriculumData(curriculum, research, options = {}) {
   const usedLessonTitles = new Map();
 
   // A-08: Chỉ áp dụng luật mental_model khi brief.mental_models có giá trị
-  const brief = options?.brief;
   if (typeof brief?.title === "string") {
     const cTitle = brief.title.trim();
     if (cTitle.length === 0) {

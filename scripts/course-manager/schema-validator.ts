@@ -53,11 +53,15 @@ export type StepSchemaKey =
   | "curriculum"
   | "curriculum-review"
   | "lesson-review"
-  | "course-review";
+  | "course-review"
+  | "localize-glossary"
+  | "localize-lesson"
+  | "localize-review";
 
 /**
  * Resolves the JSON Schema file path for a pipeline step (`brief`, `research`,
- * `curriculum`, `curriculum-review`, `lesson-review`, `course-review`).
+ * `curriculum`, `curriculum-review`, `lesson-review`, `course-review`,
+ * `localize-glossary`, `localize-lesson`, `localize-review`).
  */
 export function getStepSchemaPath(stepKey: string): string | null {
   const key = stepKey.trim().toLowerCase();
@@ -68,6 +72,9 @@ export function getStepSchemaPath(stepKey: string): string | null {
     "curriculum-review",
     "lesson-review",
     "course-review",
+    "localize-glossary",
+    "localize-lesson",
+    "localize-review",
   ]);
   if (!allowed.has(key)) return null;
   const candidate = path.join(SCHEMAS_DIR, `${key}.json`);

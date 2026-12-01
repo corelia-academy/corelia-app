@@ -5,6 +5,8 @@ import {
   normalizeMaxCycles,
 } from "../../.claude/skills/course-author/scripts/course-status-lib.mjs";
 import { buildPromptBundle, parseCourseStepKind } from "./context.ts";
+import { runLocalizeCourse } from "./localize.ts";
+import { lintLocalizedCourse } from "../../.claude/skills/course-author/scripts/localize-lint.mjs";
 import { runCourse, runCourseStep, runLesson } from "./orchestrator.ts";
 import {
   completeCoursePhase,
@@ -135,6 +137,8 @@ Lệnh:
   run-step <slug> <step> [--dry-run]     Chạy Bước 1(brief), 2(research), 3(curriculum), 4(curriculum-review), 7(course-review)
   run-lesson <slug> <id> [--notes ...]   Chạy vòng Write -> Verify -> Review -> Patch (hoặc patch theo --notes)
   run-course <slug> [--limit N]          Chạy lần lượt các bài chưa đạt trong khóa
+  localize <slug> [--locales vi,ja,...]  Bản địa hóa khóa sang các locale + review văn phong theo module
+  localize-lint <slug> [locale]          Kiểm định cấu trúc & văn phong bản địa hóa (0 token)
   phase-done <slug>                      Kiểm 3 gate của phase hiện tại và đánh dấu xong trong backlog
   rank                                   Chạy rank.mjs đối chiếu .course-plan & .course-runs
   queue list|add|remove|clear|init|run   Quản lý và chạy hàng đợi đa khóa`,
@@ -288,7 +292,7 @@ async function main(): Promise<void> {
       }
       for (const [k, v] of steps) {
         const key = normalizeStepKey(k);
-        if (!key) throw new Error(`Step không hợp lệ: ${k} (hỗ trợ brief, research, curriculum, curriculum-review, lesson, lesson:<type>, lesson-review, course-review)`);
+        if (!key) throw new Error(`Step không hợp lệ: ${k} (hỗ trợ brief, research, curriculum, curriculum-review, lesson, lesson:<type>, lesson-review, course-review, localize, localize-review)`);
         profile.steps[key] = parseAgentTarget(v);
       }
 
@@ -405,6 +409,144 @@ async function main(): Promise<void> {
         console.log(`  ${l.lesson_id}: ${l.final_status} (cycles=${l.cycles_used})${deniedSuffix}`);
       }
       if (out.halted_reason) console.log(`[HALTED] ${out.halted_reason}`);
+    }
+    return;
+  }
+
+  if (cmd === "localize-lint") {
+    const parsed = parseRunOpts(subArgs);
+    const [slug, locale] = parsed.positionals;
+    if (!slug) throw new Error("Dùng: localize-lint <slug> [locale]");
+    const courseDir = path.join(repoRoot, ".course-runs", slug);
+    const problems = lintLocalizedCourse(courseDir, locale ? { locale } : {});
+    if (json) {
+      console.log(JSON.stringify({ ok: problems.length === 0, problems }, null, 2));
+    } else if (problems.length > 0) {
+      for (const p of problems) console.error(p);
+    } else {
+      console.log(`ok: localize-lint (${slug}${locale ? `, ${locale}` : ""})`);
+    }
+    if (problems.length > 0) process.exitCode = 1;
+    return;
+  }
+
+  if (cmd === "localize") {
+    let locales: string[] | undefined;
+    let moduleId: string | undefined;
+    let maxReviewRounds = 2;
+    let skipReview = false;
+    let dryRun = false;
+    let force = false;
+    let timeoutSecs = 600;
+    const positionals: string[] = [];
+
+    for (let i = 0; i < subArgs.length; i++) {
+      const a = subArgs[i];
+      if (a === "--locales") {
+        if (i + 1 >= subArgs.length || subArgs[i + 1].startsWith("-")) {
+          throw new Error("Thiếu danh sách locale sau cờ --locales");
+        }
+        const nextVal = subArgs[++i];
+        locales = nextVal ? nextVal.split(",").map((s) => s.trim()).filter(Boolean) : [];
+      } else if (a.startsWith("--locales=")) {
+        locales = a.slice("--locales=".length).split(",").map((s) => s.trim()).filter(Boolean);
+      } else if (a === "--module") {
+        if (i + 1 >= subArgs.length || subArgs[i + 1].startsWith("-")) {
+          throw new Error("Thiếu mã module sau cờ --module");
+        }
+        moduleId = subArgs[++i].trim();
+        if (!moduleId) throw new Error("Mã module sau cờ --module không được rỗng");
+      } else if (a.startsWith("--module=")) {
+        moduleId = a.slice("--module=".length).trim();
+        if (!moduleId) throw new Error("Mã module trong --module= không được rỗng");
+      } else if (a === "--max-rounds") {
+        if (i + 1 >= subArgs.length || subArgs[i + 1].startsWith("-")) {
+          throw new Error("Thiếu số nguyên dương sau cờ --max-rounds");
+        }
+        const parsedRounds = Number(subArgs[++i]);
+        if (!Number.isInteger(parsedRounds) || parsedRounds < 1) {
+          throw new Error(`Giá trị --max-rounds không hợp lệ (cần số nguyên >= 1)`);
+        }
+        maxReviewRounds = parsedRounds;
+      } else if (a.startsWith("--max-rounds=")) {
+        const parsedRounds = Number(a.slice("--max-rounds=".length));
+        if (!Number.isInteger(parsedRounds) || parsedRounds < 1) {
+          throw new Error(`Giá trị --max-rounds= không hợp lệ (cần số nguyên >= 1)`);
+        }
+        maxReviewRounds = parsedRounds;
+      } else if (a === "--timeout") {
+        if (i + 1 >= subArgs.length || subArgs[i + 1].startsWith("-")) {
+          throw new Error("Thiếu số giây timeout sau cờ --timeout");
+        }
+        const parsedTimeout = Number(subArgs[++i]);
+        if (!Number.isFinite(parsedTimeout) || parsedTimeout <= 0) {
+          throw new Error("Giá trị --timeout phải là số dương");
+        }
+        timeoutSecs = parsedTimeout;
+      } else if (a.startsWith("--timeout=")) {
+        const parsedTimeout = Number(a.slice("--timeout=".length));
+        if (!Number.isFinite(parsedTimeout) || parsedTimeout <= 0) {
+          throw new Error("Giá trị --timeout= phải là số dương");
+        }
+        timeoutSecs = parsedTimeout;
+      } else if (a === "--skip-review") {
+        skipReview = true;
+      } else if (a === "--dry-run") {
+        dryRun = true;
+      } else if (a === "--force") {
+        force = true;
+      } else if (a.startsWith("-")) {
+        throw new Error(
+          `Cờ không hợp lệ cho lệnh localize: '${a}'. Chỉ hỗ trợ --locales, --module, --max-rounds, --timeout, --skip-review, --dry-run, --force`,
+        );
+      } else {
+        positionals.push(a);
+      }
+    }
+
+    if (positionals.length !== 1) {
+      throw new Error(
+        "Dùng: localize <slug> [--locales vi,ja,...] [--module M1] [--max-rounds N] [--timeout S] [--skip-review] [--dry-run] [--force]",
+      );
+    }
+    const [slug] = positionals;
+    const out = await runLocalizeCourse(repoRoot, slug, {
+      locales,
+      moduleId,
+      maxReviewRounds,
+      skipReview,
+      dryRun,
+      force,
+      timeoutSecs,
+    });
+    const failedModules: string[] = [];
+    for (const r of out.results) {
+      for (const m of r.modules_reviewed) {
+        if (m.verdict === "needs_fix") {
+          failedModules.push(`${r.locale}/${m.module_id}`);
+        }
+      }
+      for (const err of r.lint_problems) {
+        failedModules.push(`${r.locale}: ${err}`);
+      }
+    }
+    if (json) {
+      console.log(JSON.stringify(out, null, 2));
+    } else {
+      console.log(
+        `=== LOCALIZE ${out.slug} (primary=${out.primary_locale} -> [${out.target_locales.join(", ")}]${out.dry_run ? " DRY-RUN" : ""}) ===`,
+      );
+      for (const r of out.results) {
+        console.log(
+          `  [${r.locale}] glossary=${r.glossary_status} localized=${r.lessons_localized.length} reused=${r.lessons_reused.length} reviewed_modules=${r.modules_reviewed.length} lint_problems=${r.lint_problems.length}`,
+        );
+      }
+      if (failedModules.length > 0) {
+        console.error(`[BLOCKING] Bản địa hóa chưa đạt review/lint: ${failedModules.join(", ")}`);
+      }
+    }
+    if (!out.dry_run && failedModules.length > 0) {
+      process.exitCode = 1;
     }
     return;
   }

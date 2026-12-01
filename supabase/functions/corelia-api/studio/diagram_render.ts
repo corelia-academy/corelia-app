@@ -54,19 +54,21 @@ export const CJK_FONT_FAMILIES: Record<string, string> = {
   "ja": "Noto Sans JP",
 };
 
-const fontRegistry = new Map<string, Uint8Array>();
+export type ResolvedFontAsset = Uint8Array | { buffer: Uint8Array; family?: string };
 
-export function registerFontBuffer(locale: string, buffer: Uint8Array): void {
-  fontRegistry.set(locale, buffer);
+const fontRegistry = new Map<string, { buffer: Uint8Array; family?: string }>();
+
+export function registerFontBuffer(locale: string, buffer: Uint8Array, familyOverride?: string): void {
+  fontRegistry.set(locale, { buffer, ...(familyOverride ? { family: familyOverride } : {}) });
 }
 
 export function clearFontRegistry(): void {
   fontRegistry.clear();
 }
 
-let customResolver: ((locale: string) => Promise<Uint8Array | null>) | null = null;
+let customResolver: ((locale: string) => Promise<ResolvedFontAsset | null>) | null = null;
 
-export function setFontResolver(fn: ((locale: string) => Promise<Uint8Array | null>) | null): void {
+export function setFontResolver(fn: ((locale: string) => Promise<ResolvedFontAsset | null>) | null): void {
   customResolver = fn;
 }
 
@@ -101,23 +103,25 @@ export function createStorageFontResolver(storageClient: any): (locale: string) 
 }
 
 async function resolveLocaleFont(locale: string, customFont?: Uint8Array): Promise<{ buffer: Uint8Array; family: string }> {
-  const family = CJK_FONT_FAMILIES[locale];
-  if (!family) {
+  const defaultFamily = CJK_FONT_FAMILIES[locale];
+  if (!defaultFamily) {
     throw new FontLoadError(`[${locale}] Ngôn ngữ ${locale} không được hỗ trợ font CJK.`);
   }
-  if (customFont) return { buffer: customFont, family };
-  if (fontRegistry.has(locale)) return { buffer: fontRegistry.get(locale)!, family };
+  if (customFont) return { buffer: customFont, family: defaultFamily };
+  const cached = fontRegistry.get(locale);
+  if (cached) return { buffer: cached.buffer, family: cached.family || defaultFamily };
 
   if (customResolver) {
     const res = await customResolver(locale);
     if (res) {
-      fontRegistry.set(locale, res);
-      return { buffer: res, family };
+      const normalized = res instanceof Uint8Array ? { buffer: res, family: defaultFamily } : { buffer: res.buffer, family: res.family || defaultFamily };
+      fontRegistry.set(locale, normalized);
+      return normalized;
     }
-    throw new FontLoadError(`[${locale}] Font resolver không tìm thấy font CJK (${family}).`);
+    throw new FontLoadError(`[${locale}] Font resolver không tìm thấy font CJK (${defaultFamily}).`);
   }
 
-    throw new FontLoadError(`[${locale}] Không tìm thấy nguồn font CJK (${family}) cho ngôn ngữ ${locale}. Render diagram thất bại.`, "missing");
+    throw new FontLoadError(`[${locale}] Không tìm thấy nguồn font CJK (${defaultFamily}) cho ngôn ngữ ${locale}. Render diagram thất bại.`, "missing");
 }
 
 const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
@@ -220,15 +224,17 @@ export async function renderDiagramPng(
   const isCjk = Boolean(locale && CJK_FONT_FAMILIES[locale]);
 
   let fontFamily = "Patrick Hand";
+  let svgFontFamily = "Patrick Hand";
   const fontBuffers = [baseFont];
 
   if (isCjk) {
     const cjk = await resolveLocaleFont(locale!, customFont);
     fontFamily = cjk.family;
+    svgFontFamily = `${cjk.family}, Patrick Hand`;
     fontBuffers.unshift(cjk.buffer);
   }
 
-  const svg = renderSvg(rough, spec, 7, fontFamily, ro);
+  const svg = renderSvg(rough, spec, 7, svgFontFamily, ro);
   const resvg = new Resvg(svg, {
     fitTo: { mode: "zoom", value: ZOOM },
     font: { fontBuffers, defaultFontFamily: fontFamily, loadSystemFonts: false },
@@ -244,7 +250,9 @@ const slug = (id: string) => id.toLowerCase().replace(/[^a-z0-9_-]+/g, "-").repl
 /** File name of a diagram image in the app (`/lesson-image/<courseId>/<file>`), unique per lesson and diagram. */
 export function diagramFile(lessonId: string, diagramId: string, locale?: string): string {
   const locSuffix = locale && locale !== "en" ? `_${locale}` : "";
-  return `${`${slug(lessonId)}-${slug(diagramId)}${locSuffix}`.slice(0, 60)}.png`;
+  const maxBase = Math.max(1, 60 - locSuffix.length);
+  const base = `${slug(lessonId)}-${slug(diagramId)}`.slice(0, maxBase).replace(/-+$/, "") || "x";
+  return `${base}${locSuffix}.png`;
 }
 
 /** Folder of a lesson's images in the studio-drafts bucket. */

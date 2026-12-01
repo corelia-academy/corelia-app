@@ -7,6 +7,7 @@ import {
   extractMarkdownCodeBlocks,
   extractVisibleMarkdownFields,
 } from "./code-blocks.mjs";
+import { normalizeContentLocale } from "./labels-lib.mjs";
 
 const UNMARKED_OUTPUT_LANGS = new Set(["text", "console", "plaintext", "output", "shell-session"]);
 
@@ -14,20 +15,28 @@ const INTERNAL_LEAK_REGEX = /\bverbatim\b|tài\s+liệu(?:\s+[\p{L}\p{N}_-]+){0,
 const BANNED_TERM_REGEX = /(?<![\p{L}\p{N}_])(?:mô\s+hình\s+ngôn\s+ngữ(?:\s+lớn)?|lời\s+gọi\s+(?:API|Responses\s+API|Messages\s+API|OpenAI|SDK)|yêu\s+cầu\s+sinh\s+văn\s+bản|duyệt\s+mù|gửi\s+lên\s+mô\s+hình|máy\s+chủ\s+mô\s+hình|mô\s+hình\s+(?:quên|trả\s+lời|sinh\s+chữ|dự\s+đoán|tự\s+nhớ))(?![\p{L}\p{N}_])/iu;
 const QUIZ_PROMPT_CITATION_REGEX = /(?:như\s+trong\s+tài\s+liệu|tương\s+tự\s+trường\s+hợp\s+tài\s+liệu|theo\s+tài\s+liệu\s+(?:thuật\s+ngữ|chính\s+thức|của\s+))/iu;
 const FILL_FORMULA_DICTATION_REGEX = /lấy\s+`?[a-zA-Z_][\w.]*`?\s+(?:nhân|chia|cộng|trừ)\s+`?[a-zA-Z_][\w.]*`?\s+(?:rồi|và)\s+(?:cộng|trừ|nhân|chia)/iu;
+
+const EN_INTERNAL_LEAK_REGEX = /\bverbatim\b|according\s+to\s+the\s+research\s+doc(?:ument)?s?|source\s+(?:page|doc(?:ument)?s?)\s+do(?:es)?\s+not\s+mention|only\s+checks?\s+(?:an?\s+)?exact\s+string\s+match|does\s+not\s+compile\s+in\s+the\s+browser/i;
+const EN_QUIZ_PROMPT_CITATION_REGEX = /(?:as\s+stated\s+in\s+the\s+(?:docs|documentation)|according\s+to\s+the\s+official\s+glossary|per\s+the\s+research\s+notes)/i;
+const EN_FILL_FORMULA_DICTATION_REGEX = /(?:multiply|divide|add|subtract)\s+`?[a-zA-Z_][\w.]*`?\s+(?:by|and|with|from|to)\s+`?[a-zA-Z_][\w.]*`?\s+(?:then|and)\s+(?:add|subtract|multiply|divide)/i;
+
 const TWO_PRODUCT_SUM_REGEX = /^\(?\s*([a-zA-Z_][\w.]*)\s*\*\s*([a-zA-Z_][\w.]*)\s*\)?\s*\+\s*\(?\s*([a-zA-Z_][\w.]*)\s*\*\s*([a-zA-Z_][\w.]*)\s*\)?$/;
 const normExpr = (s) => String(s ?? "").replace(/\s+/g, " ").trim();
 
 function isValidTier2NotRunReason(reason) {
   const r = reason.trim().toLowerCase();
   if (!r) return false;
-  if (/(?:cần|thiếu|phải)\s*cài\s*(?:package|gói|thư viện|npm|crate|dependency)/i.test(r)) {
+  if (
+    /(?:cần|thiếu|phải)\s*cài\s*(?:package|gói|thư viện|npm|crate|dependency)/i.test(r) ||
+    /(?:need|require|missing)s?\s+(?:to\s+)?install(?:ing)?\s+(?:package|npm|crate|dependency|dependencies|library)/i.test(r)
+  ) {
     return false;
   }
   return (
-    /\bapi[\s_-]*key\b|khóa api|key trả phí|tài khoản trả phí|tài khoản thật|dịch vụ trả phí|trả phí/i.test(r) ||
-    /ví\s*(?:thật|testnet|mainnet)|tiền\s*thật|private\s*key|khóa\s*riêng|seed\s*phrase|recovery\s*phrase|mainnet/i.test(r) ||
-    /\bgui\b|giao diện(?:\s*(?:đồ họa|người dùng|trình duyệt))?|trình duyệt|\bide\b|\bbrowser\b/i.test(r) ||
-    /\bdb\b\s*(?:server\s*)?ngoài|database\s*ngoài|máy chủ\s*db\s*ngoài|cơ sở dữ liệu ngoài|postgres(?:ql)?\s*ngoài|remote\s*db/i.test(r)
+    /\bapi[\s_-]*key\b|khóa api|key trả phí|tài khoản trả phí|tài khoản thật|dịch vụ trả phí|trả phí|paid\s+(?:account|service|api|key)|live\s+api/i.test(r) ||
+    /ví\s*(?:thật|testnet|mainnet)|tiền\s*thật|private\s*key|khóa\s*riêng|seed\s*phrase|recovery\s*phrase|mainnet|real\s+(?:wallet|funds|money)/i.test(r) ||
+    /\bgui\b|giao diện(?:\s*(?:đồ họa|người dùng|trình duyệt))?|trình duyệt|\bide\b|\bbrowser\b|desktop\s+ui/i.test(r) ||
+    /\bdb\b\s*(?:server\s*)?ngoài|database\s*ngoài|máy chủ\s*db\s*ngoài|cơ sở dữ liệu ngoài|postgres(?:ql)?\s*ngoài|remote\s*db|external\s+(?:db|database|postgres)/i.test(r)
   );
 }
 
@@ -38,6 +47,15 @@ const ACTION_MAX = 300; // practice.action là lời dẫn; mã dài nằm trong
 const dir = path.resolve(process.argv[2] ?? ".");
 const only = process.argv.slice(3);
 const readJson = (p) => JSON.parse(fs.readFileSync(p, "utf8"));
+
+let brief = null;
+const briefPath = path.join(dir, "brief.json");
+if (fs.existsSync(briefPath)) {
+  try {
+    brief = readJson(briefPath);
+  } catch {}
+}
+const courseLocale = normalizeContentLocale(brief?.language, "vi");
 
 let curriculum = null;
 const currPath = path.join(dir, "curriculum.json");
@@ -158,50 +176,89 @@ for (const id of ids) {
     const t = stripCode(raw);
     const internal = t.match(/\b(?:L\d+-\d+|M\d+|S\d{2})\b/);
     if (internal) add(id, "mã-nội-bộ", `${where}: "${internal[0]}"`);
-    // "ta" và "chúng ta" tương đương (writing.md, mục Giọng văn); chỉ chặn đại từ tự xưng ("mày", "m" do reviewer kiểm ngữ nghĩa).
-    const pron = t.match(/(?<![\p{L}\p{N}])(?:Mình|mình (?:sẽ|thử|cùng|đã)|tôi|chúng tôi|các em)(?![\p{L}\p{N}])/u);
-    if (pron) add(id, "xưng-hô", `${where}: "${pron[0].trim()}" (dùng bạn/chúng ta/ta/hãy)`);
 
-    // W-14: Mọi "Bài N" trong chữ người học thấy phải thuộc một trong hai dạng chuẩn (chữ cái Part viết hoa thật):
-    // Dạng 1: "Part X, Bài N" (X có thể nhiều ký tự: A..Z, AA, AB...)
-    // Dạng 2: "Part X (Bài N, Bài M...)"
-    const groupRanges = [];
-    const groupRegex = /\b[Pp]art\s+[A-Z]+\s*\([^)]+\)/g;
-    let gMatch;
-    while ((gMatch = groupRegex.exec(t)) !== null) {
-      groupRanges.push([gMatch.index, gMatch.index + gMatch[0].length]);
-    }
+    if (courseLocale === "vi") {
+      // "ta" và "chúng ta" tương đương (writing.md, mục Giọng văn); chỉ chặn đại từ tự xưng ("mày", "m" do reviewer kiểm ngữ nghĩa).
+      const pron = t.match(/(?<![\p{L}\p{N}])(?:Mình|mình (?:sẽ|thử|cùng|đã)|tôi|chúng tôi|các em)(?![\p{L}\p{N}])/u);
+      if (pron) add(id, "xưng-hô", `${where}: "${pron[0].trim()}" (dùng bạn/chúng ta/ta/hãy)`);
 
-    const lessonRegex = /\b[Bb]ài\s+\d+\b/g;
-    let lMatch;
-    while ((lMatch = lessonRegex.exec(t)) !== null) {
-      const mIndex = lMatch.index;
-      const mLen = lMatch[0].length;
-      const prefix = t.slice(0, mIndex);
-      const isSingleFormat = /\b[Pp]art\s+[A-Z]+\s*,\s*$/.test(prefix);
-      const isGroupFormat = groupRanges.some(([start, end]) => mIndex >= start && mIndex + mLen <= end);
-
-      if (!isSingleFormat && !isGroupFormat) {
-        add(id, "nhãn-bài", `${where}: "${lMatch[0]}" tham chiếu bài ngoài dạng chuẩn (cần dùng "Part X, Bài N" hoặc "Part X (Bài N, Bài M...)")`);
+      // W-14: Mọi "Bài N" trong chữ người học thấy phải thuộc một trong hai dạng chuẩn (chữ cái Part viết hoa thật):
+      // Dạng 1: "Part X, Bài N" (X có thể nhiều ký tự: A..Z, AA, AB...)
+      // Dạng 2: "Part X (Bài N, Bài M...)"
+      const groupRanges = [];
+      const groupRegex = /\b[Pp]art\s+[A-Z]+\s*\([^)]+\)/g;
+      let gMatch;
+      while ((gMatch = groupRegex.exec(t)) !== null) {
+        groupRanges.push([gMatch.index, gMatch.index + gMatch[0].length]);
       }
-    }
 
-    if (validLabels) for (const m of t.matchAll(/Part [A-Z]+, Bài \d+/g)) if (!validLabels.has(m[0])) add(id, "nhãn-bài", `${where}: "${m[0]}" không có trong labels.json`);
+      const lessonRegex = /\b[Bb]ài\s+\d+\b/g;
+      let lMatch;
+      while ((lMatch = lessonRegex.exec(t)) !== null) {
+        const mIndex = lMatch.index;
+        const mLen = lMatch[0].length;
+        const prefix = t.slice(0, mIndex);
+        const isSingleFormat = /\b[Pp]art\s+[A-Z]+\s*,\s*$/.test(prefix);
+        const isGroupFormat = groupRanges.some(([start, end]) => mIndex >= start && mIndex + mLen <= end);
 
-    const leak = t.match(INTERNAL_LEAK_REGEX);
-    if (leak) add(id, "rò-nội-bộ", `${where}: "${leak[0]}" (không đưa ghi chú quy trình nghiên cứu/bộ chấm vào chữ người học)`);
+        if (!isSingleFormat && !isGroupFormat) {
+          add(id, "nhãn-bài", `${where}: "${lMatch[0]}" tham chiếu bài ngoài dạng chuẩn (cần dùng "Part X, Bài N" hoặc "Part X (Bài N, Bài M...)")`);
+        }
+      }
 
-    const badTerm = t.match(BANNED_TERM_REGEX);
-    if (badTerm) add(id, "thuật-ngữ", `${where}: "${badTerm[0]}" (dùng thuật ngữ kỹ sư chuẩn theo writing.md, tránh dịch cứng)`);
+      if (validLabels) for (const m of t.matchAll(/Part [A-Z]+, Bài \d+/g)) if (!validLabels.has(m[0])) add(id, "nhãn-bài", `${where}: "${m[0]}" không có trong labels.json`);
 
-    if (rec.article && where === "short_description" && /^Lời\s+giải\s+mẫu\b/iu.test(t.trim())) {
-      add(id, "nhãn-khung-nội-bộ", `short_description: không dùng nhãn nội bộ "Lời giải mẫu" cho bài article`);
-    }
-    if (rec.article && where === "article" && /^##\s+Mô\s+hình\s+tư\s+duy\b/im.test(t)) {
-      add(id, "nhãn-khung-nội-bộ", `article: không dùng tiêu đề khung sư phạm thô "## Mô hình tư duy"`);
-    }
-    if (/^quiz\.q\d+\.prompt$/.test(where) && QUIZ_PROMPT_CITATION_REGEX.test(t)) {
-      add(id, "quiz-trích-nguồn", `${where}: không chèn dẫn chứng tài liệu nghiên cứu vào đề câu hỏi quiz (đưa vào explanation nếu cần)`);
+      const leak = t.match(INTERNAL_LEAK_REGEX);
+      if (leak) add(id, "rò-nội-bộ", `${where}: "${leak[0]}" (không đưa ghi chú quy trình nghiên cứu/bộ chấm vào chữ người học)`);
+
+      const badTerm = t.match(BANNED_TERM_REGEX);
+      if (badTerm) add(id, "thuật-ngữ", `${where}: "${badTerm[0]}" (dùng thuật ngữ kỹ sư chuẩn theo writing.md, tránh dịch cứng)`);
+
+      if (rec.article && where === "short_description" && /^Lời\s+giải\s+mẫu\b/iu.test(t.trim())) {
+        add(id, "nhãn-khung-nội-bộ", `short_description: không dùng nhãn nội bộ "Lời giải mẫu" cho bài article`);
+      }
+      if (rec.article && where === "article" && /^##\s+Mô\s+hình\s+tư\s+duy\b/im.test(t)) {
+        add(id, "nhãn-khung-nội-bộ", `article: không dùng tiêu đề khung sư phạm thô "## Mô hình tư duy"`);
+      }
+      if (/^quiz\.q\d+\.prompt$/.test(where) && QUIZ_PROMPT_CITATION_REGEX.test(t)) {
+        add(id, "quiz-trích-nguồn", `${where}: không chèn dẫn chứng tài liệu nghiên cứu vào đề câu hỏi quiz (đưa vào explanation nếu cần)`);
+      }
+    } else if (courseLocale === "en") {
+      const groupRanges = [];
+      const groupRegex = /\b[Pp]art\s+[A-Z]+\s*\([^)]+\)/g;
+      let gMatch;
+      while ((gMatch = groupRegex.exec(t)) !== null) {
+        groupRanges.push([gMatch.index, gMatch.index + gMatch[0].length]);
+      }
+
+      const lessonRegex = /\b[Ll]esson\s+\d+\b/g;
+      let lMatch;
+      while ((lMatch = lessonRegex.exec(t)) !== null) {
+        const mIndex = lMatch.index;
+        const mLen = lMatch[0].length;
+        const prefix = t.slice(0, mIndex);
+        const isSingleFormat = /\b[Pp]art\s+[A-Z]+\s*,\s*$/.test(prefix);
+        const isGroupFormat = groupRanges.some(([start, end]) => mIndex >= start && mIndex + mLen <= end);
+
+        if (!isSingleFormat && !isGroupFormat) {
+          add(id, "nhãn-bài", `${where}: "${lMatch[0]}" must use app label format ("Part X, Lesson N" or "Part X (Lesson N, Lesson M...)")`);
+        }
+      }
+
+      if (validLabels) for (const m of t.matchAll(/Part [A-Z]+, Lesson \d+/g)) if (!validLabels.has(m[0])) add(id, "nhãn-bài", `${where}: "${m[0]}" missing from labels.json`);
+
+      const leak = t.match(EN_INTERNAL_LEAK_REGEX);
+      if (leak) add(id, "rò-nội-bộ", `${where}: "${leak[0]}" (do not leak research/grader notes into learner text)`);
+
+      if (rec.article && where === "short_description" && /^Worked\s+example\b/i.test(t.trim())) {
+        add(id, "nhãn-khung-nội-bộ", `short_description: do not start article short_description with scaffolding label "Worked example"`);
+      }
+      if (rec.article && where === "article" && /^##\s+Mental\s+[Mm]odel\b/m.test(t)) {
+        add(id, "nhãn-khung-nội-bộ", `article: do not use raw pedagogical heading "## Mental Model"`);
+      }
+      if (/^quiz\.q\d+\.prompt$/.test(where) && EN_QUIZ_PROMPT_CITATION_REGEX.test(t)) {
+        add(id, "quiz-trích-nguồn", `${where}: do not cite research docs inside quiz prompt (put citations in explanation if needed)`);
+      }
     }
   }
 
@@ -301,7 +358,12 @@ for (const id of ids) {
     const blanks = (rec.code.blanks ?? []).map((b) => b.id);
     if (blanks.length < 1 || blanks.length > 5) add(id, "fill", `số chỗ điền ${blanks.length} ngoài 1–5`);
     if (markers.slice().sort().join() !== blanks.slice().sort().join()) add(id, "fill", "marker trong starter không khớp blanks");
-    if (/test\w* (?:bên dưới|dưới đây) kiểm tra/i.test(rec.code.instructions ?? "")) add(id, "fill", "instructions hứa app chạy test");
+    if (
+      (courseLocale === "vi" && /test\w* (?:bên dưới|dưới đây) kiểm tra/i.test(rec.code.instructions ?? "")) ||
+      (courseLocale === "en" && /tests?\s+below\s+(?:check|verify|run)/i.test(rec.code.instructions ?? ""))
+    ) {
+      add(id, "fill", "instructions hứa app chạy test");
+    }
 
     const allAccepted = [];
     for (const b of rec.code.blanks ?? []) {
@@ -370,7 +432,10 @@ for (const id of ids) {
         warn(id, "fill-chất-lượng", "instructions quá ngắn (< 40 ký tự)");
       }
     }
-    if (FILL_FORMULA_DICTATION_REGEX.test(instr)) {
+    if (
+      (courseLocale === "vi" && FILL_FORMULA_DICTATION_REGEX.test(instr)) ||
+      (courseLocale === "en" && EN_FILL_FORMULA_DICTATION_REGEX.test(instr))
+    ) {
       add(id, "fill-lộ-công-thức", `instructions đọc hộ công thức từng biến thay vì nêu yêu cầu để người học tự suy luận`);
     }
     const normInstr = normExpr(instr);

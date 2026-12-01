@@ -92,6 +92,14 @@ const STEP_CAPABILITY_TABLE: Record<
     allowed: [...BASE_TOOLS],
     required: () => [],
   },
+  localize: {
+    allowed: [...BASE_TOOLS],
+    required: () => [],
+  },
+  "localize-review": {
+    allowed: [...BASE_TOOLS],
+    required: () => [],
+  },
 };
 
 function canonicalCapabilityKey(
@@ -872,6 +880,9 @@ const AGY_SCHEMA_FILES: Readonly<Record<string, string>> = {
   "lesson-patch": "lesson-patch.json",
   "lesson-review": "lesson-review.json",
   "course-review": "course-review.json",
+  "localize-glossary": "localize-glossary.json",
+  "localize-lesson": "localize-lesson.json",
+  "localize-review": "localize-review.json",
 };
 
 /**

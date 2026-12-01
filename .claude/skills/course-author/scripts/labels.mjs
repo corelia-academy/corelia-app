@@ -4,7 +4,7 @@
 // Ghi: <thư-mục-khóa>/labels.json dạng { "lessons": { "<id>": "Part X, Bài N" }, "modules": { "<id>": "Part X" } }
 import fs from "node:fs";
 import path from "node:path";
-import { computeLabels } from "./labels-lib.mjs";
+import { computeLabels, normalizeContentLocale } from "./labels-lib.mjs";
 
 export { computeLabels };
 
@@ -16,8 +16,17 @@ if (!fs.existsSync(currPath)) {
   process.exit(1);
 }
 
+let locale = "vi";
+const briefPath = path.join(dir, "brief.json");
+if (fs.existsSync(briefPath)) {
+  try {
+    const brief = JSON.parse(fs.readFileSync(briefPath, "utf8"));
+    locale = normalizeContentLocale(brief?.language, "vi");
+  } catch {}
+}
+
 const curriculum = JSON.parse(fs.readFileSync(currPath, "utf8"));
-const labels = computeLabels(curriculum);
+const labels = computeLabels(curriculum, { locale });
 
 const outPath = path.join(dir, "labels.json");
 fs.writeFileSync(outPath, JSON.stringify(labels, null, 2) + "\n", "utf8");

@@ -1,0 +1,67 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "LocalizeModuleReviewOutput",
+  "type": "object",
+  "required": ["locale", "module_id", "verdict", "checks", "issues"],
+  "additionalProperties": false,
+  "properties": {
+    "locale": { "type": "string", "enum": ["en", "zh-CN", "ko", "es", "zh-TW", "vi", "ja"] },
+    "module_id": { "type": "string", "minLength": 1, "pattern": "\\S" },
+    "verdict": { "type": "string", "enum": ["pass", "needs_fix"] },
+    "checks": {
+      "type": "array",
+      "minItems": 4,
+      "items": {
+        "type": "object",
+        "required": ["criterion", "result", "basis"],
+        "additionalProperties": false,
+        "properties": {
+          "criterion": {
+            "type": "string",
+            "enum": [
+              "native_phrasing",
+              "register_and_glossary",
+              "technical_accuracy",
+              "pedagogical_clarity"
+            ]
+          },
+          "result": { "type": "string", "enum": ["ok", "issue"] },
+          "basis": { "type": "string", "minLength": 1, "pattern": "\\S" }
+        }
+      }
+    },
+    "issues": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "lesson_id",
+          "location",
+          "criterion",
+          "severity",
+          "problem",
+          "original_excerpt",
+          "suggested_rewrite"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "lesson_id": { "type": "string", "minLength": 1, "pattern": "\\S" },
+          "location": { "type": "string", "minLength": 1, "pattern": "\\S" },
+          "criterion": {
+            "type": "string",
+            "enum": [
+              "native_phrasing",
+              "register_and_glossary",
+              "technical_accuracy",
+              "pedagogical_clarity"
+            ]
+          },
+          "severity": { "type": "string", "enum": ["blocking", "minor"] },
+          "problem": { "type": "string", "minLength": 1, "pattern": "\\S" },
+          "original_excerpt": { "type": "string", "minLength": 1, "pattern": "\\S" },
+          "suggested_rewrite": { "type": "string", "minLength": 1, "pattern": "\\S" }
+        }
+      }
+    }
+  }
+}

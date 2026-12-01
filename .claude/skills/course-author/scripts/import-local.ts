@@ -6,14 +6,22 @@ import * as path from "jsr:@std/path@1";
 import { getStuckLessons } from "./course-status-lib.mjs";
 import {
   filterCurriculumByProducedPhases,
+  planLocaleBackfill,
   planPhasedImport,
   resolveLocalSupabaseServiceKey,
 } from "./import-plan-lib.mjs";
 import {
   resolveCascadingStuckLessons,
   buildRelabeler,
+  computeLabels,
+  normalizeContentLocale,
   relabelObject,
 } from "./labels-lib.mjs";
+import {
+  lintLocalizedCourseMeta,
+  lintLocalizedLesson,
+  SUPPORTED_LOCALES,
+} from "./localize-lint.mjs";
 import {
   checkDiagram,
   layoutIssues,
@@ -26,6 +34,7 @@ import {
   diagramFile,
   publishMarkdown,
   renderDiagramPng,
+  setFontResolver,
 } from "../../../../supabase/functions/corelia-api/studio/diagram_render.ts";
 import {
   validateLesson,
@@ -37,6 +46,67 @@ import { acquireLock, lockDir } from "../../course-planner/scripts/lock.mjs";
 const rawArgs = Deno.args.filter((a) => !a.startsWith("--"));
 const isDryRun = Deno.args.includes("--dry-run");
 const targetDir = rawArgs[0] ? path.resolve(rawArgs[0]) : Deno.cwd();
+const scriptDir = path.dirname(path.fromFileUrl(import.meta.url));
+const repoRoot = path.resolve(scriptDir, "..", "..", "..", "..");
+
+// Resolve CJK fonts locally for diagram rendering (custom dir -> bundled studio fonts -> OS fonts)
+const LOCAL_CJK_FONT_CANDIDATES: Record<string, Array<{ file: string; family: string }>> = {
+  "zh-CN": [
+    { file: "NotoSansSC.ttf", family: "Noto Sans SC" },
+    { file: "NotoSansSC-Regular.ttf", family: "Noto Sans SC" },
+    { file: "C:/Windows/Fonts/msyh.ttc", family: "Microsoft YaHei" },
+    { file: "C:/Windows/Fonts/simsun.ttc", family: "SimSun" },
+    { file: "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc", family: "Noto Sans CJK SC" },
+    { file: "/System/Library/Fonts/PingFang.ttc", family: "PingFang SC" },
+  ],
+  "zh-TW": [
+    { file: "NotoSansTC.ttf", family: "Noto Sans TC" },
+    { file: "NotoSansTC-Regular.ttf", family: "Noto Sans TC" },
+    { file: "C:/Windows/Fonts/msjh.ttc", family: "Microsoft JhengHei" },
+    { file: "C:/Windows/Fonts/mingliub.ttc", family: "PMingLiU" },
+    { file: "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc", family: "Noto Sans CJK TC" },
+    { file: "/System/Library/Fonts/PingFang.ttc", family: "PingFang TC" },
+  ],
+  ko: [
+    { file: "NotoSansKR.ttf", family: "Noto Sans KR" },
+    { file: "NotoSansKR-Regular.ttf", family: "Noto Sans KR" },
+    { file: "C:/Windows/Fonts/malgun.ttf", family: "Malgun Gothic" },
+    { file: "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc", family: "Noto Sans CJK KR" },
+    { file: "/System/Library/Fonts/AppleSDGothicNeo.ttc", family: "Apple SD Gothic Neo" },
+  ],
+  ja: [
+    { file: "NotoSansJP.ttf", family: "Noto Sans JP" },
+    { file: "NotoSansJP-Regular.ttf", family: "Noto Sans JP" },
+    { file: "C:/Windows/Fonts/YuGothR.ttc", family: "Yu Gothic" },
+    { file: "C:/Windows/Fonts/meiryo.ttc", family: "Meiryo" },
+    { file: "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc", family: "Noto Sans CJK JP" },
+    { file: "/System/Library/Fonts/Hiragino Sans W3.ttc", family: "Hiragino Sans" },
+  ],
+};
+
+setFontResolver(async (locale: string) => {
+  const candidates = LOCAL_CJK_FONT_CANDIDATES[locale];
+  if (!candidates) return null;
+  const searchDirs = [
+    Deno.env.get("CORELIA_CJK_FONTS_DIR"),
+    path.join(repoRoot, "supabase", "functions", "corelia-api", "studio", "assets", "fonts"),
+  ].filter((d): d is string => Boolean(d && d.trim()));
+
+  for (const cand of candidates) {
+    const resolvedPaths = path.isAbsolute(cand.file)
+      ? [cand.file]
+      : searchDirs.map((d) => path.join(d, cand.file));
+    for (const p of resolvedPaths) {
+      try {
+        const buffer = await Deno.readFile(p);
+        return { buffer, family: cand.family };
+      } catch {
+        // try next candidate
+      }
+    }
+  }
+  return null;
+});
 
 // Tự động xác định danh sách bài bị kẹt bằng logic chung với course-status.mjs (mọi bài không ở trạng thái "đạt")
 let autoStuckLessons: string[];
@@ -60,8 +130,6 @@ if (stuckArg) {
 let serviceKey = Deno.env.get("SERVICE_KEY");
 
 if (!isDryRun && !serviceKey) {
-  const scriptDir = path.dirname(path.fromFileUrl(import.meta.url));
-  const repoRoot = path.resolve(scriptDir, "..", "..", "..", "..");
   serviceKey = await resolveLocalSupabaseServiceKey({
     repoRoot,
     envServiceKey: serviceKey,
@@ -142,6 +210,196 @@ const renderSnippet = (snippet: any, lessonId: string, stepNo: number): string =
   return `${fence}${snippet.language.trim()}\n${snippet.code.replace(/\n+$/, "")}\n${fence}`;
 };
 
+const PRACTICE_LABELS: Record<
+  string,
+  {
+    sectionHeading: string;
+    stepPrefix: string;
+    doLabel: string;
+    expectLabel: string;
+    recordLabel: string;
+    errorsLabel: string;
+  }
+> = {
+  vi: {
+    sectionHeading: "Các bước",
+    stepPrefix: "Bước",
+    doLabel: "Làm:",
+    expectLabel: "Bạn sẽ thấy:",
+    recordLabel: "Ghi vào ghi chú:",
+    errorsLabel: "Lỗi hay gặp:",
+  },
+  en: {
+    sectionHeading: "Steps",
+    stepPrefix: "Step",
+    doLabel: "Do:",
+    expectLabel: "You will see:",
+    recordLabel: "Note to record:",
+    errorsLabel: "Common errors:",
+  },
+  ja: {
+    sectionHeading: "手順",
+    stepPrefix: "ステップ",
+    doLabel: "手順:",
+    expectLabel: "確認結果:",
+    recordLabel: "メモに記録:",
+    errorsLabel: "よくあるエラー:",
+  },
+  ko: {
+    sectionHeading: "단계",
+    stepPrefix: "단계",
+    doLabel: "실행:",
+    expectLabel: "예상 결과:",
+    recordLabel: "메모 기록:",
+    errorsLabel: "자주 발생하는 오류:",
+  },
+  "zh-CN": {
+    sectionHeading: "步骤",
+    stepPrefix: "步骤",
+    doLabel: "操作:",
+    expectLabel: "预期输出:",
+    recordLabel: "记录要点:",
+    errorsLabel: "常见错误:",
+  },
+  "zh-TW": {
+    sectionHeading: "步驟",
+    stepPrefix: "步驟",
+    doLabel: "操作:",
+    expectLabel: "預期結果:",
+    recordLabel: "記錄要點:",
+    errorsLabel: "常見錯誤:",
+  },
+  es: {
+    sectionHeading: "Pasos",
+    stepPrefix: "Paso",
+    doLabel: "Haz esto:",
+    expectLabel: "Verás:",
+    recordLabel: "Anota:",
+    errorsLabel: "Errores comunes:",
+  },
+};
+
+function hasVerifiedCaptionProof(ev: any): boolean {
+  return Boolean(
+    ev &&
+      typeof ev === "object" &&
+      (Number(ev.cue_count) > 0 ||
+        (typeof ev.cue_text_sha256 === "string" && ev.cue_text_sha256.trim().length > 0)),
+  );
+}
+
+function resolveVerifiedSubtitleLocales(canonVideo: any, researchVideo: any): string[] {
+  const verified = new Set<string>();
+  const addLoc = (raw: unknown) => {
+    if (typeof raw !== "string" || !raw.trim()) return;
+    const norm = normalizeContentLocale(raw, "");
+    if (norm && SUPPORTED_LOCALES.includes(norm)) verified.add(norm);
+  };
+  addLoc(canonVideo?.caption_evidence?.language);
+  addLoc(researchVideo?.caption_evidence?.language);
+  if (Array.isArray(researchVideo?.subtitle_locales)) {
+    for (const l of researchVideo.subtitle_locales) addLoc(l);
+  }
+  let hasVerifiedEvidence =
+    hasVerifiedCaptionProof(canonVideo?.caption_evidence) ||
+    hasVerifiedCaptionProof(researchVideo?.caption_evidence);
+  const normSec = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : 0);
+  const targetStart = normSec(canonVideo?.start_seconds);
+  const targetEnd = normSec(canonVideo?.end_seconds);
+  if (Array.isArray(researchVideo?.segments)) {
+    for (const seg of researchVideo.segments) {
+      const segStart = normSec(seg?.start_seconds ?? seg?.caption_evidence?.start_seconds);
+      const segEnd = normSec(seg?.end_seconds ?? seg?.caption_evidence?.end_seconds);
+      const evStart = normSec(seg?.caption_evidence?.start_seconds ?? seg?.start_seconds);
+      const evEnd = normSec(seg?.caption_evidence?.end_seconds ?? seg?.end_seconds);
+      if (
+        (segStart === targetStart && segEnd === targetEnd) ||
+        (evStart === targetStart && evEnd === targetEnd)
+      ) {
+        addLoc(seg?.caption_evidence?.language);
+        addLoc(seg?.language);
+        if (hasVerifiedCaptionProof(seg?.caption_evidence)) hasVerifiedEvidence = true;
+      }
+    }
+  }
+  if (verified.size === 0 && hasVerifiedEvidence) {
+    addLoc(researchVideo?.language ?? "en");
+  }
+  return Array.from(verified);
+}
+
+function buildPracticeMarkdownAndCopy(
+  items: any[],
+  canonicalItems: any[],
+  locale: string,
+  lessonId: string,
+): {
+  stepsMarkdownSuffix: string;
+  checklistConfigItems: Array<{ id: string; label: string }>;
+  practiceCopy: Record<string, { title?: string; label?: string }>;
+} {
+  const lbl = PRACTICE_LABELS[locale] ?? PRACTICE_LABELS.en;
+  if (!Array.isArray(canonicalItems) || canonicalItems.length === 0) {
+    return { stepsMarkdownSuffix: "", checklistConfigItems: [], practiceCopy: {} };
+  }
+  const checklistConfigItems: Array<{ id: string; label: string }> = [];
+  const practiceCopy: Record<string, { title?: string; label?: string }> = {};
+  const locById = new Map<string, any>(
+    (items ?? []).filter((x: any) => x && typeof x.id === "string" && x.id.trim()).map((x: any) => [x.id, x]),
+  );
+
+  const steps = canonicalItems
+    .map((canonStep: any, index: number) => {
+      const stepId = String(canonStep?.id ?? `step-${index + 1}`);
+      const s = items === canonicalItems ? canonStep : (locById.get(stepId) ?? items?.[index]);
+      if (!s) {
+        throw new Error(`${lessonId}: thiếu bước thực hành id="${stepId}" trong bản địa hóa`);
+      }
+      const label = `${lbl.stepPrefix} ${index + 1}: ${s.title ?? s.action}`;
+      checklistConfigItems.push({ id: stepId, label });
+      practiceCopy[stepId] = { ...(s.title ? { title: String(s.title) } : {}), label };
+      return [
+        `### ${label}`,
+        `**${lbl.doLabel}** ${s.action}`,
+        ...(canonStep?.snippet ? [renderSnippet(canonStep.snippet, lessonId, index + 1)] : []),
+        `**${lbl.expectLabel}** ${s.expected}`,
+        ...(s.record ? [`**${lbl.recordLabel}** ${s.record}`] : []),
+        ...((s.common_errors ?? []).length
+          ? [[`**${lbl.errorsLabel}**`, ...s.common_errors.map((e: string) => `- ${e}`)].join("\n")]
+          : []),
+      ].join("\n\n");
+    })
+    .join("\n\n");
+
+  return {
+    stepsMarkdownSuffix: `\n\n## ${lbl.sectionHeading}\n\n${steps}`,
+    checklistConfigItems,
+    practiceCopy,
+  };
+}
+
+const primaryLocale = normalizeContentLocale(brief?.language, "vi");
+
+// Discover target localized directories under locales/<locale>/ containing course.json
+const discoveredTargetLocales: string[] = [];
+const localesRootDir = path.join(targetDir, "locales");
+try {
+  for await (const entry of Deno.readDir(localesRootDir)) {
+    if (!entry.isDirectory) continue;
+    if (!SUPPORTED_LOCALES.includes(entry.name) || entry.name === primaryLocale) continue;
+    try {
+      await Deno.stat(path.join(localesRootDir, entry.name, "course.json"));
+      discoveredTargetLocales.push(entry.name);
+    } catch {
+      // ignore incomplete locale directory
+    }
+  }
+} catch {
+  // no locales/ directory — single-locale course
+}
+discoveredTargetLocales.sort();
+const supportedLocales = [primaryLocale, ...discoveredTargetLocales];
+
 const execSql = async (sql: string): Promise<string> => {
   const proc = new Deno.Command("docker", {
     args: ["exec", "-i", "supabase_db_corelia-app", "psql", "-U", "postgres", "-v", "ON_ERROR_STOP=1", "-At"],
@@ -156,6 +414,28 @@ const execSql = async (sql: string): Promise<string> => {
   if (!result.success) throw new Error(new TextDecoder().decode(result.stderr));
   return new TextDecoder().decode(result.stdout).trim();
 };
+
+const overlayDiagramStem = (id: string) =>
+  id.toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "") || "x";
+
+// Keep English overlay diagrams distinct from legacy Vietnamese suffix-less PNGs
+function overlayDiagramFile(lessonId: string, diagramId: string, locale: string): string {
+  if (locale === "en" && primaryLocale !== "en") {
+    const locSuffix = "_en";
+    const maxBase = Math.max(1, 60 - locSuffix.length);
+    const base =
+      `${overlayDiagramStem(lessonId)}-${overlayDiagramStem(diagramId)}`.slice(0, maxBase).replace(/-+$/, "") || "x";
+    return `${base}${locSuffix}.png`;
+  }
+  return diagramFile(lessonId, diagramId, locale);
+}
+
+function publishOverlayMarkdown(markdown: string, cId: string, lessonId: string, locale: string): string {
+  return markdown.replace(
+    /(!\[[^\]]*\]\()diagram:([^)\s]+)\)/g,
+    (_m, head: string, id: string) => `${head}/lesson-image/${cId}/${overlayDiagramFile(lessonId, id, locale)})`,
+  );
+}
 
 const buildLessonArtifacts = async (
   cl: any,
@@ -191,25 +471,19 @@ const buildLessonArtifacts = async (
     rec.code?.instructions ??
     "";
 
+  let canonicalChecklistConfigItems: Array<{ id: string; label: string }> = [];
   if (cl.type === "practice" && rec.practice?.checklist_items?.length) {
-    const steps = rec.practice.checklist_items
-      .map((s: any, index: number) =>
-        [
-          `### Bước ${index + 1}: ${s.title ?? s.action}`,
-          `**Làm:** ${s.action}`,
-          ...(s.snippet ? [renderSnippet(s.snippet, cl.lesson_id, index + 1)] : []),
-          `**Bạn sẽ thấy:** ${s.expected}`,
-          ...(s.record ? [`**Ghi vào ghi chú:** ${s.record}`] : []),
-          ...((s.common_errors ?? []).length
-            ? [["**Lỗi hay gặp:**", ...s.common_errors.map((e: string) => `- ${e}`)].join("\n")]
-            : []),
-        ].join("\n\n")
-      )
-      .join("\n\n");
-    markdown += `\n\n## Các bước\n\n${steps}`;
+    const builtPractice = buildPracticeMarkdownAndCopy(
+      rec.practice.checklist_items,
+      rec.practice.checklist_items,
+      primaryLocale,
+      cl.lesson_id,
+    );
+    markdown += builtPractice.stepsMarkdownSuffix;
+    canonicalChecklistConfigItems = builtPractice.checklistConfigItems;
   }
 
-  // 3. Kiểm tra và render sơ đồ
+  // 3. Kiểm tra và render sơ đồ theo primaryLocale
   for (const diagram of rec.article?.diagrams ?? []) {
     const spec: Diagram = {
       title: "",
@@ -236,9 +510,9 @@ const buildLessonArtifacts = async (
         hints,
       });
     }
-    const pngBytes = await renderDiagramPng(spec, undefined, undefined, { targetWidth: LESSON_DIAGRAM_WIDTH });
+    const pngBytes = await renderDiagramPng(spec, primaryLocale, undefined, { targetWidth: LESSON_DIAGRAM_WIDTH });
     localImages.push({
-      path: appImagePath(courseId, diagramFile(cl.lesson_id, diagram.id)),
+      path: appImagePath(courseId, diagramFile(cl.lesson_id, diagram.id, primaryLocale)),
       bytes: pngBytes,
     });
   }
@@ -247,17 +521,23 @@ const buildLessonArtifacts = async (
   const data: Record<string, unknown> = {
     title: rec.title,
     short_description: rec.short_description,
-    description_markdown: publishMarkdown(markdown, courseId, cl.lesson_id),
+    description_markdown: publishMarkdown(markdown, courseId, cl.lesson_id, primaryLocale),
     resources,
     lesson_format: cl.type,
     duration_seconds: rec.duration_seconds ?? 600,
   };
 
   if (cl.type === "video" && rec.video) {
+    const researchVideo = research.videos?.find((v: any) => v.video_id === rec.video.video_id);
+    const videoPrimaryLocale = normalizeContentLocale(researchVideo?.language ?? "en", "en");
+    const verifiedSubs = resolveVerifiedSubtitleLocales(rec.video, researchVideo);
     Object.assign(data, {
       youtube_url: rec.video.youtube_url,
       youtube_start_seconds: rec.video.start_seconds,
       youtube_end_seconds: rec.video.end_seconds > 0 ? rec.video.end_seconds : null,
+      video_primary_locale: videoPrimaryLocale,
+      has_subtitle: verifiedSubs.length > 0,
+      subtitle_locales: verifiedSubs,
     });
   }
 
@@ -268,14 +548,11 @@ const buildLessonArtifacts = async (
     };
   }
 
-  if (cl.type === "practice" && rec.practice?.checklist_items) {
+  if (cl.type === "practice" && canonicalChecklistConfigItems.length > 0) {
     data.practice_config = {
       mode: "checklist",
       revision: 1,
-      checklist_items: rec.practice.checklist_items.map((s: any, i: number) => ({
-        id: s.id ?? `step-${i + 1}`,
-        label: `Bước ${i + 1}: ${s.title ?? s.action}`,
-      })),
+      checklist_items: canonicalChecklistConfigItems,
     };
   }
 
@@ -309,17 +586,21 @@ const buildLessonArtifacts = async (
 
   const lessonRow = `(${quote(courseId)},${quote(cl.lesson_id)},${quote(sectionId)},${sortOrder},${json(finalData)},${isLessonPublished})`;
 
-  // 6. Validate và chuẩn bị câu hỏi trắc nghiệm
+  // 6. Validate và chuẩn bị câu hỏi trắc nghiệm (bắt buộc options là object có id để hỗ trợ question_copy)
   for (const [qIndex, q] of (rec.quiz?.questions ?? []).entries()) {
+    const options = Array.isArray(q.options) ? q.options : [];
+    if (options.some((o: any) => !o || typeof o !== "object" || typeof o.id !== "string" || !o.id.trim() || typeof o.text !== "string")) {
+      throw new Error(`${cl.lesson_id} q${qIndex + 1}: options phải là object { id, text } để hỗ trợ đa ngôn ngữ`);
+    }
     const questionId = `${courseId}-${cl.lesson_id}-q${qIndex + 1}`.toLowerCase();
     let question = {
       id: questionId,
       type: "mcq" as const,
       question: q.prompt,
-      options: q.options,
+      options,
       correct_index: q.correct_index,
       explanation: q.explanation,
-      locale: "vi",
+      locale: primaryLocale,
     };
     if (isLessonPublished) {
       question = relabelObject(question, relabelText);
@@ -334,6 +615,259 @@ const buildLessonArtifacts = async (
   }
 
   return { lessonRow, localQuestions, localImages, localDiagramHints };
+};
+
+const FORBIDDEN_COURSE_LOCALE_KEYS = [
+  "instructors",
+  "has_certificate",
+  "final_assignment_fields",
+  "owner_type",
+  "co_instructor_permissions",
+  "published",
+  "archived_at",
+] as const;
+
+const FORBIDDEN_LESSON_LOCALE_KEYS = [
+  "lesson_format",
+  "quiz_config",
+  "practice_config",
+  "code_exercise_config",
+  "published",
+  "archived_at",
+] as const;
+
+const buildLocaleImportArtifacts = async ({
+  validationCurriculum,
+  validationFinalAssignment,
+  curriculumForLabels,
+  writeFinalAssignment,
+  localesToProcess,
+  getSectionsForLocale,
+  getLessonsForLocale,
+  rawLessonsMap,
+  effectiveStuckSet,
+}: {
+  validationCurriculum: any;
+  validationFinalAssignment: any;
+  curriculumForLabels: any;
+  writeFinalAssignment: boolean;
+  localesToProcess: string[];
+  getSectionsForLocale: (loc: string) => Array<{ module_id: string }>;
+  getLessonsForLocale: (loc: string) => Array<{ cl: any }>;
+  rawLessonsMap: Map<string, any>;
+  effectiveStuckSet: Set<string>;
+}) => {
+  const courseLocaleRows: string[] = [];
+  const sectionLocaleRows: string[] = [];
+  const lessonLocaleRows: string[] = [];
+  const localeImages: { path: string; bytes: Uint8Array }[] = [];
+  const localeDiagramHints: { locale: string; lesson_id: string; diagram_id: string; hints: string[] }[] = [];
+
+  if (localesToProcess.length === 0) {
+    return { courseLocaleRows, sectionLocaleRows, lessonLocaleRows, localeImages, localeDiagramHints };
+  }
+
+  const nowIso = new Date().toISOString();
+  const targetOutcomeCount = Array.isArray(curriculumForLabels?.outcomes) ? curriculumForLabels.outcomes.length : 0;
+
+  for (const loc of localesToProcess) {
+    const validLabels = new Set<string>(
+      Object.values(computeLabels(curriculumForLabels, { locale: loc }).lessons),
+    );
+    // Reject importing a locale while any committed module review in that locale is still needs_fix
+    for (const mod of curriculumForLabels?.modules ?? []) {
+      const reviewRec = await readOptional(`locales/${loc}/reviews/${mod.module_id}.json`);
+      if (reviewRec && reviewRec.verdict === "needs_fix") {
+        throw new Error(
+          `locales/${loc}/reviews/${mod.module_id}.json vẫn ở trạng thái needs_fix; sửa xong mới được import.`,
+        );
+      }
+    }
+
+    const locCourse = await read(`locales/${loc}/course.json`);
+    const metaErrors = lintLocalizedCourseMeta(validationCurriculum, validationFinalAssignment, locCourse, loc, {
+      validLabels,
+      requireDeclaredLocale: true,
+    });
+    if (metaErrors.length > 0) {
+      throw new Error(`locales/${loc}/course.json không hợp lệ:\n${metaErrors.join("\n")}`);
+    }
+    const locRelabelText = buildRelabeler(curriculumForLabels, effectiveStuckSet, { locale: loc });
+
+    const c = locCourse.course;
+    const courseLocaleData: Record<string, unknown> = {
+      title: c.title,
+      short_description: c.short_description,
+      description: c.description,
+      learning_outcomes: (c.learning_outcomes ?? []).slice(0, targetOutcomeCount),
+      updated_at: nowIso,
+    };
+    if (writeFinalAssignment && validationFinalAssignment && c.final_assignment_title) {
+      courseLocaleData.final_assignment_title = c.final_assignment_title;
+      courseLocaleData.final_assignment_description = c.final_assignment_description;
+      courseLocaleData.final_assignment_instructions = c.final_assignment_instructions;
+    }
+    for (const k of FORBIDDEN_COURSE_LOCALE_KEYS) delete courseLocaleData[k];
+    courseLocaleRows.push(`(${quote(courseId)},${quote(loc)},${json(courseLocaleData)})`);
+
+    const locSectionsById = new Map<string, any>((locCourse.sections ?? []).map((s: any) => [s.module_id, s]));
+    for (const sec of getSectionsForLocale(loc)) {
+      const lSec = locSectionsById.get(sec.module_id);
+      if (!lSec) {
+        throw new Error(`locales/${loc}/course.json thiếu section "${sec.module_id}"`);
+      }
+      const secLocaleData = {
+        title: locRelabelText(lSec.title),
+        description: locRelabelText(lSec.description),
+        updated_at: nowIso,
+      };
+      sectionLocaleRows.push(`(${quote(courseId)},${quote(sec.module_id)},${quote(loc)},${json(secLocaleData)})`);
+    }
+
+    for (const { cl } of getLessonsForLocale(loc)) {
+      const canonRec = rawLessonsMap.get(cl.lesson_id);
+      const locRec = await read(`locales/${loc}/lessons/${cl.lesson_id}.json`);
+      const lessonErrs = lintLocalizedLesson(canonRec, locRec, loc, { validLabels });
+      if (lessonErrs.length > 0) {
+        throw new Error(`locales/${loc}/lessons/${cl.lesson_id}.json không hợp lệ:\n${lessonErrs.join("\n")}`);
+      }
+
+      const locResources = [...(locRec.resources ?? [])];
+      for (const vid of canonRec.suggested_videos ?? []) {
+        const v = research.videos?.find((item: any) => item.video_id === vid);
+        if (v) {
+          const title = String(v.title).split(" | ")[0];
+          locResources.push({
+            title: `Video: ${title} — ${v.channel}`,
+            url: `https://www.youtube.com/watch?v=${vid}`,
+          });
+        }
+      }
+      const resErrs = validateResources(locResources);
+      if (resErrs.length) {
+        throw new Error(`[${loc}] ${cl.lesson_id}: resources: ${resErrs.join(", ")}`);
+      }
+
+      const lessonLocaleData: Record<string, unknown> = {
+        title: locRec.title,
+        short_description: locRec.short_description,
+        resources: locResources,
+        updated_at: nowIso,
+      };
+
+      if (cl.type === "article" && locRec.article) {
+        const canonDiagramsById = new Map<string, any>((canonRec.article?.diagrams ?? []).map((d: any) => [d.id, d]));
+        for (const locDiag of locRec.article.diagrams ?? []) {
+          const canonDiag = canonDiagramsById.get(locDiag.id);
+          const canonNodesById = new Map<string, any>((canonDiag?.nodes ?? []).map((n: any) => [n.id, n]));
+          const canonEdges = canonDiag?.edges ?? [];
+          const locEdges = locDiag.edges ?? [];
+          const usedCanonEdges = new Set<number>();
+          const spec: Diagram = {
+            title: "",
+            nodes: (locDiag.nodes ?? []).map((n: any) => {
+              const cn = canonNodesById.get(n.id) ?? {};
+              return { shape: "box", ...cn, id: n.id, label: n.label };
+            }),
+            edges: locEdges.map((e: any, idx: number) => {
+              let matchIdx = canonEdges.findIndex(
+                (x: any, ci: number) => !usedCanonEdges.has(ci) && x.from === e.from && x.to === e.to,
+              );
+              if (matchIdx < 0 && !usedCanonEdges.has(idx)) matchIdx = idx;
+              if (matchIdx >= 0) usedCanonEdges.add(matchIdx);
+              const ce = matchIdx >= 0 ? canonEdges[matchIdx] : {};
+              return { style: "solid", crossed: false, ...ce, from: e.from, to: e.to, label: e.label ?? "" };
+            }),
+          };
+          const blocking = [
+            ...new Set([
+              ...checkDiagram(spec),
+              ...checkDiagram(spec, { targetWidth: LESSON_DIAGRAM_WIDTH }),
+            ]),
+          ];
+          if (blocking.length) {
+            throw new Error(`[${loc}] ${cl.lesson_id}/${locDiag.id}: sơ đồ không hợp lệ: ${blocking.join("; ")}`);
+          }
+          const hints = [...new Set([...layoutIssues(spec), ...wordingIssues(spec)])];
+          if (hints.length) {
+            localeDiagramHints.push({ locale: loc, lesson_id: cl.lesson_id, diagram_id: locDiag.id, hints });
+          }
+          const pngBytes = await renderDiagramPng(spec, loc, undefined, { targetWidth: LESSON_DIAGRAM_WIDTH });
+          localeImages.push({
+            path: appImagePath(courseId, overlayDiagramFile(cl.lesson_id, locDiag.id, loc)),
+            bytes: pngBytes,
+          });
+        }
+        lessonLocaleData.description_markdown = publishOverlayMarkdown(
+          locRec.article.description_markdown,
+          courseId,
+          cl.lesson_id,
+          loc,
+        );
+      } else if (cl.type === "video" && locRec.video) {
+        const researchVideo = research.videos?.find((v: any) => v.video_id === canonRec.video?.video_id);
+        const verifiedSubs = resolveVerifiedSubtitleLocales(canonRec.video, researchVideo);
+        lessonLocaleData.description_markdown = locRec.video.description_markdown;
+        if (canonRec.video?.youtube_url) {
+          lessonLocaleData.youtube_url = canonRec.video.youtube_url;
+          lessonLocaleData.youtube_start_seconds = canonRec.video.start_seconds ?? 0;
+          lessonLocaleData.youtube_end_seconds = canonRec.video.end_seconds > 0 ? canonRec.video.end_seconds : null;
+        }
+        lessonLocaleData.video_primary_locale = normalizeContentLocale(researchVideo?.language ?? "en", "en");
+        lessonLocaleData.has_subtitle = verifiedSubs.length > 0;
+        lessonLocaleData.subtitle_locales = verifiedSubs;
+      } else if (cl.type === "quiz" && locRec.quiz) {
+        const questionCopy: Record<string, unknown> = {};
+        for (const [qIndex, lq] of (locRec.quiz.questions ?? []).entries()) {
+          const questionId = `${courseId}-${cl.lesson_id}-q${qIndex + 1}`.toLowerCase();
+          questionCopy[questionId] = {
+            question: lq.prompt,
+            explanation: lq.explanation,
+            options: Object.fromEntries((lq.options ?? []).map((o: any) => [o.id, o.text])),
+          };
+        }
+        lessonLocaleData.question_copy = questionCopy;
+      } else if (cl.type === "code_exercise" && locRec.code) {
+        const cLocale: Record<string, unknown> = {
+          instructions: locRec.code.instructions,
+          ...(Array.isArray(locRec.code.hints) && locRec.code.hints.length > 0 ? { hints: locRec.code.hints } : {}),
+        };
+        if (canonRec.code?.mode === "fill") {
+          cLocale.blank_feedback = Object.fromEntries(
+            (locRec.code.blanks ?? []).map((b: any) => [b.id, b.feedback]),
+          );
+        } else {
+          cLocale.test_copy = Object.fromEntries(
+            (locRec.code.tests ?? []).map((t: any) => [
+              t.id,
+              {
+                description: t.description,
+                ...(t.failure_message ? { failure_message: t.failure_message } : {}),
+                ...(t.hint ? { hint: t.hint } : {}),
+              },
+            ]),
+          );
+        }
+        lessonLocaleData.code_exercise_locale = cLocale;
+      } else if (cl.type === "practice" && locRec.practice) {
+        const builtPractice = buildPracticeMarkdownAndCopy(
+          locRec.practice.checklist_items ?? [],
+          canonRec.practice?.checklist_items ?? [],
+          loc,
+          cl.lesson_id,
+        );
+        lessonLocaleData.description_markdown = `${locRec.practice.instructions_markdown ?? ""}${builtPractice.stepsMarkdownSuffix}`;
+        lessonLocaleData.practice_copy = builtPractice.practiceCopy;
+      }
+
+      const isPublished = !effectiveStuckSet.has(cl.lesson_id);
+      const finalLocData = isPublished ? relabelObject(lessonLocaleData, locRelabelText) : lessonLocaleData;
+      for (const k of FORBIDDEN_LESSON_LOCALE_KEYS) delete finalLocData[k];
+      lessonLocaleRows.push(`(${quote(courseId)},${quote(cl.lesson_id)},${quote(loc)},${json(finalLocData)})`);
+    }
+  }
+
+  return { courseLocaleRows, sectionLocaleRows, lessonLocaleRows, localeImages, localeDiagramHints };
 };
 
 const uploadImagesAndExecTx = async (
@@ -433,7 +967,10 @@ if (isPhasedMode) {
       'courseBySlug', (select json_build_object('id', id, 'slug', slug, 'published', published, 'data', data) from public.courses where slug=${quote(brief.slug)} limit 1),
       'courseById', (select json_build_object('id', id, 'slug', slug, 'published', published, 'data', data) from public.courses where id=${quote(courseId)} limit 1),
       'sections', coalesce((select json_agg(json_build_object('id', id, 'sort_order', sort_order, 'data', data) order by sort_order) from public.course_sections where course_id=${quote(courseId)}), '[]'::json),
-      'lessons', coalesce((select json_agg(json_build_object('id', id, 'section_id', section_id, 'sort_order', sort_order, 'published', published, 'data', data) order by sort_order) from public.course_lessons where course_id=${quote(courseId)}), '[]'::json)
+      'lessons', coalesce((select json_agg(json_build_object('id', id, 'section_id', section_id, 'sort_order', sort_order, 'published', published, 'data', data) order by sort_order) from public.course_lessons where course_id=${quote(courseId)}), '[]'::json),
+      'courseLocales', coalesce((select json_agg(locale) from public.course_locales where course_id=${quote(courseId)}), '[]'::json),
+      'sectionLocales', coalesce((select json_agg(json_build_object('locale', locale, 'section_id', section_id)) from public.course_section_locales where course_id=${quote(courseId)}), '[]'::json),
+      'lessonLocales', coalesce((select json_agg(json_build_object('locale', locale, 'lesson_id', lesson_id)) from public.course_lesson_locales where course_id=${quote(courseId)}), '[]'::json)
     )::text;`;
     const rawState = await execSql(stateSql);
     dbState = JSON.parse(rawState) as Record<string, unknown>;
@@ -453,18 +990,34 @@ if (isPhasedMode) {
     fileStuckIds: Array.from(stuckLessonSet),
     rawLessonsMap,
     hasFinalAssignment: finalAssignment !== null,
+    locale: primaryLocale,
   });
+
+  const localeBackfill = planLocaleBackfill({
+    committedSections: plan.expectedSections,
+    committedLessons: plan.expectedLessons,
+    discoveredTargetLocales,
+    dbCourseLocales: (dbState.courseLocales as string[] | undefined) ?? [],
+    dbSectionLocales: (dbState.sectionLocales as Array<{ locale: string; section_id: string }> | undefined) ?? [],
+    dbLessonLocales: (dbState.lessonLocales as Array<{ locale: string; lesson_id: string }> | undefined) ?? [],
+    isFirstImport: plan.isFirstImport,
+  });
+
+  const nothingNew = plan.isNoop && !localeBackfill.hasPendingLocales;
+  const effectiveCoursePublished = plan.isNoop
+    ? Boolean((dbState.courseById as { published?: boolean } | null)?.published ?? false)
+    : plan.coursePublished;
 
   const baseSummary = {
     ...(isDryRun ? { dry_run: true } : { success: true }),
     mode: "phased",
-    nothing_new: plan.isNoop,
+    nothing_new: nothingNew,
     course_id: courseId,
     slug: brief.slug,
     imported_phases: plan.importedPhaseIds,
     phases_to_import: plan.pendingPhaseIds,
     is_last_phase: plan.isLastPhase,
-    published: plan.coursePublished,
+    published: effectiveCoursePublished,
     is_updating: plan.isUpdating,
     stuck_lessons: Array.from(plan.effectiveStuckSet),
     unverified_outcomes: plan.unverifiedOutcomes.map((u: { outcome_id: string }) => u.outcome_id),
@@ -472,12 +1025,12 @@ if (isPhasedMode) {
     lessons_stuck: plan.stuckCount,
   };
 
-  if (plan.isNoop) {
+  if (nothingNew) {
     console.log(
       JSON.stringify(
         {
           ...baseSummary,
-          message: "Không có phase mới nào cần import.",
+          message: "Không có phase hoặc bản dịch mới nào cần import.",
           sections: 0,
           lessons: 0,
           questions: 0,
@@ -527,7 +1080,38 @@ if (isPhasedMode) {
     return `(${quote(courseId)},${quote(sec.module_id)},${sec.sort_order},${json(secData)})`;
   });
 
+  const fullCourseFinal = await readOptional("final_assignment.json");
+  const localeImport = await buildLocaleImportArtifacts({
+    validationCurriculum: curriculum,
+    validationFinalAssignment: fullCourseFinal,
+    curriculumForLabels: committedCurriculum,
+    writeFinalAssignment: Boolean(isLastPhase && finalAssignment),
+    localesToProcess: localeBackfill.localesToUpsert,
+    getSectionsForLocale: (loc) => localeBackfill.sectionsByLocale.get(loc) ?? [],
+    getLessonsForLocale: (loc) => localeBackfill.lessonsByLocale.get(loc) ?? [],
+    rawLessonsMap,
+    effectiveStuckSet: plan.effectiveStuckSet,
+  });
+  images.push(...localeImport.localeImages);
+
+  const dbI18nRaw = (dbState.courseById as { data?: { i18n?: Record<string, unknown> } } | null)?.data?.i18n;
+  const dbEnabledLocales = Array.isArray(dbI18nRaw?.supported_locales)
+    ? dbI18nRaw.supported_locales
+        .map((l) => (typeof l === "string" ? normalizeContentLocale(l, "") : ""))
+        .filter((l) => l && SUPPORTED_LOCALES.includes(l) && l !== primaryLocale)
+    : [];
+  const mergedSupportedLocales = [
+    primaryLocale,
+    ...Array.from(
+      new Set([
+        ...dbEnabledLocales,
+        ...discoveredTargetLocales,
+      ]),
+    ).sort(),
+  ];
+
   const sqlParts: string[] = ["BEGIN;"];
+  const i18nConfig = { supported_locales: mergedSupportedLocales, primary_content_locale: primaryLocale };
   if (plan.isFirstImport) {
     const courseData: Record<string, unknown> = {
       title: brief.title,
@@ -537,7 +1121,7 @@ if (isPhasedMode) {
       level: brief.level,
       learning_outcomes: plan.learningOutcomes,
       thumbnail_url: "",
-      i18n: { supported_locales: ["vi"], primary_content_locale: "vi" },
+      i18n: i18nConfig,
       owner_type: "corelia",
       has_sections: true,
       instructor_name: instructorName,
@@ -554,10 +1138,16 @@ if (isPhasedMode) {
     sqlParts.push(
       `INSERT INTO public.courses (id,instructor_id,published,slug,data) VALUES (${quote(courseId)},${quote(instructorId)},${plan.coursePublished},${quote(brief.slug)},${json(courseData)});`,
     );
+  } else if (plan.isNoop) {
+    // Locale-only backfill: preserve existing published flag, canonical course data, and instructor i18n settings
+    sqlParts.push(
+      `UPDATE public.courses SET data=jsonb_set(coalesce(data,'{}'::jsonb),'{i18n}',coalesce(data->'i18n','{}'::jsonb)||${json(i18nConfig)},true) WHERE id=${quote(courseId)} AND slug=${quote(brief.slug)};`,
+    );
   } else {
     const patchEntries = [
       `'learning_outcomes', ${json(plan.learningOutcomes)}`,
       `'is_updating', ${json(plan.isUpdating)}`,
+      `'i18n', coalesce(data->'i18n','{}'::jsonb)||${json(i18nConfig)}`,
     ];
     if (isLastPhase && finalAssignment) {
       patchEntries.push(
@@ -585,16 +1175,35 @@ if (isPhasedMode) {
       `INSERT INTO public.course_section_questions (id,course_id,lesson_id,sort_order,data) VALUES\n${questionRows.join(",\n")};`,
     );
   }
+  if (localeImport.courseLocaleRows.length > 0) {
+    sqlParts.push(
+      `INSERT INTO public.course_locales (course_id,locale,data) VALUES\n${localeImport.courseLocaleRows.join(",\n")}\nON CONFLICT (course_id,locale) DO UPDATE SET data=EXCLUDED.data;`,
+    );
+  }
+  if (localeImport.sectionLocaleRows.length > 0) {
+    sqlParts.push(
+      `INSERT INTO public.course_section_locales (course_id,section_id,locale,data) VALUES\n${localeImport.sectionLocaleRows.join(",\n")}\nON CONFLICT (course_id,section_id,locale) DO UPDATE SET data=EXCLUDED.data;`,
+    );
+  }
+  if (localeImport.lessonLocaleRows.length > 0) {
+    sqlParts.push(
+      `INSERT INTO public.course_lesson_locales (course_id,lesson_id,locale,data) VALUES\n${localeImport.lessonLocaleRows.join(",\n")}\nON CONFLICT (course_id,lesson_id,locale) DO UPDATE SET data=EXCLUDED.data;`,
+    );
+  }
   sqlParts.push("COMMIT;");
   const fullSql = sqlParts.join("\n");
 
   const summary = {
     ...baseSummary,
+    primary_locale: primaryLocale,
+    imported_locales: localeBackfill.localesToUpsert,
+    supported_locales: mergedSupportedLocales,
     sections: sections.length,
     lessons: lessonRows.length,
     questions: questionRows.length,
     images: images.length,
     ...(diagramHints.length > 0 ? { diagram_hints: diagramHints } : {}),
+    ...(localeImport.localeDiagramHints.length > 0 ? { locale_diagram_hints: localeImport.localeDiagramHints } : {}),
   };
 
   if (isDryRun) {
@@ -653,14 +1262,15 @@ for (const module of curriculum.modules ?? []) {
 const { stuckSet: cascadingStuckSet } = resolveCascadingStuckLessons(
   curriculum,
   stuckLessonSet,
-  rawLessonsMap
+  rawLessonsMap,
+  { locale: primaryLocale },
 );
 for (const id of cascadingStuckSet) {
   stuckLessonSet.add(id);
 }
 
 // Khởi tạo hàm relabelText dựa trên các bài thực sự được publish
-const relabelText = buildRelabeler(curriculum, stuckLessonSet);
+const relabelText = buildRelabeler(curriculum, stuckLessonSet, { locale: primaryLocale });
 
 // Xác định các learning outcomes bị mất bài kiểm chứng
 const unverifiedOutcomes: Array<{ outcome_id: string; text: string; check_lesson_ids: string[] }> = [];
@@ -715,7 +1325,7 @@ const courseData: Record<string, unknown> = {
   level: brief.level,
   learning_outcomes: (curriculum.outcomes ?? []).map((o: any) => (typeof o === "string" ? o : o.text)),
   thumbnail_url: "",
-  i18n: { supported_locales: ["vi"], primary_content_locale: "vi" },
+  i18n: { supported_locales: supportedLocales, primary_content_locale: primaryLocale },
   owner_type: "corelia",
   has_sections: true,
   instructor_name: instructorName,
@@ -739,6 +1349,23 @@ const sections = (curriculum.modules ?? []).map(
   }
 );
 
+const legacySectionList = (curriculum.modules ?? []).map((m: any) => ({ module_id: m.module_id }));
+const legacyLessonItems = (curriculum.modules ?? []).flatMap((m: any) =>
+  (m.lessons ?? []).map((cl: any) => ({ cl })),
+);
+const legacyLocaleImport = await buildLocaleImportArtifacts({
+  validationCurriculum: curriculum,
+  validationFinalAssignment: finalAssignment,
+  curriculumForLabels: curriculum,
+  writeFinalAssignment: Boolean(finalAssignment),
+  localesToProcess: discoveredTargetLocales,
+  getSectionsForLocale: () => legacySectionList,
+  getLessonsForLocale: () => legacyLessonItems,
+  rawLessonsMap,
+  effectiveStuckSet: stuckLessonSet,
+});
+images.push(...legacyLocaleImport.localeImages);
+
 const sqlParts = [
   "BEGIN;",
   `INSERT INTO public.courses (id,instructor_id,published,slug,data) VALUES (${quote(courseId)},${quote(instructorId)},${isCoursePublished},${quote(brief.slug)},${json(courseData)});`,
@@ -749,6 +1376,21 @@ const sqlParts = [
 if (questionRows.length > 0) {
   sqlParts.push(
     `INSERT INTO public.course_section_questions (id,course_id,lesson_id,sort_order,data) VALUES\n${questionRows.join(",\n")};`
+  );
+}
+if (legacyLocaleImport.courseLocaleRows.length > 0) {
+  sqlParts.push(
+    `INSERT INTO public.course_locales (course_id,locale,data) VALUES\n${legacyLocaleImport.courseLocaleRows.join(",\n")}\nON CONFLICT (course_id,locale) DO UPDATE SET data=EXCLUDED.data;`,
+  );
+}
+if (legacyLocaleImport.sectionLocaleRows.length > 0) {
+  sqlParts.push(
+    `INSERT INTO public.course_section_locales (course_id,section_id,locale,data) VALUES\n${legacyLocaleImport.sectionLocaleRows.join(",\n")}\nON CONFLICT (course_id,section_id,locale) DO UPDATE SET data=EXCLUDED.data;`,
+  );
+}
+if (legacyLocaleImport.lessonLocaleRows.length > 0) {
+  sqlParts.push(
+    `INSERT INTO public.course_lesson_locales (course_id,lesson_id,locale,data) VALUES\n${legacyLocaleImport.lessonLocaleRows.join(",\n")}\nON CONFLICT (course_id,lesson_id,locale) DO UPDATE SET data=EXCLUDED.data;`,
   );
 }
 
@@ -762,6 +1404,9 @@ const summary = {
   is_updating: Boolean(hasAnyStuck),
   stuck_lessons: Array.from(stuckLessonSet),
   unverified_outcomes: unverifiedOutcomes.map((u) => u.outcome_id),
+  primary_locale: primaryLocale,
+  imported_locales: discoveredTargetLocales,
+  supported_locales: supportedLocales,
   sections: sections.length,
   lessons: order,
   lessons_published: order - stuckCount,
@@ -769,6 +1414,7 @@ const summary = {
   questions: questionRows.length,
   images: images.length,
   ...(diagramHints.length > 0 ? { diagram_hints: diagramHints } : {}),
+  ...(legacyLocaleImport.localeDiagramHints.length > 0 ? { locale_diagram_hints: legacyLocaleImport.localeDiagramHints } : {}),
 };
 
 if (isDryRun) {

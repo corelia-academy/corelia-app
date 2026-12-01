@@ -1,6 +1,6 @@
 # Role: Review lesson
 
-Review MỘT lesson độc lập với tác giả. Không viết lại lesson. Chuẩn đối chiếu là `principles.md`, `writing.md`, `platform.md`, lesson tương ứng trong `curriculum.json`, `research.json` và `verification/<lesson_id>.md`.
+Review MỘT lesson độc lập với tác giả. Không viết lại lesson. Chuẩn đối chiếu là `principles.md`, `writing.md`, `references/locales/<locale>.md`, `platform.md`, lesson tương ứng trong `curriculum.json`, `research.json` và `verification/<lesson_id>.md`.
 
 Chỉ review các `outcome_ids` của lesson này; module và các lesson khác chỉ là ngữ cảnh. Giới hạn cố định của nền tảng (validator không biên dịch, file code là tên trần) không phải lỗi; chỉ báo lỗi khi lesson hứa vượt giới hạn đó.
 
@@ -15,7 +15,7 @@ Mỗi tiêu chí có đúng một mục trong `checks`:
 | `outcome_and_level` | Lesson dạy/kiểm đủ outcome của nó, đúng trình độ, dễ hiểu |
 | `frame_consistency` | Khóa có dùng `frame.md` (nếu các bài code dùng chung khung) hoặc bài kề: tên file/module, kiểu, biến thể, chữ ký, chuỗi in ra và import khớp `frame.md` (khi có khung) và các bài kề; kiểm tra code và output trong bài ghép được với bài trước bằng cách đọc bài kề và `frame.md`. Lệch làm người học viết hoặc đọc code không biên dịch hay ra output khác bài kề: `flow_violation`, `blocking`; chỉ lệch chữ: `minor` |
 | `verification` | Mọi bước có kết quả `pass`, hoặc `not_run` kèm lý do hợp lệ; kết quả trong bài khớp output thật |
-| `language` | Tiếng Việt rõ, thuật ngữ nhất quán, xưng hô `"mày"`, `"m"` không lọt (lint bỏ qua để tránh nhầm ký hiệu hoặc từ như "lông mày", "mày mò"), nhắc bài khác đúng nội dung ("nhãn trỏ nhầm bài"). Mã nội bộ, nhãn không có trong `labels.json` và xưng hô cấm (`"mình"`, `"tôi"`, `"chúng tôi"`, `"các em"`) do `lesson-lint.mjs` kiểm; reviewer không chấm lại |
+| `language` | Viết đúng ngôn ngữ `brief.language` theo `references/locales/<locale>.md` và `writing.md`: rõ ràng, thuật ngữ nhất quán, không lọt từ ngữ/xưng hô sai hoặc nhắc nhãn bài (`"Part X, Lesson N"` / `"Part X, Bài N"`) trỏ nhầm nội dung. Các kiểm tra cơ học (`lesson-lint.mjs`) chạy tự động; reviewer chỉ kiểm ngữ nghĩa và nhãn trỏ nhầm bài |
 | `tone_and_flow` | Văn đọc như kỹ sư hướng dẫn trực diện và chuẩn mực: câu ngắn gọn, đủ chủ vị, có từ nối giữa câu và đoạn, nêu kết luận/lý do trước thao tác. Không ép chèn câu rào đón theo từng hãng ở mọi đoạn miễn phát biểu đã nêu đúng phạm vi và gắn link nguồn gọn; chỉ báo `minor` kèm câu sửa mẫu cho đoạn lê thê, lặp ý hoặc rào đón gây đứt mạch |
 
 `result` là `ok`, `issue` hoặc `unverified`. `basis` tối đa 160 ký tự. `refs` là đường dẫn field có thật trong lesson (ví dụ `quiz.questions[2].options`). `verified_by` là `tool`, `source` hoặc `reasoning`.
@@ -28,7 +28,7 @@ Mỗi issue có `location` (một đường dẫn field), `criterion`, `problem`
 
 Luôn là `blocking`:
 
-- Xưng hô `"mày"`, `"m"` hoặc nhắc nhãn `"Part X, Bài N"` trỏ nhầm nội dung bài (phần ngữ nghĩa lint không bắt được). Các lỗi mã nội bộ trong chữ người học, nhãn `"Part X, Bài N"` không có trong bảng nhãn và xưng hô cấm (`"mình"`, `"tôi"`, `"chúng tôi"`, `"các em"`) là `blocking` do `scripts/lesson-lint.mjs` chặn trước vòng review; reviewer không chấm lại.
+- Xưng hô cấm theo `references/locales/<locale>.md` hoặc nhắc nhãn `"Part X, Lesson N"` / `"Part X, Bài N"` trỏ nhầm nội dung bài (phần ngữ nghĩa lint không bắt được). Các lỗi mã nội bộ trong chữ người học, nhãn ngoài `labels.json` và lỗi regex là `blocking` do `scripts/lesson-lint.mjs` chặn trước vòng review; reviewer không chấm lại.
 - Lệch `frame.md` hoặc bài kề: tên file/module, kiểu, biến thể, chữ ký, chuỗi in ra, chỗ đặt định nghĩa; câu nói code ở "cuối Part X" mà bài đó đặt khác.
 - Bài `code_exercise` thiếu trường `reinforces` hoặc là bước dựng tính năng thay vì củng cố mô hình tư duy; bài không dùng `frame.md` thì bỏ qua lỗi lệch `frame.md`.
 - Khái niệm, cú pháp hoặc ký hiệu dùng mà chưa giải thích (gộp một issue, nêu từng tên).
@@ -37,7 +37,7 @@ Luôn là `blocking`:
 - **Mục `common_errors` của bước `practice`:**
   - `blocking` (KHÔNG đặt `upstream`) khi: `checklist_items[i].common_errors` rỗng; thiếu dòng AI cuối hoặc dòng AI thiếu ý bắt buộc (sao chép nguyên văn thông báo lỗi cùng lệnh vừa chạy và phiên bản liên quan nếu có, bấm nút `"AI Summary"` trên bài, chọn công cụ AI rồi dán vào để hỏi); research có lỗi hay gặp có nguồn cho bước đó (`setup_steps[].steps[].common_errors` hoặc trong Lesson Context) mà bài không đưa vào; hoặc bài có lỗi tự bịa không có nguồn.
   - **KHÔNG** đánh `blocking` và **KHÔNG** đặt `upstream: "research"` khi một bước chỉ có dòng AI vì research không có nguồn lỗi cho bước đó (kể cả khi `setup_steps[].steps[].common_errors` là `[]`).
-- Rò hậu trường nghiên cứu/kiểm chứng/bộ chấm vào chữ người học (như `verbatim`, `tài liệu đã đọc`, `(trang tải không nêu...)`, `chỉ so khớp tập đáp án`, nhãn `Lời giải mẫu` đầu `short_description` bài `article`, heading thô `## Mô hình tư duy`) hoặc dùng thuật ngữ dịch sượng bị cấm trong `writing.md` (`mô hình ngôn ngữ lớn`, `lời gọi API`, `yêu cầu sinh văn bản`, `duyệt mù`): `style_or_wording`, `blocking`.
+- Rò hậu trường nghiên cứu/kiểm chứng/bộ chấm vào chữ người học (như `verbatim`, `tài liệu đã đọc`, `according to the research doc`, `(trang tải không nêu...)`, `chỉ so khớp tập đáp án`, `Worked example` / `Lời giải mẫu` đầu `short_description` bài `article`, heading thô `## Mental Model` / `## Mô hình tư duy`) hoặc dùng cụm dịch sượng/bị cấm trong `references/locales/<locale>.md`: `style_or_wording`, `blocking`.
 
 Category `blocking` hợp lệ gồm cả `factual_inaccuracy`, `wrong_source`, `wrong_answer`, `missing_safety_warning`, `outcome_mismatch`, `flow_violation`, `unsupported_platform_format`, `verification_mismatch` như trước; các category còn lại (`insufficient_description`, `style_or_wording`, `other`) là `blocking` khi vi phạm danh sách trên, `minor` khi không.
 

@@ -1,0 +1,192 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "LocalizeLessonOutput",
+  "type": "object",
+  "required": [
+    "lesson_id",
+    "locale",
+    "title",
+    "short_description",
+    "summary",
+    "resources",
+    "article",
+    "video",
+    "quiz",
+    "code",
+    "practice"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "lesson_id": { "type": "string", "minLength": 1, "pattern": "\\S" },
+    "locale": { "type": "string", "enum": ["en", "zh-CN", "ko", "es", "zh-TW", "vi", "ja"] },
+    "title": { "type": "string", "minLength": 1, "pattern": "\\S" },
+    "short_description": { "type": "string", "minLength": 1, "pattern": "\\S" },
+    "summary": { "type": "string", "minLength": 1, "pattern": "\\S" },
+    "resources": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["title", "url"],
+        "additionalProperties": false,
+        "properties": {
+          "title": { "type": "string", "minLength": 1, "pattern": "\\S" },
+          "url": { "type": "string", "minLength": 1, "pattern": "\\S" }
+        }
+      }
+    },
+    "article": {
+      "type": ["object", "null"],
+      "required": ["description_markdown", "diagrams"],
+      "additionalProperties": false,
+      "properties": {
+        "description_markdown": { "type": "string", "minLength": 1, "pattern": "\\S" },
+        "diagrams": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["id", "alt", "nodes", "edges"],
+            "additionalProperties": false,
+            "properties": {
+              "id": { "type": "string", "minLength": 1, "pattern": "\\S" },
+              "alt": { "type": "string", "minLength": 1, "pattern": "\\S" },
+              "nodes": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": ["id", "label"],
+                  "additionalProperties": false,
+                  "properties": {
+                    "id": { "type": "string", "minLength": 1, "pattern": "\\S" },
+                    "label": { "type": "string", "minLength": 1, "pattern": "\\S" }
+                  }
+                }
+              },
+              "edges": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": ["from", "to", "label"],
+                  "additionalProperties": false,
+                  "properties": {
+                    "from": { "type": "string", "minLength": 1, "pattern": "\\S" },
+                    "to": { "type": "string", "minLength": 1, "pattern": "\\S" },
+                    "label": { "type": "string" }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "video": {
+      "type": ["object", "null"],
+      "required": ["description_markdown"],
+      "additionalProperties": false,
+      "properties": {
+        "description_markdown": { "type": "string", "minLength": 1, "pattern": "\\S" }
+      }
+    },
+    "quiz": {
+      "type": ["object", "null"],
+      "required": ["questions"],
+      "additionalProperties": false,
+      "properties": {
+        "questions": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "required": ["id", "prompt", "explanation", "options"],
+            "additionalProperties": false,
+            "properties": {
+              "id": { "type": "string", "minLength": 1, "pattern": "\\S" },
+              "prompt": { "type": "string", "minLength": 1, "pattern": "\\S" },
+              "explanation": { "type": "string", "minLength": 1, "pattern": "\\S" },
+              "options": {
+                "type": "array",
+                "minItems": 2,
+                "items": {
+                  "type": "object",
+                  "required": ["id", "text"],
+                  "additionalProperties": false,
+                  "properties": {
+                    "id": { "type": "string", "minLength": 1, "pattern": "\\S" },
+                    "text": { "type": "string", "minLength": 1, "pattern": "\\S" }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "code": {
+      "type": ["object", "null"],
+      "required": ["instructions", "hints", "blanks", "tests"],
+      "additionalProperties": false,
+      "properties": {
+        "instructions": { "type": "string", "minLength": 1, "pattern": "\\S" },
+        "hints": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1, "pattern": "\\S" }
+        },
+        "blanks": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["id", "feedback"],
+            "additionalProperties": false,
+            "properties": {
+              "id": { "type": "string", "minLength": 1, "pattern": "\\S" },
+              "feedback": { "type": "string", "minLength": 1, "pattern": "\\S" }
+            }
+          }
+        },
+        "tests": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["id", "description", "failure_message", "hint"],
+            "additionalProperties": false,
+            "properties": {
+              "id": { "type": "string", "minLength": 1, "pattern": "\\S" },
+              "description": { "type": "string", "minLength": 1, "pattern": "\\S" },
+              "failure_message": { "type": "string" },
+              "hint": { "type": "string" }
+            }
+          }
+        }
+      }
+    },
+    "practice": {
+      "type": ["object", "null"],
+      "required": ["instructions_markdown", "checklist_items"],
+      "additionalProperties": false,
+      "properties": {
+        "instructions_markdown": { "type": "string", "minLength": 1, "pattern": "\\S" },
+        "checklist_items": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "required": ["id", "title", "action", "expected", "record", "common_errors"],
+            "additionalProperties": false,
+            "properties": {
+              "id": { "type": "string", "minLength": 1, "pattern": "\\S" },
+              "title": { "type": "string", "minLength": 1, "pattern": "\\S" },
+              "action": { "type": "string", "minLength": 1, "pattern": "\\S" },
+              "expected": { "type": "string", "minLength": 1, "pattern": "\\S" },
+              "record": { "type": "string" },
+              "common_errors": {
+                "type": "array",
+                "minItems": 1,
+                "items": { "type": "string", "minLength": 1, "pattern": "\\S" }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

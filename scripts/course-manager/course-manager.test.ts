@@ -31,9 +31,18 @@ import {
   computeJsonDiffPaths,
   extractChangedMarkdownSections,
   filterPlatformForStep,
+  resolveCourseLocale,
   resolveCurriculumFixContext,
   resolveResearchSupplementContext,
 } from "./context.ts";
+import {
+  buildLocalizeGlossaryBundle,
+  buildLocalizeLessonBundle,
+  buildLocalizeModuleReviewBundle,
+  resolveTargetLocales,
+  runLocalizeCourse,
+  validateLocalizeReviewOutput,
+} from "./localize.ts";
 import {
   detectCoordinatorException,
   runCourse,
@@ -780,7 +789,7 @@ console.log(JSON.stringify({ lesson: found ?? { lesson_id: id, type: "article" }
   );
   // Copy real review-lint.mjs & lesson-lint.mjs so integration checks match production behavior
   const realScripts = path.join(REPO_ROOT, ".claude", "skills", "course-author", "scripts");
-  for (const script of ["code-blocks.mjs", "review-lint.mjs", "lesson-lint.mjs", "cost-lib.mjs", "run-log-lib.mjs"]) {
+  for (const script of ["code-blocks.mjs", "labels-lib.mjs", "review-lint.mjs", "lesson-lint.mjs", "cost-lib.mjs", "run-log-lib.mjs"]) {
     fs.copyFileSync(path.join(realScripts, script), path.join(skillDir, "scripts", script));
   }
   return skillDir;
@@ -5744,7 +5753,7 @@ test("V-23: inspectCourse(..., true) skips lesson-lint without lessons/*.json an
     createMinimalSkillRepo(tmp);
     const skillDir = path.join(tmp, ".claude", "skills", "course-author");
     const realScripts = path.join(REPO_ROOT, ".claude", "skills", "course-author", "scripts");
-    for (const s of ["lesson-lint.mjs", "review-lint.mjs", "code-blocks.mjs", "lint-runner.mjs"]) {
+    for (const s of ["lesson-lint.mjs", "review-lint.mjs", "code-blocks.mjs", "labels-lib.mjs", "lint-runner.mjs"]) {
       fs.copyFileSync(path.join(realScripts, s), path.join(skillDir, "scripts", s));
     }
 
@@ -6066,6 +6075,7 @@ test("S2: parity between course-status.mjs and inspectCourse on incomplete/cappe
       "lesson-lint.mjs",
       "review-lint.mjs",
       "code-blocks.mjs",
+      "labels-lib.mjs",
       "lint-runner.mjs",
       "course-status-lib.mjs",
       "course-status.mjs",
@@ -7573,4 +7583,533 @@ test("Audit-CM: curriculum model_refs[] schema & phased merge, --frames regex, a
   );
   assert.deepEqual(nonPrefixBash.blockingDenied, []);
   assert.deepEqual(nonPrefixBash.infoDenied, ["Bash"]);
+});
+
+test("multilingual schemas, profile keys, resolveTargetLocales, and runLocalizeCourse module review flow", async () => {
+  assert.equal(normalizeStepKey("localize"), "localize");
+  assert.equal(normalizeStepKey("8"), "localize");
+  assert.equal(normalizeStepKey("localize-review"), "localize-review");
+  assert.equal(normalizeStepKey("9"), "localize-review");
+  assert.deepEqual(resolveTargetLocales("en"), ["zh-CN", "ko", "es", "zh-TW", "vi", "ja"]);
+  assert.deepEqual(resolveTargetLocales("en", ["vi", "ja", "en"]), ["vi", "ja"]);
+  assert.throws(() => resolveTargetLocales("en", []));
+  assert.throws(() => resolveTargetLocales("en", ["  ", "en"]));
+
+  assert.ok(selectAgySchemaFile("localize", { schemaKey: "localize-glossary" })?.endsWith("localize-glossary.json"));
+  assert.ok(selectAgySchemaFile("localize", { schemaKey: "localize-lesson" })?.endsWith("localize-lesson.json"));
+  assert.ok(selectAgySchemaFile("localize-review")?.endsWith("localize-review.json"));
+  const agyArgs = buildAgyArgs({ model: "gemini-4-hydrogen" }, "localize", { schemaKey: "localize-lesson" });
+  assert.ok(agyArgs.includes("--json-schema"));
+
+  const validReviewPayload = {
+    locale: "vi",
+    module_id: "M1",
+    verdict: "pass",
+    checks: [
+      { criterion: "native_phrasing", result: "ok", basis: "Tự nhiên" },
+      { criterion: "register_and_glossary", result: "ok", basis: "Đúng glossary" },
+      { criterion: "technical_accuracy", result: "ok", basis: "Chính xác" },
+      { criterion: "pedagogical_clarity", result: "ok", basis: "Rõ ý" },
+    ],
+    issues: [],
+  };
+  assert.deepEqual(validateLocalizeReviewOutput(validReviewPayload, "vi", "M1", new Set(["L1-1"])), []);
+  assert.ok(validateLocalizeReviewOutput({ ...validReviewPayload, module_id: "M2" }, "vi", "M1", new Set(["L1-1"])).length > 0);
+  assert.ok(
+    validateLocalizeReviewOutput(
+      {
+        ...validReviewPayload,
+        checks: [
+          { criterion: "native_phrasing", result: "issue", basis: "dup" },
+          { criterion: "native_phrasing", result: "ok", basis: "dup" },
+          { criterion: "technical_accuracy", result: "ok", basis: "ok" },
+          { criterion: "pedagogical_clarity", result: "ok", basis: "ok" },
+        ],
+      },
+      "vi",
+      "M1",
+      new Set(["L1-1"]),
+    ).length > 0,
+  );
+  assert.ok(
+    validateLocalizeReviewOutput(
+      {
+        ...validReviewPayload,
+        issues: [{ lesson_id: "L9-9", location: "a", criterion: "native_phrasing", severity: "minor", problem: "p", original_excerpt: "o", suggested_rewrite: "r" }],
+      },
+      "vi",
+      "M1",
+      new Set(["L1-1"]),
+    ).length > 0,
+  );
+
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "cm-localize-"));
+  try {
+    const slug = "demo-en-course";
+    const cDir = path.join(tmp, ".course-runs", slug);
+    fs.mkdirSync(path.join(cDir, "lessons"), { recursive: true });
+    fs.writeFileSync(
+      path.join(cDir, "brief.json"),
+      JSON.stringify({ slug, title: "Demo API", language: "en" }, null, 2),
+    );
+    assert.equal(resolveCourseLocale(cDir), "en");
+
+    fs.writeFileSync(
+      path.join(cDir, "curriculum.json"),
+      JSON.stringify({
+        outcomes: [{ outcome_id: "O1", text: "Send request" }],
+        modules: [{ module_id: "M1", title: "Basics", description: "Module 1", lessons: [{ lesson_id: "L1-1", title: "Intro", type: "article" }] }],
+      }),
+    );
+    fs.writeFileSync(
+      path.join(cDir, "lessons", "L1-1.json"),
+      JSON.stringify({
+        lesson_id: "L1-1",
+        title: "Intro",
+        short_description: "Learn request format.",
+        summary: "Requests stay stateless.",
+        resources: [],
+        article: {
+          description_markdown: "Run it:\n\n```ts\nconsole.log(1);\n```",
+          diagrams: [],
+        },
+        video: null,
+        quiz: null,
+        code: null,
+        practice: null,
+      }),
+    );
+
+    const gBundle = buildLocalizeGlossaryBundle(tmp, slug, "zh-TW");
+    assert.match(fs.readFileSync(gBundle.bundle_path, "utf8"), /zh-TW/);
+
+    // Simulate dryRun cleanly
+    const dryOut = await runLocalizeCourse(tmp, slug, { locales: ["vi", "ja"], dryRun: true });
+    assert.equal(dryOut.primary_locale, "en");
+    assert.deepEqual(dryOut.target_locales, ["vi", "ja"]);
+    assert.equal(dryOut.results[0].glossary_status, "dry_run");
+
+    // Simulate full run with mock executor triggering 1 module review needs_fix -> targeted fix -> pass
+    let reviewCalls = 0;
+    const mockExecutor = async (_profile: unknown, stepKey: string, _cwd: string, prompt: string, _t: number, hooks?: { schemaKey?: string }) => {
+      const sk = hooks?.schemaKey ?? stepKey;
+      if (sk === "localize-glossary") {
+        return {
+          provider: "mock",
+          model: "mock",
+          raw_output: "{}",
+          tokens: 10,
+          duration_ms: 5,
+          parsed_json: {
+            glossary: { locale: "vi", terms: [{ en: "request", localized: "request", keep_en: true, note: "giữ nguyên" }] },
+            course: {
+              title: "API cơ bản",
+              short_description: "Học cách gửi request cơ bản.",
+              description: "Nắm vững cấu trúc request gửi lên server.",
+              learning_outcomes: ["Gửi được request chuẩn"],
+              final_assignment_title: null,
+              final_assignment_description: null,
+              final_assignment_instructions: null,
+            },
+            sections: [{ module_id: "M1", title: "Cơ bản", description: "Phần mở đầu" }],
+          },
+        };
+      }
+      if (sk === "localize-lesson") {
+        const isFix = prompt.includes("Style Review Issues to Resolve");
+        const lidMatch = prompt.match(/Transcreate lesson `([^`]+)`/);
+        const respLessonId = lidMatch ? lidMatch[1] : "L1-1";
+        return {
+          provider: "mock",
+          model: "mock",
+          raw_output: "{}",
+          tokens: 10,
+          duration_ms: 5,
+          parsed_json: {
+            lesson_id: respLessonId,
+            locale: "vi",
+            title: "Giới thiệu",
+            short_description: isFix ? "Hiểu cách client gửi request." : "Học cấu trúc request.",
+            summary: "Request không tự giữ trạng thái.",
+            resources: [],
+            article: {
+              description_markdown: isFix
+                ? "Chạy đoạn mã sau:\n\n```ts\nconsole.log(1);\n```"
+                : "Hãy chạy nó:\n\n```ts\nconsole.log(1);\n```",
+              diagrams: [],
+            },
+            video: null,
+            quiz: null,
+            code: null,
+            practice: null,
+          },
+        };
+      }
+      reviewCalls += 1;
+      return {
+        provider: "mock",
+        model: "mock",
+        raw_output: "{}",
+        tokens: 10,
+        duration_ms: 5,
+        parsed_json: {
+          locale: "vi",
+          module_id: "M1",
+          verdict: reviewCalls === 1 ? "needs_fix" : "pass",
+          checks: [
+            { criterion: "native_phrasing", result: reviewCalls === 1 ? "issue" : "ok", basis: "Kiểm tra văn phong" },
+            { criterion: "register_and_glossary", result: "ok", basis: "Đúng chuẩn" },
+            { criterion: "technical_accuracy", result: "ok", basis: "Đúng bản chất" },
+            { criterion: "pedagogical_clarity", result: "ok", basis: "Rõ ý" },
+          ],
+          issues: reviewCalls === 1
+            ? [
+                {
+                  lesson_id: "L1-1",
+                  location: "article.description_markdown",
+                  criterion: "native_phrasing",
+                  severity: "blocking",
+                  problem: "Dịch sát 'Run it'",
+                  original_excerpt: "Hãy chạy nó:",
+                  suggested_rewrite: "Chạy đoạn mã sau:",
+                },
+              ]
+            : [],
+        },
+      };
+    };
+
+    const runOut = await runLocalizeCourse(tmp, slug, { locales: ["vi"], executor: mockExecutor });
+    assert.equal(runOut.results[0].modules_reviewed[0].verdict, "pass");
+    assert.equal(runOut.results[0].modules_reviewed[0].rounds, 2);
+    assert.deepEqual(runOut.results[0].modules_reviewed[0].fixed_lessons, ["L1-1"]);
+    const finalViLesson = JSON.parse(
+      fs.readFileSync(path.join(cDir, "locales", "vi", "lessons", "L1-1.json"), "utf8"),
+    ) as { article: { description_markdown: string } };
+    assert.match(finalViLesson.article.description_markdown, /Chạy đoạn mã sau/);
+    const revBundle = buildLocalizeModuleReviewBundle(tmp, slug, "M1", "vi");
+    assert.match(revBundle.prompt, /M1/);
+    const lesBundle = buildLocalizeLessonBundle(tmp, slug, "L1-1", "vi");
+    assert.match(lesBundle.prompt, /request/);
+
+    // Verify run-log recorded localize-fix start & end calls
+    const runLogLines = fs.readFileSync(path.join(cDir, "run-log.jsonl"), "utf8").trim().split(/\r?\n/).map((l) => JSON.parse(l) as { role: string; event: string; tokens?: number; result?: string });
+    assert.ok(runLogLines.some((e) => e.role === "localize-fix" && e.event === "start"));
+    assert.ok(runLogLines.some((e) => e.role === "localize-fix" && e.event === "end" && e.tokens === 10));
+
+    // validateLocalizeReviewOutput rejects needs_fix without actionable issues
+    assert.ok(
+      validateLocalizeReviewOutput(
+        {
+          ...validReviewPayload,
+          verdict: "needs_fix",
+          checks: [
+            { criterion: "native_phrasing", result: "issue", basis: "Cần sửa" },
+            { criterion: "register_and_glossary", result: "ok", basis: "OK" },
+            { criterion: "technical_accuracy", result: "ok", basis: "OK" },
+            { criterion: "pedagogical_clarity", result: "ok", basis: "OK" },
+          ],
+          issues: [],
+        },
+        "vi",
+        "M1",
+        new Set(["L1-1"]),
+      ).length > 0,
+    );
+
+    // dryRun does NOT create discoverable locales/ja directory before real run
+    assert.equal(fs.existsSync(path.join(cDir, "locales", "ja")), false);
+
+    // Re-run with unchanged inputs -> reuses L1-1 & glossary without LLM calls
+    let extraCalls = 0;
+    const reuseOut = await runLocalizeCourse(tmp, slug, {
+      locales: ["vi"],
+      skipReview: true,
+      executor: async () => {
+        extraCalls += 1;
+        return mockExecutor({}, "localize", tmp, "", 1000, { schemaKey: "localize-lesson" });
+      },
+    });
+    assert.equal(extraCalls, 0);
+    assert.deepEqual(reuseOut.results[0].lessons_reused, ["L1-1"]);
+
+    // Modify ONLY glossary.json -> invalidates lesson cache even with unchanged canonical lesson
+    const viGlossaryPath = path.join(cDir, "locales", "vi", "glossary.json");
+    const viGlossary = JSON.parse(fs.readFileSync(viGlossaryPath, "utf8")) as {
+      terms: Array<{ en: string; localized: string; keep_en: boolean; note?: string }>;
+    };
+    viGlossary.terms = [{ en: "stateless", localized: "phi trạng thái", keep_en: false, note: "cập nhật" }];
+    fs.writeFileSync(viGlossaryPath, `${JSON.stringify(viGlossary, null, 2)}\n`);
+    const afterGlossaryChange = await runLocalizeCourse(tmp, slug, {
+      locales: ["vi"],
+      skipReview: true,
+      executor: mockExecutor,
+    });
+    assert.deepEqual(afterGlossaryChange.results[0].lessons_localized, ["L1-1"]);
+
+    // Modify ONLY curriculum labels/lesson count -> invalidates lesson cache without touching L1-1.json
+    fs.writeFileSync(
+      path.join(cDir, "lessons", "L1-2.json"),
+      JSON.stringify({
+        lesson_id: "L1-2",
+        title: "Next step",
+        short_description: "Follow up.",
+        summary: "Next concept.",
+        resources: [],
+        article: { description_markdown: "Simple follow-up:\n\n```ts\nconsole.log(1);\n```", diagrams: [] },
+        video: null,
+        quiz: null,
+        code: null,
+        practice: null,
+      }),
+    );
+    fs.writeFileSync(
+      path.join(cDir, "curriculum.json"),
+      JSON.stringify({
+        outcomes: [{ outcome_id: "O1", text: "Send request" }],
+        modules: [
+          {
+            module_id: "M1",
+            title: "Basics",
+            description: "Module 1",
+            lessons: [
+              { lesson_id: "L1-2", title: "Next step", type: "article" },
+              { lesson_id: "L1-1", title: "Intro", type: "article" },
+            ],
+          },
+        ],
+      }),
+    );
+    const afterLabelChange = await runLocalizeCourse(tmp, slug, {
+      locales: ["vi"],
+      skipReview: true,
+      executor: mockExecutor,
+    });
+    assert.deepEqual(afterLabelChange.results[0].lessons_localized.sort(), ["L1-1", "L1-2"]);
+
+    // Rejects glossary whose locale does not match target locale
+    await assert.rejects(
+      () =>
+        runLocalizeCourse(tmp, slug, {
+          locales: ["ja"],
+          skipReview: true,
+          executor: async () => ({
+            provider: "mock",
+            model: "mock",
+            raw_output: "{}",
+            tokens: 5,
+            duration_ms: 2,
+            parsed_json: {
+              glossary: { locale: "ko", terms: [{ en: "request", localized: "요청", keep_en: false, note: "mismatch" }] },
+              course: {
+                title: "Demo",
+                short_description: "Short",
+                description: "Desc",
+                learning_outcomes: ["O1"],
+                final_assignment_title: null,
+                final_assignment_description: null,
+                final_assignment_instructions: null,
+              },
+              sections: [{ module_id: "M1", title: "Basics", description: "Desc" }],
+            },
+          }),
+        }),
+      /glossary\.locale/,
+    );
+
+    // Closes run-log entry with error when executor throws
+    await assert.rejects(() =>
+      runLocalizeCourse(tmp, slug, {
+        locales: ["ko"],
+        skipReview: true,
+        executor: async () => {
+          throw { message: "timed out", provider: "mock", model: "fail-m", tokens: 3, duration_ms: 99 };
+        },
+      }),
+    );
+    const closedErrLogs = fs
+      .readFileSync(path.join(cDir, "run-log.jsonl"), "utf8")
+      .trim()
+      .split(/\r?\n/)
+      .map((l) => JSON.parse(l) as { lesson_id?: string; model?: string; event: string; result?: string });
+    assert.ok(closedErrLogs.some((e) => e.lesson_id === "ko:glossary" && e.event === "start" && e.model === "mock:fail-m"));
+    assert.ok(closedErrLogs.some((e) => e.lesson_id === "ko:glossary" && e.event === "end" && e.result === "error"));
+
+    // Modify canonical L1-1 -> hash invalidates -> regenerates instead of reusing
+    fs.writeFileSync(
+      path.join(cDir, "lessons", "L1-1.json"),
+      JSON.stringify({
+        lesson_id: "L1-1",
+        title: "Intro updated",
+        short_description: "Updated desc.",
+        summary: "Updated summary.",
+        resources: [],
+        article: { description_markdown: "Run it:\n\n```ts\nconsole.log(1);\n```", diagrams: [] },
+        video: null,
+        quiz: null,
+        code: null,
+        practice: null,
+      }),
+    );
+    const regenOut = await runLocalizeCourse(tmp, slug, {
+      locales: ["vi"],
+      skipReview: true,
+      executor: mockExecutor,
+    });
+    assert.ok(regenOut.results[0].lessons_localized.includes("L1-1"));
+
+    // Missing or malformed brief.json fails closed before any provider call
+    const savedBriefRaw = fs.readFileSync(path.join(cDir, "brief.json"), "utf8");
+    fs.writeFileSync(path.join(cDir, "brief.json"), "{ invalid json");
+    let calledOnBadBrief = 0;
+    await assert.rejects(
+      () =>
+        runLocalizeCourse(tmp, slug, {
+          locales: ["vi"],
+          executor: async (...args) => {
+            calledOnBadBrief += 1;
+            return mockExecutor(...args);
+          },
+        }),
+      /brief\.json/,
+    );
+    fs.unlinkSync(path.join(cDir, "brief.json"));
+    await assert.rejects(
+      () =>
+        runLocalizeCourse(tmp, slug, {
+          locales: ["vi"],
+          executor: async (...args) => {
+            calledOnBadBrief += 1;
+            return mockExecutor(...args);
+          },
+        }),
+      /brief\.json/,
+    );
+    assert.equal(calledOnBadBrief, 0);
+    fs.writeFileSync(path.join(cDir, "brief.json"), savedBriefRaw);
+
+    // Clear resolved fix errors across maxReviewRounds: 3 when round 1 fix fails lint but round 2 fix + round 3 review pass
+    let r3Calls = 0;
+    let fixAttempts = 0;
+    const roundRecoveryOut = await runLocalizeCourse(tmp, slug, {
+      locales: ["es"],
+      maxReviewRounds: 3,
+      executor: async (_p, stepKey, _cwd, prompt, _t, hooks) => {
+        const sk = hooks?.schemaKey ?? stepKey;
+        if (sk === "localize-glossary") {
+          return {
+            provider: "mock",
+            model: "mock",
+            raw_output: "{}",
+            tokens: 5,
+            duration_ms: 2,
+            parsed_json: {
+              glossary: { locale: "es", terms: [{ en: "request", localized: "petición", keep_en: false, note: "es" }] },
+              course: {
+                title: "API básica",
+                short_description: "Aprende a enviar peticiones básicas.",
+                description: "Comprende peticiones sin estado.",
+                learning_outcomes: ["Enviar una petición válida"],
+                final_assignment_title: null,
+                final_assignment_description: null,
+                final_assignment_instructions: null,
+              },
+              sections: [{ module_id: "M1", title: "Fundamentos", description: "Introducción al módulo" }],
+            },
+          };
+        }
+        if (sk === "localize-lesson") {
+          const isFix = prompt.includes("Style Review Issues to Resolve");
+          const lidMatch =
+            prompt.match(/Transcreate lesson `([^`]+)`/) ??
+            prompt.match(/localized lesson `([^`]+)`/);
+          const respLessonId = lidMatch ? lidMatch[1] : "L1-1";
+          if (isFix) fixAttempts += 1;
+          // Round-1 fix fails lint twice (broken code fence), Round-2 fix succeeds
+          const badCode = isFix && fixAttempts <= 2;
+          return {
+            provider: "mock",
+            model: "mock",
+            raw_output: "{}",
+            tokens: 5,
+            duration_ms: 2,
+            parsed_json: {
+              lesson_id: respLessonId,
+              locale: "es",
+              title: "Introducción",
+              short_description: "Aprende el formato de petición.",
+              summary: "Cada petición viaja completa.",
+              resources: [],
+              article: {
+                description_markdown: badCode
+                  ? "Ejecuta esto:\n\n```ts\nconsole.log(999);\n```"
+                  : isFix
+                    ? "Ejecuta el ejemplo:\n\n```ts\nconsole.log(1);\n```"
+                    : "Hazlo ahora:\n\n```ts\nconsole.log(1);\n```",
+                diagrams: [],
+              },
+              video: null,
+              quiz: null,
+              code: null,
+              practice: null,
+            },
+          };
+        }
+        r3Calls += 1;
+        const passNow = r3Calls >= 3;
+        return {
+          provider: "mock",
+          model: "mock",
+          raw_output: "{}",
+          tokens: 5,
+          duration_ms: 2,
+          parsed_json: {
+            locale: "es",
+            module_id: "M1",
+            verdict: passNow ? "pass" : "needs_fix",
+            checks: [
+              { criterion: "native_phrasing", result: passNow ? "ok" : "issue", basis: "check" },
+              { criterion: "register_and_glossary", result: "ok", basis: "ok" },
+              { criterion: "technical_accuracy", result: "ok", basis: "ok" },
+              { criterion: "pedagogical_clarity", result: "ok", basis: "ok" },
+            ],
+            issues: passNow
+              ? []
+              : [
+                  {
+                    lesson_id: "L1-1",
+                    location: "article.description_markdown",
+                    criterion: "native_phrasing",
+                    severity: "blocking",
+                    problem: "Mejora redacción",
+                    original_excerpt: "Hazlo ahora:",
+                    suggested_rewrite: "Ejecuta el ejemplo:",
+                  },
+                ],
+          },
+        };
+      },
+    });
+    assert.equal(roundRecoveryOut.results[0].modules_reviewed[0].verdict, "pass");
+    assert.deepEqual(roundRecoveryOut.results[0].lint_problems, []);
+
+    // Missing canonical lesson fails early
+    fs.unlinkSync(path.join(cDir, "lessons", "L1-1.json"));
+    await assert.rejects(() => runLocalizeCourse(tmp, slug, { locales: ["vi"] }), /Thiếu file bài học gốc/);
+
+    // CLI fail-closed checks (unknown flags, missing values, extra positionals)
+    const cliPath = path.join(REPO_ROOT, "scripts/course-manager/cli.ts");
+    for (const args of [
+      ["--repo", tmp, "localize", slug, "--locales="],
+      ["--repo", tmp, "localize", slug, "--locale", "vi"],
+      ["--repo", tmp, "localize", slug, "--module"],
+      ["--repo", tmp, "localize", slug, "extra-arg"],
+      ["--repo", tmp, "localize-lint", "nonexistent-slug", "vi"],
+    ]) {
+      const cliRes = spawnSync("node", [cliPath, ...args], { encoding: "utf8" });
+      assert.notEqual(cliRes.status, 0, `Expected non-zero for: ${args.join(" ")}`);
+    }
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+  }
 });

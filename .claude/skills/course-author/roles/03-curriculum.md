@@ -1,6 +1,6 @@
 # Role: Curriculum
 
-Từ `brief.json` và `research.json`, thiết kế curriculum và bài cuối khóa. Theo flow học và số bài trong `principles.md`, khả năng loại bài trong `platform.md`.
+Từ `brief.json` và `research.json`, thiết kế curriculum và bài cuối khóa bằng đúng ngôn ngữ `brief.language` (mặc định `"en"` cho khóa mới; `"vi"` với khóa legacy) và tuân thủ `references/locales/<locale>.md` + `references/writing.md`. Theo flow học và số bài trong `principles.md`, khả năng loại bài trong `platform.md`.
 
 ## Thiết kế đánh giá trước nội dung
 
@@ -37,11 +37,11 @@ Outcome dạng "tự viết/tự làm trọn vẹn" mà nền tảng chỉ kiể
   - Mỗi tiêu đề chỉ giữ **một trọng tâm rõ ràng**, không nhồi 2–3 chủ đề rời nhau bằng `,` hay `"và"` (chỉ dùng `"và"` khi hai vế là một cặp khái niệm/cơ chế gắn liền của đúng một bài, như *"Tách stdout và stderr..."*).
   - **Không dùng động từ thao tác UI hay công thức rập khuôn theo loại bài:** cấm mở đầu bằng `"Điền ..."`, `"Chọn đáp án ..."`, `"Khoanh ..."`, `"Nối ô ..."`, `"Làm bài ..."`, `"Ôn lại ..."`. Mô tả bằng năng lực/cơ chế kỹ thuật chứ không lộ hình thức điền khuyết hay trắc nghiệm.
   - **Không gắn chi tiết hay con số hẹp của ví dụ mở bài lên tiêu đề** khi quy tắc áp dụng tổng quát (cấm đặt kiểu *"Vì sao ... ở lượt hai"*, *"Xử lý đơn ORD-101"* hay *"trong ca 2"* — ví dụ cụ thể đặt trong `description` và mở bài).
-  - **Thuật ngữ chuẩn giới phát triển dùng (`references/writing.md`):** giữ nguyên tên/thuật ngữ tiếng Anh chuẩn (`LLM`, `API`, `request`, `prompt`, `token`, `SSE`, `tool call`, `agent`, `workflow`), viết hoa kiểu câu tiếng Việt (`sentence case`: chỉ viết hoa chữ cái đầu và danh từ riêng). Không dịch cứng sang `"mô hình"` (khi chỉ `LLM`), `"lời gọi ..."` (dùng `"gọi API"` hoặc `"request"`), `"duyệt mù"`.
+  - **Thuật ngữ chuẩn kỹ sư (`references/writing.md` & `references/locales/<locale>.md`):** viết câu tự nhiên đúng `brief.language` (`sentence case` chuẩn); giữ nguyên tên/thuật ngữ kỹ thuật (`LLM`, `API`, `request`, `prompt`, `token`, `SSE`, `tool call`, `agent`, `workflow`). Với `vi`, tránh dịch cứng `"mô hình"` thay `LLM`, `"lời gọi ..."` thay `gọi API`, `"duyệt mù"`.
   - Không dùng mã định danh nội bộ (như SWC-115, tên detector) trừ khi bài dạy chính mã đó.
-  - Không chứa mẫu nhãn rồi dấu hai chấm ở đầu tên (`^[^:]{1,40}:\s`, ví dụ `"Trắc nghiệm đánh giá: ..."`, `"Bẫy Phishing SWC-115: ..."`).
-  - Không chứa tiền tố bị cấm ở đầu tên (các nhãn `formats` đọc từ `src/locales/vi/courses.json`: `"Bài đọc"`, `"Video"`, `"Trắc nghiệm"`, `"Thực hành"`, `"Bài tập code"`, cộng thêm `"Quiz"`, `"Bài kiểm tra"`, `"Tự kiểm"`, `"Tình huống"`). UI đã hiển thị badge định dạng bài học.
-  - Không chứa tiền tố đánh số (không viết `"Bài 1:"`, `"Bài 1 -"`, `"Lesson 1:"`, `"L1-1:"`, `"1."`, `"1.1."`). UI đã hiển thị vị trí bài học.
+  - Không chứa mẫu nhãn rồi dấu hai chấm ở đầu tên (`^[^:]{1,40}:\s`, ví dụ `"Assessment Quiz: ..."`, `"Trắc nghiệm đánh giá: ..."`).
+  - Không chứa tiền tố bị cấm ở đầu tên (các nhãn `learning.formats` đọc từ `src/locales/<locale>/courses.json`: ví dụ với `en` là `"Article"`, `"Video"`, `"Quiz"`, `"Practice"`, `"Code exercise"`, `"Self-check"`, `"Scenario"`, `"Hands-on"`, `"Check"`; với `vi` là `"Bài đọc"`, `"Video"`, `"Trắc nghiệm"`, `"Thực hành"`, `"Bài tập code"`, `"Quiz"`, `"Bài kiểm tra"`, `"Tự kiểm"`, `"Tình huống"`). UI đã hiển thị badge định dạng bài học.
+  - Không chứa tiền tố đánh số (không viết `"Lesson 1:"`, `"Bài 1:"`, `"Bài 1 -"`, `"L1-1:"`, `"1."`, `"1.1."`). UI đã hiển thị vị trí bài học.
   - Không dùng mẫu nhãn gắn trong ngoặc vuông (như `[Lý thuyết]`, `[Thực hành]`, `[Video]`).
   - Không trùng tên với bất kỳ lesson nào khác trong toàn khóa (mỗi bài có tiêu đề phân biệt duy nhất).
   - Tiêu đề trong file bài học (`lessons/<lesson_id>.json`) phải khớp chính xác với `curriculum.json`.

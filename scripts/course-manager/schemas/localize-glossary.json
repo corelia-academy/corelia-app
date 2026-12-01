@@ -1,0 +1,71 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "LocalizeGlossaryAndCourseOutput",
+  "type": "object",
+  "required": ["glossary", "course", "sections"],
+  "additionalProperties": false,
+  "properties": {
+    "glossary": {
+      "type": "object",
+      "required": ["locale", "terms"],
+      "additionalProperties": false,
+      "properties": {
+        "locale": { "type": "string", "enum": ["en", "zh-CN", "ko", "es", "zh-TW", "vi", "ja"] },
+        "terms": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["en", "localized", "keep_en", "note"],
+            "additionalProperties": false,
+            "properties": {
+              "en": { "type": "string", "minLength": 1, "pattern": "\\S" },
+              "localized": { "type": "string", "minLength": 1, "pattern": "\\S" },
+              "keep_en": { "type": "boolean" },
+              "note": { "type": "string" }
+            }
+          }
+        }
+      }
+    },
+    "course": {
+      "type": "object",
+      "required": [
+        "title",
+        "short_description",
+        "description",
+        "learning_outcomes",
+        "final_assignment_title",
+        "final_assignment_description",
+        "final_assignment_instructions"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "title": { "type": "string", "minLength": 1, "pattern": "\\S" },
+        "short_description": { "type": "string", "minLength": 1, "pattern": "\\S" },
+        "description": { "type": "string", "minLength": 1, "pattern": "\\S" },
+        "learning_outcomes": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string", "minLength": 1, "pattern": "\\S" }
+        },
+        "final_assignment_title": { "type": ["string", "null"] },
+        "final_assignment_description": { "type": ["string", "null"] },
+        "final_assignment_instructions": { "type": ["string", "null"] }
+      }
+    },
+    "sections": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": ["module_id", "title", "description"],
+        "additionalProperties": false,
+        "properties": {
+          "module_id": { "type": "string", "minLength": 1, "pattern": "\\S" },
+          "title": { "type": "string", "minLength": 1, "pattern": "\\S" },
+          "description": { "type": "string", "minLength": 1, "pattern": "\\S" }
+        }
+      }
+    }
+  }
+}

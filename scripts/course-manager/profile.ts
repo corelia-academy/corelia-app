@@ -23,6 +23,8 @@ export function defaultAgentProfile(): AgentProfile {
       "lesson:practice": { effort: "high" },
       "lesson-review": { provider: "claude", model: "sonnet", effort: "medium" },
       "course-review": { provider: "claude", model: "sonnet", effort: "medium" },
+      localize: { provider: "claude", model: "haiku", effort: "high" },
+      "localize-review": { provider: "claude", model: "sonnet", effort: "medium" },
     },
     fallback: {
       enabled: false,
@@ -85,6 +87,13 @@ export function normalizeStepKey(raw: string): string | null {
     case "course-review":
     case "course_review":
       return "course-review";
+    case "8":
+    case "localize":
+      return "localize";
+    case "9":
+    case "localize-review":
+    case "localize_review":
+      return "localize-review";
     default:
       return null;
   }

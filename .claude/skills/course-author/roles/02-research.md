@@ -98,11 +98,11 @@ Khi bundle chỉ định chế độ theo phase (có `# Phase hiện tại` và 
     "unsourced_points": [""],
     "assumes": [""],
     "scope_notes": [""],
-    "caption_evidence": { "start_seconds": 0, "end_seconds": 0, "cue_count": 0, "cue_text_sha256": "", "excerpt": "" },
+    "caption_evidence": { "language": "en", "start_seconds": 0, "end_seconds": 0, "cue_count": 0, "cue_text_sha256": "", "excerpt": "" },
     "visual_evidence": { "method": "frames|unavailable", "checked_timestamps": [0], "observation": "", "frame_sha256s": [""] },
     "segments": [{
       "start_seconds": 0, "end_seconds": 0, "description": "",
-      "caption_evidence": { "start_seconds": 0, "end_seconds": 0, "cue_count": 0, "cue_text_sha256": "", "excerpt": "" }
+      "caption_evidence": { "language": "en", "start_seconds": 0, "end_seconds": 0, "cue_count": 0, "cue_text_sha256": "", "excerpt": "" }
     }],
     "fit": "primary|supplement|reject",
     "fit_reason": ""

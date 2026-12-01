@@ -2,7 +2,7 @@
 // Logic thuần xác định phạm vi và kế hoạch import theo phase (không phụ thuộc DB, Deno hay Docker).
 import fs from "node:fs";
 import path from "node:path";
-import { buildRelabeler, resolveCascadingStuckLessons } from "./labels-lib.mjs";
+import { buildRelabeler, normalizeContentLocale, resolveCascadingStuckLessons } from "./labels-lib.mjs";
 
 /**
  * Resolves candidate Supabase CLI executables from `<repoRoot>/node_modules/supabase/bin` before global PATH.
@@ -140,6 +140,7 @@ export function filterCurriculumByProducedPhases({
  * @param {string[] | Set<string>} [params.fileStuckIds]
  * @param {Map<string, any>} [params.rawLessonsMap]
  * @param {boolean} [params.hasFinalAssignment]
+ * @param {string} [params.locale]
  */
 export function planPhasedImport({
   committedCurriculum,
@@ -152,6 +153,7 @@ export function planPhasedImport({
   fileStuckIds = [],
   rawLessonsMap,
   hasFinalAssignment = false,
+  locale,
 }) {
   const bySlug = dbState?.courseBySlug ?? null;
   const byId = dbState?.courseById ?? null;
@@ -312,10 +314,13 @@ export function planPhasedImport({
     }
   }
 
+  const courseLocale = normalizeContentLocale(locale ?? brief?.language, "vi");
+
   const { stuckSet: effectiveStuckSet } = resolveCascadingStuckLessons(
     committedCurriculum,
     initialStuckSet,
     rawLessonsMap ?? new Map(),
+    { locale: courseLocale },
   );
 
   for (const id of effectiveStuckSet) {
@@ -327,7 +332,7 @@ export function planPhasedImport({
     }
   }
 
-  const relabelText = buildRelabeler(committedCurriculum, effectiveStuckSet);
+  const relabelText = buildRelabeler(committedCurriculum, effectiveStuckSet, { locale: courseLocale });
 
   const unverifiedOutcomes = [];
   for (const outcome of committedCurriculum?.outcomes ?? []) {
@@ -381,7 +386,60 @@ export function planPhasedImport({
     coursePublished,
     isUpdating,
     learningOutcomes,
+    expectedSections,
+    expectedLessons,
     totalCommittedLessons,
     stuckCount,
+  };
+}
+
+/**
+ * @param {object} params
+ * @param {Array<{ module_id: string, [key: string]: any }>} [params.committedSections]
+ * @param {Array<{ lesson_id: string, [key: string]: any }>} [params.committedLessons]
+ * @param {string[]} [params.discoveredTargetLocales]
+ * @param {string[]} [params.dbCourseLocales]
+ * @param {Array<{ locale: string, section_id: string }>} [params.dbSectionLocales]
+ * @param {Array<{ locale: string, lesson_id: string }>} [params.dbLessonLocales]
+ * @param {boolean} [params.isFirstImport]
+ */
+export function planLocaleBackfill({
+  committedSections = [],
+  committedLessons = [],
+  discoveredTargetLocales = [],
+  dbCourseLocales = [],
+  dbSectionLocales = [],
+  dbLessonLocales = [],
+  isFirstImport = false,
+}) {
+  const dbCourseSet = new Set(dbCourseLocales);
+  const dbSecSet = new Set(dbSectionLocales.map((r) => `${r.locale}::${r.section_id}`));
+  const dbLesSet = new Set(dbLessonLocales.map((r) => `${r.locale}::${r.lesson_id}`));
+
+  const localesToUpsert = [];
+  const sectionsByLocale = new Map();
+  const lessonsByLocale = new Map();
+
+  for (const loc of discoveredTargetLocales) {
+    const missingSections = committedSections.filter(
+      (s) => isFirstImport || !dbSecSet.has(`${loc}::${s.module_id}`),
+    );
+    const missingLessons = committedLessons.filter(
+      (l) => isFirstImport || !dbLesSet.has(`${loc}::${l.lesson_id}`),
+    );
+    const needsCourseRow =
+      isFirstImport || !dbCourseSet.has(loc) || missingSections.length > 0 || missingLessons.length > 0;
+    if (needsCourseRow) {
+      localesToUpsert.push(loc);
+      sectionsByLocale.set(loc, missingSections);
+      lessonsByLocale.set(loc, missingLessons);
+    }
+  }
+
+  return {
+    hasPendingLocales: localesToUpsert.length > 0,
+    localesToUpsert,
+    sectionsByLocale,
+    lessonsByLocale,
   };
 }
