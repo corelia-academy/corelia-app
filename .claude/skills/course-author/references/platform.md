@@ -60,6 +60,7 @@ Người chấm là instructor; cách chấm nằm ngoài phạm vi skill này.
 - Đọc dàn ý video cho bước research: `deno run -A --no-config scripts/studio/youtube-captions.ts --url "<URL>" --outline [--range <start>-<end>]`. Trả về thời lượng (`duration_seconds`, `duration_source`), track (`language`, `track`), danh sách các đoạn (`segments`) và `truncated: true` kèm phạm vi đã trả nếu chạm trần kích thước. Với video dài hơn 1800 giây, chạy `--query` trước để xác định vùng timestamp rồi mới chạy `--outline --range <start>-<end>`.
 - Đọc caption theo truy vấn: `deno run -A --no-config scripts/studio/youtube-captions.ts --url "<URL>" --query "<tiêu đề bài và outcome>"`
 - Lấy bằng chứng cho một đoạn dạy (đã chọn ranh giới từ outline, tối đa 720 giây): `deno run -A --no-config scripts/studio/youtube-captions.ts --url "<URL>" --range <start>-<end>`. Kết quả tái lập được: cùng đoạn cho cùng `cue_text_sha256`.
+- Trích khung hình thực tế (4 ảnh JPEG rải đều trong đoạn phát hoặc cả video để kiểm tra trực quan bằng công cụ `Read`): `deno run -A --no-config scripts/studio/youtube-captions.ts --url "<URL>" --frames [--range <start>-<end>] [--count 4]`. Yêu cầu `ffmpeg` cùng `yt-dlp`.
 - Kiểm tra các ràng buộc tất định về bài video trong curriculum: `node .claude/skills/course-author/scripts/curriculum-lint.mjs <thư-mục-khóa>`.
 
-Cần `yt-dlp`. Không tự cài package; không tải video hoặc audio.
+Cần `yt-dlp` (và `ffmpeg` khi dùng `--frames`). Không tự cài package; không tải toàn bộ video hoặc audio.

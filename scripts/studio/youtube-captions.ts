@@ -57,6 +57,30 @@ export interface CaptionLookupResult {
     | "temporary_cleanup_failed";
 }
 
+export interface VideoFrameSample {
+  seconds: number;
+  path: string;
+  bytes: number;
+  sha256: string;
+}
+
+export interface VideoFramesResult {
+  ok: boolean;
+  video_id: string;
+  duration_seconds?: number;
+  range?: {
+    start_seconds: number;
+    end_seconds: number;
+  };
+  out_dir?: string;
+  frames?: VideoFrameSample[];
+  reason?:
+    | "yt_dlp_not_found"
+    | "ffmpeg_not_found"
+    | "duration_unavailable"
+    | "frame_extraction_failed";
+}
+
 const YOUTUBE_HOSTS = new Set([
   "youtube.com",
   "www.youtube.com",
@@ -201,13 +225,18 @@ function excerpt(text: string): string {
     : `${chars.slice(0, MAX_EXCERPT_CHARS).join("").trimEnd()}…`;
 }
 
-async function sha256(text: string): Promise<string> {
-  const bytes = new TextEncoder().encode(text);
-  const digest = await globalThis.crypto.subtle.digest("SHA-256", bytes);
+async function sha256Bytes(bytes: Uint8Array): Promise<string> {
+  const copy = new Uint8Array(bytes.byteLength);
+  copy.set(bytes);
+  const digest = await globalThis.crypto.subtle.digest("SHA-256", copy);
   return Array.from(
     new Uint8Array(digest),
     (byte) => byte.toString(16).padStart(2, "0"),
   ).join("");
+}
+
+async function sha256(text: string): Promise<string> {
+  return await sha256Bytes(new TextEncoder().encode(text));
 }
 
 function windowFor(cues: CaptionCue[], seedIndex: number): CaptionCue[] {
@@ -719,6 +748,394 @@ export async function lookupYoutubeCaptionOutline(
     { ok: false, video_id: videoId, reason: "caption_download_failed" };
 }
 
+export function computeSampleTimestamps(
+  startSec: number,
+  endSec: number,
+  count = 4,
+): number[] {
+  const safeStart = Math.max(0, Math.floor(startSec));
+  const clampedCount = Math.max(1, Math.min(6, Math.round(count)));
+  if (endSec <= safeStart) return [safeStart];
+
+  const span = endSec - safeStart;
+  const margin = span >= 20 ? Math.max(1, Math.floor(span * 0.05)) : 0;
+  const lo = safeStart + margin;
+  const hi = Math.max(lo, Math.floor(endSec) - margin - 2);
+
+  if (clampedCount === 1 || hi <= lo) {
+    return [Math.floor((lo + hi) / 2)];
+  }
+
+  const out: number[] = [];
+  for (let i = 0; i < clampedCount; i++) {
+    const t = Math.round(lo + ((hi - lo) * i) / (clampedCount - 1));
+    if (!out.includes(t)) out.push(t);
+  }
+  return out;
+}
+
+export interface StoryboardTileSelection {
+  url: string;
+  width: number;
+  height: number;
+  x: number;
+  y: number;
+}
+
+interface StoryboardFragment {
+  url: string;
+  duration: number;
+}
+
+interface StoryboardFormat {
+  format_id: string;
+  width: number;
+  height: number;
+  columns: number;
+  rows: number;
+  fragments: StoryboardFragment[];
+}
+
+/**
+ * Selects the highest-resolution YouTube storyboard sprite tile covering `timestampSeconds`.
+ */
+export function selectStoryboardTile(
+  formats: unknown,
+  timestampSeconds: number,
+): StoryboardTileSelection | null {
+  if (!Array.isArray(formats)) return null;
+
+  const candidates: StoryboardFormat[] = [];
+  for (const item of formats) {
+    if (!item || typeof item !== "object") continue;
+    const rec = item as Record<string, unknown>;
+    if (typeof rec.format_id !== "string" || !rec.format_id.startsWith("sb")) continue;
+    if (
+      typeof rec.width !== "number" ||
+      !Number.isFinite(rec.width) ||
+      rec.width <= 0 ||
+      typeof rec.height !== "number" ||
+      !Number.isFinite(rec.height) ||
+      rec.height <= 0 ||
+      typeof rec.columns !== "number" ||
+      !Number.isFinite(rec.columns) ||
+      rec.columns <= 0 ||
+      typeof rec.rows !== "number" ||
+      !Number.isFinite(rec.rows) ||
+      rec.rows <= 0 ||
+      !Array.isArray(rec.fragments) ||
+      rec.fragments.length === 0
+    ) {
+      continue;
+    }
+
+    const validFragments: StoryboardFragment[] = [];
+    for (const rawFrag of rec.fragments) {
+      if (!rawFrag || typeof rawFrag !== "object") continue;
+      const frag = rawFrag as Record<string, unknown>;
+      if (
+        typeof frag.url === "string" &&
+        frag.url.length > 0 &&
+        typeof frag.duration === "number" &&
+        Number.isFinite(frag.duration) &&
+        frag.duration > 0
+      ) {
+        validFragments.push({ url: frag.url, duration: frag.duration });
+      }
+    }
+    if (validFragments.length === 0) continue;
+
+    candidates.push({
+      format_id: rec.format_id,
+      width: rec.width,
+      height: rec.height,
+      columns: rec.columns,
+      rows: rec.rows,
+      fragments: validFragments,
+    });
+  }
+
+  if (candidates.length === 0) return null;
+
+  candidates.sort((a, b) => b.width * b.height - a.width * a.height);
+  const best = candidates[0];
+
+  let elapsed = 0;
+  let chosen = best.fragments[best.fragments.length - 1];
+  let chosenStart = 0;
+  for (let i = 0; i < best.fragments.length; i++) {
+    const frag = best.fragments[i];
+    if (elapsed + frag.duration > timestampSeconds || i === best.fragments.length - 1) {
+      chosen = frag;
+      chosenStart = elapsed;
+      break;
+    }
+    elapsed += frag.duration;
+  }
+
+  const tilesPerSheet = best.columns * best.rows;
+  const fullSheetDuration =
+    best.fragments[0].duration > 0 ? best.fragments[0].duration : chosen.duration;
+  const tileDuration = fullSheetDuration / tilesPerSheet;
+  const maxOffset = Math.max(0, chosen.duration - 0.001);
+  const localOffset = Math.max(0, Math.min(maxOffset, timestampSeconds - chosenStart));
+  const tileIdx = Math.max(
+    0,
+    Math.min(tilesPerSheet - 1, Math.floor(localOffset / tileDuration)),
+  );
+  const col = tileIdx % best.columns;
+  const row = Math.floor(tileIdx / best.columns);
+
+  return {
+    url: chosen.url,
+    width: best.width,
+    height: best.height,
+    x: col * best.width,
+    y: row * best.height,
+  };
+}
+
+async function fetchYoutubeMetadataJson(
+  url: string,
+): Promise<{ duration_seconds?: number; formats?: unknown } | null> {
+  const result = await new Deno.Command("yt-dlp", {
+    args: [
+      "--no-warnings",
+      "-q",
+      "--no-playlist",
+      "--skip-download",
+      "-J",
+      url,
+    ],
+    stdin: "null",
+    stdout: "piped",
+    stderr: "null",
+  }).output();
+  if (!result.success) return null;
+  const stdoutText = new TextDecoder().decode(result.stdout).trim();
+  if (!stdoutText) return null;
+  try {
+    const parsed = JSON.parse(stdoutText) as {
+      duration?: unknown;
+      formats?: unknown;
+    };
+    const duration_seconds =
+      typeof parsed.duration === "number" && Number.isFinite(parsed.duration) && parsed.duration > 0
+        ? Math.floor(parsed.duration)
+        : undefined;
+    return {
+      ...(duration_seconds !== undefined ? { duration_seconds } : {}),
+      formats: parsed.formats,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function extractYoutubeVideoFrames(
+  url: string,
+  options?: {
+    range?: { start: number; end: number };
+    count?: number;
+    outDir?: string;
+  },
+): Promise<VideoFramesResult> {
+  const videoId = getYoutubeVideoId(url);
+  if (!videoId) {
+    return { ok: false, video_id: "", reason: "frame_extraction_failed" };
+  }
+
+  try {
+    const ffCheck = await new Deno.Command("ffmpeg", {
+      args: ["-version"],
+      stdin: "null",
+      stdout: "null",
+      stderr: "null",
+    }).output();
+    if (!ffCheck.success) {
+      return { ok: false, video_id: videoId, reason: "ffmpeg_not_found" };
+    }
+  } catch (error) {
+    if (error instanceof Deno.errors.NotFound) {
+      return { ok: false, video_id: videoId, reason: "ffmpeg_not_found" };
+    }
+    return { ok: false, video_id: videoId, reason: "ffmpeg_not_found" };
+  }
+
+  let metadata: { duration_seconds?: number; formats?: unknown } | null = null;
+  try {
+    metadata = await fetchYoutubeMetadataJson(url);
+  } catch (error) {
+    if (error instanceof Deno.errors.NotFound) {
+      return { ok: false, video_id: videoId, reason: "yt_dlp_not_found" };
+    }
+  }
+
+  const durationSeconds = metadata?.duration_seconds ?? (await fetchVideoDuration(url));
+  if (!options?.range && !durationSeconds) {
+    return { ok: false, video_id: videoId, reason: "duration_unavailable" };
+  }
+
+  const startSeconds = options?.range?.start ?? 0;
+  const endSeconds = options?.range?.end ?? durationSeconds!;
+  const timestamps = computeSampleTimestamps(
+    startSeconds,
+    endSeconds,
+    options?.count ?? 4,
+  );
+
+  const sep = Deno.build.os === "windows" ? "\\" : "/";
+  const outDir = options?.outDir
+    ? options.outDir
+    : await Deno.makeTempDir({ prefix: `corelia-yt-frames-${videoId}-` });
+  await Deno.mkdir(outDir, { recursive: true });
+
+  const frames: VideoFrameSample[] = [];
+  const sheetCache = new Map<string, string>();
+  let sheetCounter = 0;
+
+  if (metadata?.formats) {
+    try {
+      for (const t of timestamps) {
+        const tile = selectStoryboardTile(metadata.formats, t);
+        if (!tile) continue;
+
+        let sheetPath = sheetCache.get(tile.url);
+        if (!sheetPath) {
+          const resp = await fetch(tile.url);
+          if (!resp.ok) continue;
+          const sheetBytes = new Uint8Array(await resp.arrayBuffer());
+          if (sheetBytes.length === 0) continue;
+          sheetPath = `${outDir}${sep}sheet-${sheetCounter++}.jpg`;
+          await Deno.writeFile(sheetPath, sheetBytes);
+          sheetCache.set(tile.url, sheetPath);
+        }
+
+        const jpgPath = `${outDir}${sep}frame-${t}.jpg`;
+        const ff = await new Deno.Command("ffmpeg", {
+          args: [
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-y",
+            "-i",
+            sheetPath,
+            "-vf",
+            `crop=${tile.width}:${tile.height}:${tile.x}:${tile.y}`,
+            "-frames:v",
+            "1",
+            "-q:v",
+            "3",
+            jpgPath,
+          ],
+          stdin: "null",
+          stdout: "null",
+          stderr: "null",
+        }).output();
+        if (!ff.success) continue;
+
+        const bytes = await Deno.readFile(jpgPath);
+        if (bytes.length === 0) continue;
+        frames.push({
+          seconds: t,
+          path: jpgPath,
+          bytes: bytes.length,
+          sha256: await sha256Bytes(bytes),
+        });
+      }
+    } catch {
+      // Fall back to download-sections loop below if storyboard extraction fails
+    } finally {
+      for (const sheetPath of sheetCache.values()) {
+        try {
+          await Deno.remove(sheetPath);
+        } catch {
+          // Ignore missing temp sheet
+        }
+      }
+    }
+  }
+
+  if (frames.length === 0) {
+    for (const t of timestamps) {
+      const clipEnd = Math.max(t + 2, Math.min(endSeconds, t + 2));
+      const clipPath = `${outDir}${sep}clip-${t}.mp4`;
+      const jpgPath = `${outDir}${sep}frame-${t}.jpg`;
+      try {
+        const dl = await new Deno.Command("yt-dlp", {
+          args: [
+            "--no-warnings",
+            "-q",
+            "--no-playlist",
+            "-f",
+            "133/160/worst[vcodec!=none]",
+            "--download-sections",
+            `*${t}-${clipEnd}`,
+            "-o",
+            clipPath,
+            url,
+          ],
+          stdin: "null",
+          stdout: "null",
+          stderr: "null",
+        }).output();
+        if (!dl.success) continue;
+
+        const ff = await new Deno.Command("ffmpeg", {
+          args: [
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-y",
+            "-i",
+            clipPath,
+            "-vf",
+            "select=eq(n\\,0)",
+            "-vframes",
+            "1",
+            "-q:v",
+            "4",
+            jpgPath,
+          ],
+          stdin: "null",
+          stdout: "null",
+          stderr: "null",
+        }).output();
+        if (!ff.success) continue;
+
+        const bytes = await Deno.readFile(jpgPath);
+        if (bytes.length === 0) continue;
+        frames.push({
+          seconds: t,
+          path: jpgPath,
+          bytes: bytes.length,
+          sha256: await sha256Bytes(bytes),
+        });
+      } catch (error) {
+        if (error instanceof Deno.errors.NotFound) {
+          return { ok: false, video_id: videoId, reason: "yt_dlp_not_found" };
+        }
+      } finally {
+        try {
+          await Deno.remove(clipPath);
+        } catch {
+          // Ignore missing temp clip
+        }
+      }
+    }
+  }
+
+  return {
+    ok: frames.length > 0,
+    video_id: videoId,
+    ...(durationSeconds ? { duration_seconds: durationSeconds } : {}),
+    range: { start_seconds: startSeconds, end_seconds: endSeconds },
+    out_dir: outDir,
+    frames,
+    ...(frames.length === 0 ? { reason: "frame_extraction_failed" as const } : {}),
+  };
+}
+
 function readOption(args: string[], name: string): string | undefined {
   const index = args.indexOf(name);
   return index < 0 ? undefined : args[index + 1];
@@ -729,18 +1146,47 @@ async function main(args: string[]) {
     console.log(
       "Usage: deno run -A --no-config scripts/studio/youtube-captions.ts --url <YouTube URL> --query <lesson title and outcomes>\n" +
         "       deno run -A --no-config scripts/studio/youtube-captions.ts --url <YouTube URL> --range <start>-<end>   (evidence for a segment chosen from the transcript)\n" +
-        "       deno run -A --no-config scripts/studio/youtube-captions.ts --url <YouTube URL> --outline [--range <start>-<end>]   (read video outline and duration for research)",
+        "       deno run -A --no-config scripts/studio/youtube-captions.ts --url <YouTube URL> --outline [--range <start>-<end>]   (read video outline and duration for research)\n" +
+        "       deno run -A --no-config scripts/studio/youtube-captions.ts --url <YouTube URL> --frames [--range <start>-<end>] [--count <1-6>] [--out-dir <dir>]   (extract keyframes for visual check)",
     );
     return;
   }
   const outline = args.includes("--outline");
+  const framesMode = args.includes("--frames");
   const url = readOption(args, "--url");
   const query = readOption(args, "--query");
   const rangeText = readOption(args, "--range");
+  const countText = readOption(args, "--count");
+  const outDir = readOption(args, "--out-dir");
   const range = rangeText?.match(/^(\d+)-(\d+)$/);
   const rangeValue = range && Number(range[2]) > Number(range[1])
     ? { start: Number(range[1]), end: Number(range[2]) }
     : undefined;
+
+  if (framesMode) {
+    if (!url || (rangeText && !rangeValue)) {
+      console.log(
+        JSON.stringify({
+          ok: false,
+          video_id: "",
+          reason: "usage: provide --url and --frames [--range <start>-<end>] [--count <1-6>] [--out-dir <dir>]",
+        }),
+      );
+      return;
+    }
+    const parsedCount = countText ? Number(countText) : 4;
+    const count = Number.isFinite(parsedCount) ? parsedCount : 4;
+    console.log(
+      JSON.stringify(
+        await extractYoutubeVideoFrames(url, {
+          range: rangeValue,
+          count,
+          outDir,
+        }),
+      ),
+    );
+    return;
+  }
 
   if (outline) {
     if (!url || (rangeText && !rangeValue)) {

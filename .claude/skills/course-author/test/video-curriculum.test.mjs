@@ -524,6 +524,18 @@ test("V-02: Lint từ chối bài video 0/0 khi thiếu duration_seconds hoặc 
     pNull.some((p) => p.includes("null") && (p.includes("start_seconds") || p.includes("end_seconds"))),
     `Phải báo lỗi khi start/end là null: ${JSON.stringify(pNull)}`
   );
+
+  // 0/0 nhưng thiếu caption_evidence -> phải báo bằng-chứng-đoạn; có caption_evidence -> pass
+  const pMissingCap = lintCurriculumData(makeCurr(0, 0), resValidDur);
+  assert.ok(
+    pMissingCap.some((p) => p.includes("bằng-chứng-đoạn")),
+    `Phải báo lỗi thiếu caption_evidence ở nhánh 0/0: ${JSON.stringify(pMissingCap)}`
+  );
+
+  const resValidFull = {
+    videos: [{ video_id: "V_FULL", fit: "primary", duration_seconds: 300, caption_evidence: { cue_text_sha256: "fullhash" }, segments: [] }],
+  };
+  assert.deepEqual(lintCurriculumData(makeCurr(0, 0), resValidFull), []);
 });
 
 // -------------------------------------------------------------
@@ -668,4 +680,87 @@ test("V-06: lesson-lint báo lỗi và thoát 1 khi research.json tồn tại nh
   assert.doesNotMatch(resNoFile.stderr, /SyntaxError/);
 
   fs.rmSync(tmpDir, { recursive: true, force: true });
+});
+
+// -------------------------------------------------------------
+// V-07: Kiểm 0/0 caption_evidence (rỗng vs segment) và lesson-context giữ visual_evidence/scope_notes
+// -------------------------------------------------------------
+test("V-07: 0/0 kiểm tra caption_evidence rỗng vs segment, và lesson-context giữ visual_evidence/scope_notes/caption_evidence", () => {
+  const makeCurr = () => ({
+    no_video_reason: null,
+    unused_primary_videos: [],
+    modules: [{
+      module_id: "M1",
+      title: "Kiểm soát ngữ cảnh stateless",
+      lessons: [
+        { lesson_id: "L1-1", title: "Cơ chế lấy mẫu token", type: "video", purpose: "explanation", video_id: "V_FULL", start_seconds: 0, end_seconds: 0 },
+      ],
+    }],
+  });
+
+  // 1. caption_evidence.cue_text_sha256 rỗng -> lỗi bằng-chứng-đoạn
+  const resEmptyHash = {
+    videos: [{ video_id: "V_FULL", fit: "primary", duration_seconds: 300, caption_evidence: { cue_text_sha256: "" }, segments: [] }],
+  };
+  assert.ok(lintCurriculumData(makeCurr(), resEmptyHash).some((p) => p.includes("bằng-chứng-đoạn")));
+
+  // 2. Chỉ có segment-level caption_evidence cho 0/0 -> pass
+  const resSegCap = {
+    videos: [{
+      video_id: "V_FULL",
+      fit: "primary",
+      duration_seconds: 300,
+      segments: [{ start_seconds: 0, end_seconds: 300, caption_evidence: { cue_text_sha256: "seghash" } }],
+    }],
+  };
+  assert.deepEqual(lintCurriculumData(makeCurr(), resSegCap), []);
+
+  // 3. lesson-context giữ visual_evidence, scope_notes và caption_evidence cấp video
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "v07-ctx-"));
+  try {
+    fs.writeFileSync(path.join(tmpDir, "curriculum.json"), JSON.stringify({
+      outcomes: [{ outcome_id: "O1", text: "O1", check_lesson_ids: ["L1-1"] }],
+      modules: [{
+        module_id: "M1",
+        title: "Module 1",
+        description: "Desc",
+        lessons: [{
+          lesson_id: "L1-1",
+          title: "Video",
+          type: "video",
+          video_id: "V_CTX",
+          start_seconds: 0,
+          end_seconds: 0,
+          outcome_ids: ["O1"],
+          source_ids: ["S1"],
+        }],
+      }],
+    }));
+    fs.writeFileSync(path.join(tmpDir, "research.json"), JSON.stringify({
+      sources: [{ source_id: "S1", url: "https://example.com" }],
+      videos: [{
+        video_id: "V_CTX",
+        topic_id: "T01",
+        url: "https://youtube.com/watch?v=V_CTX",
+        title: "Video CTX",
+        duration_seconds: 59,
+        fit: "primary",
+        caption_evidence: { start_seconds: 1, end_seconds: 59, cue_count: 10, cue_text_sha256: "hash59" },
+        visual_evidence: { method: "frames", checked_timestamps: [5, 25], observation: "Sơ đồ động", frame_sha256s: ["aa", "bb"] },
+        scope_notes: ["Thang minh họa T=9.59 khác API 0-2"],
+        segments: [],
+      }],
+    }));
+
+    const res = run(`node ${path.join(scriptsDir, "lesson-context.mjs")} ${tmpDir} L1-1`);
+    assert.equal(res.status, 0);
+    const ctx = JSON.parse(res.stdout);
+    const v = ctx.research?.videos?.[0];
+    assert.equal(v.caption_evidence?.cue_text_sha256, "hash59");
+    assert.equal(v.visual_evidence?.method, "frames");
+    assert.deepEqual(v.visual_evidence?.checked_timestamps, [5, 25]);
+    assert.deepEqual(v.scope_notes, ["Thang minh họa T=9.59 khác API 0-2"]);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });

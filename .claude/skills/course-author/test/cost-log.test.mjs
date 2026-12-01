@@ -67,3 +67,21 @@ test("cost-lib: không có run-log thì báo chưa có dữ liệu", () => {
   assert.deepEqual(summarizeRunLog(dir).rows, []);
   assert.ok(renderCostSection(summarizeRunLog(dir))[0].includes("Chưa có"));
 });
+
+test("cost-summary CLI: chạy trực tiếp trên thư mục rỗng và thư mục có run-log.jsonl", () => {
+  const runCostSummary = (dir) =>
+    spawnSync("node", [path.join(scriptsDir, "cost-summary.mjs"), dir], { encoding: "utf8" });
+
+  const emptyDir = tmp();
+  const resEmpty = runCostSummary(emptyDir);
+  assert.equal(resEmpty.status, 0);
+  assert.ok(resEmpty.stdout.includes("Chưa có"));
+
+  const populatedDir = tmp();
+  assert.equal(runLog(populatedDir, "5", "L1-1", "lesson", "haiku", "start").status, 0);
+  assert.equal(runLog(populatedDir, "5", "L1-1", "lesson", "haiku", "end", "ok", "--tokens", "500", "--tool-uses", "3", "--duration-ms", "1500").status, 0);
+  const resPop = runCostSummary(populatedDir);
+  assert.equal(resPop.status, 0);
+  assert.ok(resPop.stdout.includes("haiku"));
+  assert.ok(resPop.stdout.includes("500"));
+});

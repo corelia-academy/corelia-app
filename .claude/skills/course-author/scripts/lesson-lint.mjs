@@ -10,6 +10,13 @@ import {
 
 const UNMARKED_OUTPUT_LANGS = new Set(["text", "console", "plaintext", "output", "shell-session"]);
 
+const INTERNAL_LEAK_REGEX = /\bverbatim\b|tài\s+liệu(?:\s+[\p{L}\p{N}_-]+){0,4}\s+đã\s+đọc|đã\s+đọc\s+ở\s+bài|\([^)]*(?:không\s+nêu|không\s+đề\s+cập)[^)]*\)|chỉ\s+so\s+khớp[^.\n]{0,80}tập\s+đáp\s+án|không\s+biên\s+dịch[^.\n]{0,60}trong\s+trình\s+duyệt/iu;
+const BANNED_TERM_REGEX = /(?<![\p{L}\p{N}_])(?:mô\s+hình\s+ngôn\s+ngữ(?:\s+lớn)?|lời\s+gọi\s+(?:API|Responses\s+API|Messages\s+API|OpenAI|SDK)|yêu\s+cầu\s+sinh\s+văn\s+bản|duyệt\s+mù|gửi\s+lên\s+mô\s+hình|máy\s+chủ\s+mô\s+hình|mô\s+hình\s+(?:quên|trả\s+lời|sinh\s+chữ|dự\s+đoán|tự\s+nhớ))(?![\p{L}\p{N}_])/iu;
+const QUIZ_PROMPT_CITATION_REGEX = /(?:như\s+trong\s+tài\s+liệu|tương\s+tự\s+trường\s+hợp\s+tài\s+liệu|theo\s+tài\s+liệu\s+(?:thuật\s+ngữ|chính\s+thức|của\s+))/iu;
+const FILL_FORMULA_DICTATION_REGEX = /lấy\s+`?[a-zA-Z_][\w.]*`?\s+(?:nhân|chia|cộng|trừ)\s+`?[a-zA-Z_][\w.]*`?\s+(?:rồi|và)\s+(?:cộng|trừ|nhân|chia)/iu;
+const TWO_PRODUCT_SUM_REGEX = /^\(?\s*([a-zA-Z_][\w.]*)\s*\*\s*([a-zA-Z_][\w.]*)\s*\)?\s*\+\s*\(?\s*([a-zA-Z_][\w.]*)\s*\*\s*([a-zA-Z_][\w.]*)\s*\)?$/;
+const normExpr = (s) => String(s ?? "").replace(/\s+/g, " ").trim();
+
 function isValidTier2NotRunReason(reason) {
   const r = reason.trim().toLowerCase();
   if (!r) return false;
@@ -126,6 +133,12 @@ function visibleTexts(rec) {
   push("code.instructions", rec.code?.instructions);
   (rec.code?.hints ?? []).forEach((h) => push("code.hint", h));
   (rec.code?.blanks ?? []).forEach((b) => push(`code.blank.${b.id}.feedback`, b.feedback));
+  (rec.code?.tests ?? []).forEach((t, i) => {
+    push(`code.test.${t?.id || i + 1}.description`, t?.description);
+    push(`code.test.${t?.id || i + 1}.failure_message`, t?.failure_message);
+    push(`code.test.${t?.id || i + 1}.hint`, t?.hint);
+  });
+  (rec.resources ?? []).forEach((r, i) => push(`resources[${i}].title`, r?.title));
   return out;
 }
 
@@ -174,14 +187,36 @@ for (const id of ids) {
     }
 
     if (validLabels) for (const m of t.matchAll(/Part [A-Z]+, Bài \d+/g)) if (!validLabels.has(m[0])) add(id, "nhãn-bài", `${where}: "${m[0]}" không có trong labels.json`);
+
+    const leak = t.match(INTERNAL_LEAK_REGEX);
+    if (leak) add(id, "rò-nội-bộ", `${where}: "${leak[0]}" (không đưa ghi chú quy trình nghiên cứu/bộ chấm vào chữ người học)`);
+
+    const badTerm = t.match(BANNED_TERM_REGEX);
+    if (badTerm) add(id, "thuật-ngữ", `${where}: "${badTerm[0]}" (dùng thuật ngữ kỹ sư chuẩn theo writing.md, tránh dịch cứng)`);
+
+    if (rec.article && where === "short_description" && /^Lời\s+giải\s+mẫu\b/iu.test(t.trim())) {
+      add(id, "nhãn-khung-nội-bộ", `short_description: không dùng nhãn nội bộ "Lời giải mẫu" cho bài article`);
+    }
+    if (rec.article && where === "article" && /^##\s+Mô\s+hình\s+tư\s+duy\b/im.test(t)) {
+      add(id, "nhãn-khung-nội-bộ", `article: không dùng tiêu đề khung sư phạm thô "## Mô hình tư duy"`);
+    }
+    if (/^quiz\.q\d+\.prompt$/.test(where) && QUIZ_PROMPT_CITATION_REGEX.test(t)) {
+      add(id, "quiz-trích-nguồn", `${where}: không chèn dẫn chứng tài liệu nghiên cứu vào đề câu hỏi quiz (đưa vào explanation nếu cần)`);
+    }
   }
 
   const md = rec.article?.description_markdown ?? "";
   if (rec.article) {
+    const textWithoutCode = stripCode(md);
+    const wordCount = textWithoutCode.trim().split(/\s+/).filter(Boolean).length;
+    const purpose = curLesson?.purpose;
+    const softWordCap = purpose === "explanation" ? 1400 : purpose === "worked_example" ? 1300 : 1600;
+    if (wordCount > softWordCap) {
+      warn(id, "mật-độ-bài", `${wordCount} từ văn xuôi (vượt trần mềm ${softWordCap} cho ${purpose ?? "article"}; rà cắt phần lặp ý)`);
+    }
+
     const targetMins = targetMinutesMap.get(id);
     if (typeof targetMins === "number" && targetMins > 0) {
-      const textWithoutCode = stripCode(md);
-      const wordCount = textWithoutCode.trim().split(/\s+/).filter(Boolean).length;
       const estMinutes = wordCount / WORDS_PER_MINUTE;
       if (estMinutes > targetMins * LENGTH_TOLERANCE) {
         add(id, "độ-dài", `ước tính ${Math.round(estMinutes)} phút (${wordCount} từ, vượt target_minutes ${targetMins} × ${LENGTH_TOLERANCE})`);
@@ -267,6 +302,85 @@ for (const id of ids) {
     if (blanks.length < 1 || blanks.length > 5) add(id, "fill", `số chỗ điền ${blanks.length} ngoài 1–5`);
     if (markers.slice().sort().join() !== blanks.slice().sort().join()) add(id, "fill", "marker trong starter không khớp blanks");
     if (/test\w* (?:bên dưới|dưới đây) kiểm tra/i.test(rec.code.instructions ?? "")) add(id, "fill", "instructions hứa app chạy test");
+
+    const allAccepted = [];
+    for (const b of rec.code.blanks ?? []) {
+      const bid = b?.id || "?";
+      if (!Array.isArray(b?.accepted_answers) || b.accepted_answers.length === 0) {
+        add(id, "fill-đáp-án", `blank "${bid}": thiếu accepted_answers`);
+        continue;
+      }
+      const normSet = new Set();
+      let hasEmptyOrDup = false;
+      const normAnswers = [];
+      for (const rawAns of b.accepted_answers) {
+        const na = normExpr(rawAns);
+        if (!na || normSet.has(na)) {
+          hasEmptyOrDup = true;
+        } else {
+          normSet.add(na);
+          normAnswers.push(na);
+          allAccepted.push(na);
+        }
+      }
+      if (hasEmptyOrDup) add(id, "fill-đáp-án", `blank "${bid}": có đáp án rỗng hoặc trùng lặp`);
+
+      const fb = typeof b.feedback === "string" ? b.feedback : "";
+      if (typeof b.feedback === "string") {
+        if (fb.trim().length === 0) {
+          add(id, "fill-chất-lượng", `blank "${bid}": feedback rỗng`);
+        } else if (fb.trim().length < 20) {
+          warn(id, "fill-chất-lượng", `blank "${bid}": feedback quá ngắn (< 20 ký tự)`);
+        }
+      }
+      if (fb.includes("```")) {
+        add(id, "fill-lộ-đáp-án", `blank "${bid}": feedback không được chứa code block`);
+      }
+      const normFb = normExpr(fb);
+      if (normAnswers.some((na) => na.length >= 8 && normFb.includes(na))) {
+        add(id, "fill-lộ-đáp-án", `blank "${bid}": feedback lộ nguyên văn đáp án`);
+      }
+
+      if (normAnswers.length > 0) {
+        const productMatches = normAnswers.map((na) => na.match(TWO_PRODUCT_SUM_REGEX));
+        if (productMatches.every((m) => m !== null && m[1] !== m[2] && m[3] !== m[4])) {
+          const [, x1, y1, x2, y2] = productMatches[0];
+          const hasSwapped = normAnswers.some((na) => na.includes(`${y1} * ${x1}`) || na.includes(`${y2} * ${x2}`));
+          if (!hasSwapped) {
+            add(id, "fill-thiếu-biến-thể", `blank "${bid}": biểu thức nhân số học thiếu biến thể giao hoán trong accepted_answers`);
+          }
+        }
+      }
+    }
+
+    (rec.code.hints ?? []).forEach((h, hi) => {
+      const hs = typeof h === "string" ? h : "";
+      if (hs.includes("```")) add(id, "fill-lộ-đáp-án", `hint[${hi}]: không được chứa code block`);
+      const normH = normExpr(hs);
+      if (allAccepted.some((na) => na.length >= 8 && normH.includes(na))) {
+        add(id, "fill-lộ-đáp-án", `hint[${hi}]: lộ nguyên văn đáp án`);
+      }
+    });
+
+    const instr = typeof rec.code.instructions === "string" ? rec.code.instructions : "";
+    if (typeof rec.code.instructions === "string") {
+      if (instr.trim().length === 0) {
+        add(id, "fill-chất-lượng", "instructions rỗng");
+      } else if (instr.trim().length < 40) {
+        warn(id, "fill-chất-lượng", "instructions quá ngắn (< 40 ký tự)");
+      }
+    }
+    if (FILL_FORMULA_DICTATION_REGEX.test(instr)) {
+      add(id, "fill-lộ-công-thức", `instructions đọc hộ công thức từng biến thay vì nêu yêu cầu để người học tự suy luận`);
+    }
+    const normInstr = normExpr(instr);
+    if (allAccepted.some((na) => na.length >= 12 && normInstr.includes(na))) {
+      add(id, "fill-lộ-đáp-án", `instructions chứa nguyên văn đáp án của chỗ trống`);
+    }
+
+    if (rec.code.starter_source && rec.code.reference_solution && rec.code.starter_source.trim() === rec.code.reference_solution.trim()) {
+      add(id, "fill-chất-lượng", `starter_source trùng reference_solution`);
+    }
   }
 
   if (rec.practice) (rec.practice.checklist_items ?? []).forEach((s, i) => {

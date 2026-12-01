@@ -353,3 +353,126 @@ test("T6 (phase mode): phase giữa bỏ qua rule cấp khóa; có phase cuối 
   });
   assert.ok(orderProb.some((p) => p.includes("thứ-tự-phase")));
 });
+
+test("Option B: một module dùng model_refs[] gộp nhiều mental_model cùng phase -> pass và phủ đủ khóa", () => {
+  const brief = {
+    code_language: "typescript",
+    mental_models: ["Mô hình một", "Mô hình hai"],
+  };
+  const curr = {
+    no_video_reason: "Không có video",
+    unused_primary_videos: [],
+    modules: [
+      {
+        module_id: "M1",
+        title: "Gọi LLM API và thiết kế System Prompt",
+        model_refs: ["Mô hình một", "Mô hình hai"],
+        mental_model: "Kết hợp quản lý token/stateless với tách vai trò trong prompt.",
+        lessons: [
+          { lesson_id: "L1-1", title: "Cơ chế stateless và token", type: "article", purpose: "explanation" },
+          {
+            lesson_id: "L1-2",
+            title: "Kiểm soát ngân sách ngữ cảnh",
+            type: "code_exercise",
+            purpose: "supported_practice",
+            reinforces: "Áp dụng ngữ cảnh hữu hạn để cắt lịch sử",
+          },
+        ],
+      },
+    ],
+  };
+
+  assert.deepEqual(lintCurriculumData(curr, { videos: [] }, { brief }), []);
+
+  // model_refs rỗng -> lỗi thiếu-model-ref
+  const emptyRefs = structuredClone(curr);
+  emptyRefs.modules[0].model_refs = [];
+  assert.ok(lintCurriculumData(emptyRefs, { videos: [] }, { brief }).some((p) => p.includes("thiếu-model-ref")));
+
+  // model_refs có phần tử sai -> lỗi model-ref-không-hợp-lệ
+  const badElem = structuredClone(curr);
+  badElem.modules[0].model_refs = ["Mô hình một", "Sai tên"];
+  assert.ok(lintCurriculumData(badElem, { videos: [] }, { brief }).some((p) => p.includes("model-ref-không-hợp-lệ")));
+
+  // model_refs không phải mảng -> lỗi model-ref-không-hợp-lệ
+  const notArray = structuredClone(curr);
+  notArray.modules[0].model_refs = "Mô hình một";
+  assert.ok(lintCurriculumData(notArray, { videos: [] }, { brief }).some((p) => p.includes("model-ref-không-hợp-lệ")));
+
+  // model_refs chứa phần tử khoảng trắng hoặc không phải chuỗi -> báo model-ref-không-hợp-lệ (không báo nhầm thiếu-model-ref)
+  const wsItem = structuredClone(curr);
+  wsItem.modules[0].model_refs = ["Mô hình một", "   "];
+  const wsProbs = lintCurriculumData(wsItem, { videos: [] }, { brief });
+  assert.ok(wsProbs.some((p) => p.includes("model-ref-không-hợp-lệ")));
+  assert.ok(!wsProbs.some((p) => p.includes("thiếu-model-ref")));
+
+  const numItem = structuredClone(curr);
+  numItem.modules[0].model_refs = ["Mô hình một", 123];
+  const numProbs = lintCurriculumData(numItem, { videos: [] }, { brief });
+  assert.ok(numProbs.some((p) => p.includes("model-ref-không-hợp-lệ")));
+
+  // model_refs trùng phần tử -> khử trùng, vẫn báo thiếu "Mô hình hai"
+  const dupItems = structuredClone(curr);
+  dupItems.modules[0].model_refs = ["Mô hình một", "Mô hình một"];
+  const dupProbs = lintCurriculumData(dupItems, { videos: [] }, { brief });
+  assert.ok(dupProbs.some((p) => p.includes("mô-hình-chưa-dạy") && p.includes("Mô hình hai")));
+
+  // Kết hợp model_ref + model_refs trên cùng module -> hợp nhất phủ cả hai mô hình
+  const combined = structuredClone(curr);
+  combined.modules[0].model_ref = "Mô hình hai";
+  combined.modules[0].model_refs = ["Mô hình một"];
+  assert.deepEqual(lintCurriculumData(combined, { videos: [] }, { brief }), []);
+});
+
+test("Option B (phased mode): phase giữa dùng model_refs[] bỏ qua rule cấp khóa; phase cuối đòi phủ đủ brief.mental_models", () => {
+  const handoff = {
+    phases: [
+      { id: "p1", title: "Phase 1" },
+      { id: "p2", title: "Phase 2" },
+    ],
+  };
+  const brief = {
+    code_language: "typescript",
+    mental_models: ["M1", "M2", "M3"],
+  };
+  const p1Mod = {
+    module_id: "M1",
+    phase_id: "p1",
+    title: "Kiểm soát ngân sách và vai trò API",
+    model_refs: ["M1", "M2"],
+    mental_model: "Gộp M1 và M2",
+    lessons: [
+      { lesson_id: "L1-1", title: "Cơ chế nền tảng API", type: "article" },
+      { lesson_id: "L1-2", title: "Xử lý ngân sách ngữ cảnh", type: "code_exercise", reinforces: "Giữ ngữ cảnh" },
+    ],
+  };
+  const midRes = lintCurriculumData(
+    { no_video_reason: null, no_code_reason: null, modules: [p1Mod] },
+    { videos: [] },
+    { brief, handoff, currentPhaseId: "p1" },
+  );
+  assert.deepEqual(midRes, []);
+
+  const p2ModMissingM3 = {
+    module_id: "M2",
+    phase_id: "p2",
+    title: "Gọi công cụ có kiểm soát",
+    model_refs: ["M2"],
+    mental_model: "Chỉ lặp lại M2",
+    lessons: [{ lesson_id: "L2-1", title: "Xác thực tham số công cụ", type: "article" }],
+  };
+  const lastFail = lintCurriculumData(
+    { no_video_reason: "Không có video", no_code_reason: null, modules: [p1Mod, p2ModMissingM3] },
+    { videos: [] },
+    { brief, handoff, currentPhaseId: "p2" },
+  );
+  assert.ok(lastFail.some((p) => p.includes("mô-hình-chưa-dạy") && p.includes("M3")));
+
+  const p2ModComplete = { ...p2ModMissingM3, model_refs: ["M3"] };
+  const lastPass = lintCurriculumData(
+    { no_video_reason: "Không có video", no_code_reason: null, modules: [p1Mod, p2ModComplete] },
+    { videos: [] },
+    { brief, handoff, currentPhaseId: "p2" },
+  );
+  assert.deepEqual(lastPass, []);
+});

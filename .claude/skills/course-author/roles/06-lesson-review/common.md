@@ -16,7 +16,7 @@ Mỗi tiêu chí có đúng một mục trong `checks`:
 | `frame_consistency` | Khóa có dùng `frame.md` (nếu các bài code dùng chung khung) hoặc bài kề: tên file/module, kiểu, biến thể, chữ ký, chuỗi in ra và import khớp `frame.md` (khi có khung) và các bài kề; kiểm tra code và output trong bài ghép được với bài trước bằng cách đọc bài kề và `frame.md`. Lệch làm người học viết hoặc đọc code không biên dịch hay ra output khác bài kề: `flow_violation`, `blocking`; chỉ lệch chữ: `minor` |
 | `verification` | Mọi bước có kết quả `pass`, hoặc `not_run` kèm lý do hợp lệ; kết quả trong bài khớp output thật |
 | `language` | Tiếng Việt rõ, thuật ngữ nhất quán, xưng hô `"mày"`, `"m"` không lọt (lint bỏ qua để tránh nhầm ký hiệu hoặc từ như "lông mày", "mày mò"), nhắc bài khác đúng nội dung ("nhãn trỏ nhầm bài"). Mã nội bộ, nhãn không có trong `labels.json` và xưng hô cấm (`"mình"`, `"tôi"`, `"chúng tôi"`, `"các em"`) do `lesson-lint.mjs` kiểm; reviewer không chấm lại |
-| `tone_and_flow` | Văn đọc như người hướng dẫn nói chuyện: câu đủ chủ vị, có từ nối giữa câu và đoạn, mỗi đoạn có câu mở và câu chuyển, nêu lý do trước thao tác. Không có chuỗi ba câu cụt liên tiếp, không có đoạn chỉ là danh sách cụt thiếu câu dẫn |
+| `tone_and_flow` | Văn đọc như kỹ sư hướng dẫn trực diện và chuẩn mực: câu ngắn gọn, đủ chủ vị, có từ nối giữa câu và đoạn, nêu kết luận/lý do trước thao tác. Không ép chèn câu rào đón theo từng hãng ở mọi đoạn miễn phát biểu đã nêu đúng phạm vi và gắn link nguồn gọn; chỉ báo `minor` kèm câu sửa mẫu cho đoạn lê thê, lặp ý hoặc rào đón gây đứt mạch |
 
 `result` là `ok`, `issue` hoặc `unverified`. `basis` tối đa 160 ký tự. `refs` là đường dẫn field có thật trong lesson (ví dụ `quiz.questions[2].options`). `verified_by` là `tool`, `source` hoặc `reasoning`.
 
@@ -37,6 +37,7 @@ Luôn là `blocking`:
 - **Mục `common_errors` của bước `practice`:**
   - `blocking` (KHÔNG đặt `upstream`) khi: `checklist_items[i].common_errors` rỗng; thiếu dòng AI cuối hoặc dòng AI thiếu ý bắt buộc (sao chép nguyên văn thông báo lỗi cùng lệnh vừa chạy và phiên bản liên quan nếu có, bấm nút `"AI Summary"` trên bài, chọn công cụ AI rồi dán vào để hỏi); research có lỗi hay gặp có nguồn cho bước đó (`setup_steps[].steps[].common_errors` hoặc trong Lesson Context) mà bài không đưa vào; hoặc bài có lỗi tự bịa không có nguồn.
   - **KHÔNG** đánh `blocking` và **KHÔNG** đặt `upstream: "research"` khi một bước chỉ có dòng AI vì research không có nguồn lỗi cho bước đó (kể cả khi `setup_steps[].steps[].common_errors` là `[]`).
+- Rò hậu trường nghiên cứu/kiểm chứng/bộ chấm vào chữ người học (như `verbatim`, `tài liệu đã đọc`, `(trang tải không nêu...)`, `chỉ so khớp tập đáp án`, nhãn `Lời giải mẫu` đầu `short_description` bài `article`, heading thô `## Mô hình tư duy`) hoặc dùng thuật ngữ dịch sượng bị cấm trong `writing.md` (`mô hình ngôn ngữ lớn`, `lời gọi API`, `yêu cầu sinh văn bản`, `duyệt mù`): `style_or_wording`, `blocking`.
 
 Category `blocking` hợp lệ gồm cả `factual_inaccuracy`, `wrong_source`, `wrong_answer`, `missing_safety_warning`, `outcome_mismatch`, `flow_violation`, `unsupported_platform_format`, `verification_mismatch` như trước; các category còn lại (`insufficient_description`, `style_or_wording`, `other`) là `blocking` khi vi phạm danh sách trên, `minor` khi không.
 

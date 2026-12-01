@@ -154,18 +154,49 @@ export function lintCurriculumData(curriculum, research, options = {}) {
   }
 
   for (const mod of modules) {
-    // A-08: Kiểm tra model_ref và mental_model của module
+    // A-08: Kiểm tra model_ref / model_refs và mental_model của module
     if (hasMentalModels) {
-      if (typeof mod.model_ref !== "string" || !mod.model_ref.trim()) {
-        add(mod.module_id, "thiếu-model-ref", "module thiếu trường model_ref");
-      } else if (!validMentalModels.has(mod.model_ref.trim())) {
-        add(
-          mod.module_id,
-          "model-ref-không-hợp-lệ",
-          `model_ref "${mod.model_ref}" không khớp mục nào trong brief.mental_models`,
-        );
+      const refs = [];
+      let hasInvalidModelRefsShape = false;
+
+      if (mod.model_refs !== undefined && mod.model_refs !== null) {
+        if (!Array.isArray(mod.model_refs)) {
+          hasInvalidModelRefsShape = true;
+          add(mod.module_id, "model-ref-không-hợp-lệ", "model_refs phải là mảng chuỗi");
+        } else {
+          for (const item of mod.model_refs) {
+            if (typeof item !== "string" || !item.trim()) {
+              hasInvalidModelRefsShape = true;
+              add(mod.module_id, "model-ref-không-hợp-lệ", "model_refs chứa phần tử rỗng hoặc không phải chuỗi");
+            } else {
+              const trimmed = item.trim();
+              if (!refs.includes(trimmed)) refs.push(trimmed);
+            }
+          }
+        }
+      }
+
+      if (typeof mod.model_ref === "string" && mod.model_ref.trim()) {
+        const trimmed = mod.model_ref.trim();
+        if (!refs.includes(trimmed)) refs.push(trimmed);
+      }
+
+      if (refs.length === 0) {
+        if (!hasInvalidModelRefsShape) {
+          add(mod.module_id, "thiếu-model-ref", "module thiếu trường model_ref hoặc model_refs");
+        }
       } else {
-        referencedMentalModels.add(mod.model_ref.trim());
+        for (const ref of refs) {
+          if (!validMentalModels.has(ref)) {
+            add(
+              mod.module_id,
+              "model-ref-không-hợp-lệ",
+              `model_ref "${ref}" không khớp mục nào trong brief.mental_models`,
+            );
+          } else {
+            referencedMentalModels.add(ref);
+          }
+        }
       }
 
       if (typeof mod.mental_model !== "string" || !mod.mental_model.trim()) {
@@ -357,6 +388,15 @@ export function lintCurriculumData(curriculum, research, options = {}) {
             l.lesson_id,
             "thời-lượng-video",
             `phát cả video có duration_seconds ${dur}s vượt trần ${MAX_FULL_VIDEO_SECONDS}s`,
+          );
+        }
+        const hasWholeCaption = Boolean(cand.caption_evidence?.cue_text_sha256) ||
+          (Array.isArray(cand.segments) && cand.segments.some((s) => Boolean(s?.caption_evidence?.cue_text_sha256)));
+        if (!hasWholeCaption) {
+          add(
+            l.lesson_id,
+            "bằng-chứng-đoạn",
+            `phát cả video (0/0) cho "${videoId}" thiếu caption_evidence.cue_text_sha256 trong research.videos`,
           );
         }
       } else {

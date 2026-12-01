@@ -7495,3 +7495,82 @@ test("S6: A-10 research supplement mode injects existing research/refs/requests 
     fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }
 });
+
+test("Audit-CM: curriculum model_refs[] schema & phased merge, --frames regex, and research Bash denial classification", () => {
+  const makeCurrWithRefs = (refs: unknown) => ({
+    curriculum: {
+      outcomes: [{ outcome_id: "O1", text: "Outcome 1", check_lesson_ids: ["L1-1"] }],
+      modules: [
+        {
+          module_id: "M1",
+          title: "Module 1",
+          model_refs: refs,
+          lessons: [{ lesson_id: "L1-1", title: "Bai 1", type: "article" }],
+        },
+      ],
+    },
+  });
+
+  assert.equal(validateStepSchema("curriculum", makeCurrWithRefs(["M1", "M2"])).ok, true);
+  assert.equal(validateStepSchema("curriculum", makeCurrWithRefs(null)).ok, true);
+  assert.equal(validateStepSchema("curriculum", makeCurrWithRefs(["   "])).ok, false);
+  assert.equal(validateStepSchema("curriculum", makeCurrWithRefs([123])).ok, false);
+
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "cm-audit-refs-"));
+  try {
+    const phases = [
+      { id: "p1", title: "Phase 1" },
+      { id: "p2", title: "Phase 2" },
+    ];
+    fs.mkdirSync(path.join(tmp, "curriculum"), { recursive: true });
+    fs.writeFileSync(
+      path.join(tmp, "curriculum", "p1.json"),
+      JSON.stringify({
+        outcomes: [{ outcome_id: "O1", text: "O1", check_lesson_ids: ["L1-1"] }],
+        modules: [{ module_id: "M1", title: "Mod 1", model_refs: ["MM1", "MM2"], lessons: [{ lesson_id: "L1-1", title: "L1", type: "article" }] }],
+      }),
+    );
+    fs.writeFileSync(
+      path.join(tmp, "curriculum", "p2.json"),
+      JSON.stringify({
+        outcomes: [{ outcome_id: "O2", text: "O2", check_lesson_ids: ["L2-1"] }],
+        modules: [{ module_id: "M2", title: "Mod 2", model_refs: ["MM3"], lessons: [{ lesson_id: "L2-1", title: "L2", type: "article" }] }],
+      }),
+    );
+    const merged = mergeCurriculumPhases(tmp, phases);
+    assert.equal(merged.ok, true);
+    const mergedMods = (merged.merged as { modules: Array<{ model_refs?: string[] }> }).modules;
+    assert.deepEqual(mergedMods[0].model_refs, ["MM1", "MM2"]);
+    assert.deepEqual(mergedMods[1].model_refs, ["MM3"]);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+  }
+
+  const settingsPath = path.join(REPO_ROOT, "scripts/course-manager/agy-settings-lesson.json");
+  const settings = JSON.parse(fs.readFileSync(settingsPath, "utf8")) as { permissions?: { allow?: string[] } };
+  const cmdRule = (settings.permissions?.allow ?? []).find((r) => r.startsWith("command(regex:"));
+  assert.ok(cmdRule);
+  const re = new RegExp(cmdRule.slice("command(regex:".length, -1));
+  assert.equal(
+    re.test('deno run -A --no-config scripts/studio/youtube-captions.ts --url "https://www.youtube.com/watch?v=LPZh9BOjkQs" --frames --range 33-95 --count 4'),
+    true,
+  );
+  assert.equal(re.test('deno run -A --no-config scripts/studio/youtube-captions.ts --url "https://x" --frames; rm -rf /'), false);
+  assert.equal(re.test('deno run -A --no-config scripts/studio/youtube-captions.ts --url "https://x" --frames && echo hi'), false);
+
+  const prefixChain = classifyPermissionDenials(
+    [{ tool_name: "Bash", tool_input: { command: "deno run -A --no-config scripts/studio/youtube-search.ts --query test; echo done" } }],
+    "research",
+  );
+  assert.deepEqual(prefixChain.blockingDenied, ["Bash"]);
+
+  const nonPrefixBash = classifyPermissionDenials(
+    [
+      { tool_name: "Bash", tool_input: { command: "scripts/studio/youtube-search.ts --query test" } },
+      { tool_name: "Bash", tool_input: { command: "rm -rf /tmp/frames" } },
+    ],
+    "research",
+  );
+  assert.deepEqual(nonPrefixBash.blockingDenied, []);
+  assert.deepEqual(nonPrefixBash.infoDenied, ["Bash"]);
+});

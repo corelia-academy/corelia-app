@@ -17,16 +17,17 @@ Outcome dạng "tự viết/tự làm trọn vẹn" mà nền tảng chỉ kiể
 ## Nhiệm vụ xuyên suốt
 
 - Toàn khóa xoay quanh `brief.topic`. Lesson đầu tiên nêu người học làm được gì khi học xong.
-- Mỗi module có `model_ref` (chuỗi chép nguyên văn một mục của `brief.mental_models` mà module thuộc về) và `mental_model` (một câu nêu mô hình tư duy cụ thể nó dạy, có thể là mô hình con của `model_ref`). Mọi mục trong `brief.mental_models` phải được ít nhất một module trỏ tới qua `model_ref`.
+- Mỗi module là **một chặng năng lực gắn kết**, có thể gom 1–3 chủ đề nền/liên quan trong cùng phase thay vì tách máy móc `1 topic nhỏ = 1 module = 5 bài` (với khóa nhiều phase như 5 phases, giữ tổng quy mô cô đọng khoảng **25–38 bài** để tránh loãng và chậm vào thực hành).
+- Mỗi module khai báo `model_refs` (mảng `1–3` chuỗi chép nguyên văn các mục thuộc `brief.mental_models` mà module dạy, ưu tiên gộp các mục liên quan trong cùng phase; vẫn chấp nhận `model_ref` đơn cho khóa chỉ có một mô hình mỗi module) và `mental_model` (một câu tóm tắt mô hình tư duy cốt lõi của module). Mọi mục trong `brief.mental_models` phải được ít nhất một module trỏ tới qua `model_refs` hoặc `model_ref`.
 - Tên module là việc người học làm được (hành động theo P1, ví dụ "Dự đoán account nào bị khóa khi chạy song song"), không phải chủ đề trừu tượng ("Xử lý lỗi").
-- Bài đầu khóa không mở bằng lịch sử hay cài đặt; người học thấy kết quả đầu tiên trong vài phút.
+- Bài đầu khóa không mở bằng lịch sử hay cài đặt; người học thấy kết quả đầu tiên trong vài phút. Không xếp hai bài `article` dài (> 1.200 từ văn xuôi mỗi bài) liên tiếp ở đầu module khi có bài `video` đạt chuẩn hoặc có thể đưa bài thực hành (`practice` / `code_exercise`) lên sớm hơn ngay sau khi đủ nền.
 - Mô tả lesson đầu mỗi module nêu: (1) đích của bài, tức người học làm hoặc phân biệt được gì sau bài; (2) tình huống mở bài là một hiện tượng quan sát được (kết quả lạ, lỗi, giá trị, hành vi), không bắt buộc là chương trình chạy thật; (3) khái niệm được dạy theo thứ tự vấn đề trước, cú pháp sau: người học thấy vấn đề xảy ra rồi mới học công cụ giải quyết nó.
 
 ## Quy tắc đặt tên bài và module
 
 - **Tên module (`module.title`)**:
   - Là hành động/năng lực cụ thể người học làm được ("Đọc một file cấu hình"), không dùng chủ đề trừu tượng ("Xử lý lỗi").
-  - Tên module là một việc, không nối hai việc bằng "và" (ví dụ không đặt "Phòng thủ Reentrancy và Kiểm soát quyền hạn").
+  - Tên module gọi thẳng một năng lực/chặng thống nhất (khi gộp 2–3 chủ đề liên quan trong cùng module, đặt tên khái quát năng lực chung gọn ≤ 50 ký tự thay vì liệt kê hai việc rời nhau như "Phòng thủ Reentrancy và Kiểm soát quyền hạn").
   - Trần độ dài tối đa 50 ký tự (`MAX_MODULE_TITLE_CHARS = 50`, mặc định chưa hiệu chỉnh).
   - Không chứa tiền tố đánh số (không viết "Module 1:", "Chương 1:", "Phần 1:", "1."). UI đã tự động hiển thị số thứ tự.
   - Không chứa mẫu nhãn kèm dấu hai chấm ở đầu (`^[^:]{1,40}:\s`).
@@ -86,7 +87,7 @@ Quy tắc:
 - Bỏ yêu cầu khung code xuyên suốt: `frame.md` chỉ bắt buộc khi nhiều bài code thật sự dùng chung một đoạn code. Mỗi bài code ngắn, chỉ đủ để thấy mô hình. Lesson `code_exercise` có trường `reinforces`: một câu nêu mô hình tư duy nó củng cố và lập luận người học phải làm (dự đoán, sửa chỗ vi phạm mô hình, điền đúng dòng thể hiện mô hình).
 - `video`:
   - Chỉ được tạo từ ứng viên `fit: "primary"` trong `research.videos`, mang purpose `explanation` hoặc `worked_example`, và LÀ bài dạy chính của kiến thức đó. Lesson ghi `video_id` và đoạn đã chọn từ `segments` (hoặc cả video). Một video chỉ làm bài `primary` một lần trong toàn khóa.
-  - Chỉ chọn ứng viên `fit: "primary"` thật sự khớp trực tiếp `mental_model` và `outcome` của module và không làm đứt mạch tình huống của khóa; tuyệt đối không gượng ép nhét video tệ hoặc lệch ngữ cảnh. Khi không dùng ứng viên `primary` hoặc hạ về `article`, ghi rõ lý do trong `unused_primary_videos`; khóa có 0 bài video ghi lý do cụ thể ở mức khóa trong `no_video_reason` (căn cứ trên kết quả khảo sát của `research.videos`).
+  - Chỉ chọn ứng viên `fit: "primary"` thật sự khớp trực tiếp `mental_model` và `outcome` của module và không làm đứt mạch tình huống của khóa; tuyệt đối không gượng ép nhét video tệ hoặc lệch ngữ cảnh. Khi module có ứng viên `fit: "primary"` đã xác nhận `visual_evidence.method === "frames"` và `caption_evidence` hợp lệ khớp trực tiếp `mental_model` của module, ưu tiên chọn làm bài video dạy chính (thay vì gạt hết về `article`); các chi tiết phụ đã ghi trong `scope_notes` được đóng khung ngay dưới video chứ không dùng làm cớ loại bài video. Khi không dùng ứng viên `primary` hoặc hạ về `article`, ghi rõ lý do trong `unused_primary_videos`; khóa có 0 bài video ghi lý do cụ thể ở mức khóa trong `no_video_reason` (căn cứ trên kết quả khảo sát của `research.videos`).
   - Ứng viên `supplement` chỉ dùng qua `suggested_videos` của bài liên quan, không thành bài riêng.
   - Ngân sách: tối đa 1 bài video mỗi module (`MAX_VIDEOS_PER_MODULE = 1`). Không có số tối thiểu.
   - Giải trình bắt buộc ghi trong `curriculum.json`: mỗi ứng viên `primary` không được dùng có một dòng lý do trong `unused_primary_videos`; khóa có 0 bài video có lý do ở mức khóa trong `no_video_reason`.
@@ -119,7 +120,7 @@ Khi bundle chỉ định chế độ theo phase (khóa có `phases[]`, kèm cờ
   "no_video_reason": null,
   "no_code_reason": null,
   "unused_primary_videos": [{ "video_id": "", "reason": "" }],
-  "modules": [{ "module_id": "M1", "title": "", "model_ref": "", "mental_model": "", "description": "", "size_reason": null,
+  "modules": [{ "module_id": "M1", "title": "", "model_refs": [""], "mental_model": "", "description": "", "size_reason": null,
     "lessons": [{ "lesson_id": "L1-1", "title": "", "description": "", "type": "article|video|quiz|code_exercise|practice",
       "purpose": "explanation|worked_example|supported_practice|independent_practice|recall|final_check",
       "reinforces": null,
@@ -130,8 +131,8 @@ Khi bundle chỉ định chế độ theo phase (khóa có `phases[]`, kèm cờ
   "missing": [] }
 ```
 
-- `model_ref` là chuỗi chép nguyên văn một mục của `brief.mental_models` mà module thuộc về (bắt buộc khi `brief.mental_models` không rỗng).
-- `mental_model` là chuỗi một câu nêu mô hình tư duy module dạy (có thể là mô hình con của `model_ref`).
+- `model_refs` là mảng 1–3 chuỗi chép nguyên văn các mục của `brief.mental_models` mà module dạy (bắt buộc có `model_refs` hoặc `model_ref` đơn khi `brief.mental_models` không rỗng).
+- `mental_model` là chuỗi một câu nêu mô hình tư duy cốt lõi module dạy.
 - `reinforces` là chuỗi nêu mô hình bài code củng cố và lập luận người học phải làm (bắt buộc khi `type === "code_exercise"`, `null` với loại khác).
 - `code_mode` là `fill` hoặc `edit` với `code_exercise`, `null` với loại khác.
 - `pass_threshold` chỉ có giá trị với quiz.

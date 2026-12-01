@@ -12,6 +12,7 @@
 - Mỗi `outcome_id` của quiz phải được kiểm đủ các vế của outcome (ví dụ outcome "chọn panic hay Result" cần cả tình huống đúng là panic lẫn tình huống đúng là Result), không chỉ một vế.
 - `explanation` nói vì sao đáp án đúng, vì sao từng phương án nhiễu sai, và trỏ tới bài trong `review_lesson_ids` để ôn, viết bằng nhãn của app ("Part A, Bài 2"), không viết `lesson_id`. Nêu rõ mô hình tư duy và misconception liên quan.
 - `final_check`: mỗi câu là tình huống mới; người chưa học không đoán đúng được, người đã học ở mức trung bình làm được. Đòi hỏi vận dụng mô hình tư duy trong tình huống mới.
+- `prompt` viết ngắn gọn đi thẳng vào tình huống kỹ thuật thực tế; cấm nhồi câu dẫn nguồn nghiên cứu vào đề câu hỏi (như "như trong tài liệu thuật ngữ của Anthropic", "theo tài liệu đã đọc") — phần dẫn chứng nguồn đặt ở `explanation` khi cần.
 
 ## Output
 

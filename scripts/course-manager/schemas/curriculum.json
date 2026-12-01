@@ -41,6 +41,10 @@
               "module_id": { "type": "string", "minLength": 1, "pattern": "\\S" },
               "title": { "type": "string", "minLength": 1, "pattern": "\\S" },
               "model_ref": { "type": ["string", "null"] },
+              "model_refs": {
+                "type": ["array", "null"],
+                "items": { "type": "string", "minLength": 1, "pattern": "\\S" }
+              },
               "mental_model": { "type": ["string", "null"] },
               "phase_id": { "type": "string" },
               "lessons": {

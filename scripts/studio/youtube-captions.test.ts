@@ -1,10 +1,13 @@
 import {
   buildCaptionOutline,
   captionWindowForRange,
+  computeSampleTimestamps,
+  extractYoutubeVideoFrames,
   findCaptionWindows,
   getYoutubeVideoId,
   languageFromCaptionFilename,
   parseWebVtt,
+  selectStoryboardTile,
 } from "./youtube-captions.ts";
 
 function assert(condition: unknown, message: string): asserts condition {
@@ -211,4 +214,112 @@ Deno.test("outline: returns null when requested range has no cues", () => {
   ];
   const outline = buildCaptionOutline(cues, { start: 100, end: 200 });
   assertEquals(outline, null, "range with no cues returns null");
+});
+
+Deno.test("frames: computeSampleTimestamps spreads samples inside bounds and clamps count", () => {
+  const four = computeSampleTimestamps(0, 200, 4);
+  assertEquals(four.length, 4, "should return 4 timestamps");
+  assert(four[0] >= 10, "first sample skips initial 5% margin");
+  assert(four[four.length - 1] <= 188, "last sample leaves room before end margin");
+  for (let i = 1; i < four.length; i++) {
+    assert(four[i] > four[i - 1], "timestamps must be strictly increasing");
+  }
+
+  const clamped = computeSampleTimestamps(100, 300, 20);
+  assertEquals(clamped.length, 6, "count should clamp to max 6");
+
+  const shortSeg = computeSampleTimestamps(10, 18, 4);
+  assert(shortSeg.length >= 1 && shortSeg.every((t) => t >= 10 && t <= 16), "short window stays inside [10, 16]");
+});
+
+Deno.test("frames: selectStoryboardTile picks highest-res storyboard, handles offsets/clamping, and returns null when missing", () => {
+  assertEquals(selectStoryboardTile(undefined, 10), null, "non-array formats return null");
+  assertEquals(selectStoryboardTile([{ format_id: "18", width: 640, height: 360 }], 10), null, "missing sb* format returns null");
+
+  const formats = [
+    {
+      format_id: "sb2",
+      width: 80,
+      height: 45,
+      columns: 10,
+      rows: 10,
+      fragments: [{ url: "https://example.com/low.jpg", duration: 100 }],
+    },
+    {
+      format_id: "sb0",
+      width: 320,
+      height: 180,
+      columns: 3,
+      rows: 3,
+      fragments: [
+        { url: "https://example.com/m0.jpg", duration: 45 },
+        { url: "https://example.com/m1.jpg", duration: 25 },
+      ],
+    },
+  ];
+
+  // tileDuration = 45 / 9 = 5s. t = 22s -> sheet 0, tileIdx = 4 -> row=1, col=1 -> x=320, y=180
+  assertEquals(
+    selectStoryboardTile(formats, 22),
+    { url: "https://example.com/m0.jpg", width: 320, height: 180, x: 320, y: 180 },
+    "should pick highest-res sb0 and compute row/col inside first fragment",
+  );
+
+  // t = 57s -> sheet 1 (starts at 45s), localOffset = 12s -> tileIdx = 2 -> row=0, col=2 -> x=640, y=0
+  assertEquals(
+    selectStoryboardTile(formats, 57),
+    { url: "https://example.com/m1.jpg", width: 320, height: 180, x: 640, y: 0 },
+    "should advance into second fragment and compute column offset",
+  );
+
+  // t = 500s (past total 70s; last sheet duration 25s -> 5 populated tiles 0..4) -> clamp to tileIdx 4 (col=1, row=1)
+  assertEquals(
+    selectStoryboardTile(formats, 500),
+    { url: "https://example.com/m1.jpg", width: 320, height: 180, x: 320, y: 180 },
+    "should clamp out-of-range timestamp to last populated tile of last fragment",
+  );
+
+  // Negative timestamp clamps to tile 0 (0, 0)
+  assertEquals(
+    selectStoryboardTile(formats, -5),
+    { url: "https://example.com/m0.jpg", width: 320, height: 180, x: 0, y: 0 },
+    "negative timestamp clamps to first tile",
+  );
+
+  // Skips invalid sb* entries and zero-duration fragments while still selecting valid sb*
+  const mixedFormats = [
+    { format_id: "sb9", width: 0, height: 90, columns: 5, rows: 5, fragments: [{ url: "https://bad.jpg", duration: 10 }] },
+    { format_id: "sb8", width: 640, height: 360, columns: 2, rows: 2, fragments: [{ url: "", duration: 20 }] },
+    {
+      format_id: "sb1",
+      width: 160,
+      height: 90,
+      columns: 2,
+      rows: 2,
+      fragments: [
+        { url: "https://skip.jpg", duration: 0 },
+        { url: "https://ok.jpg", duration: 40 },
+      ],
+    },
+  ];
+  assertEquals(
+    selectStoryboardTile(mixedFormats, 15),
+    { url: "https://ok.jpg", width: 160, height: 90, x: 160, y: 0 },
+    "should ignore invalid storyboard formats and zero-duration fragments",
+  );
+});
+
+Deno.test("frames: computeSampleTimestamps edge cases (reversed bounds, zero count, single midpoint)", () => {
+  assertEquals(computeSampleTimestamps(50, 50, 4), [50], "zero-length span returns [start]");
+  assertEquals(computeSampleTimestamps(60, 20, 4), [60], "reversed bounds return [start]");
+  assertEquals(computeSampleTimestamps(0, 100, 0), [49], "non-positive count clamps to 1 midpoint");
+  assertEquals(computeSampleTimestamps(0, 100, 1), [49], "count=1 returns single midpoint");
+});
+
+Deno.test("frames: extractYoutubeVideoFrames fails closed on invalid URL without spawning external tools", async () => {
+  const res = await extractYoutubeVideoFrames("http://youtube.com/watch?v=dQw4w9WgXcQ");
+  assertEquals(res, { ok: false, video_id: "", reason: "frame_extraction_failed" }, "non-https URL fails closed");
+
+  const empty = await extractYoutubeVideoFrames("not a url");
+  assertEquals(empty, { ok: false, video_id: "", reason: "frame_extraction_failed" }, "malformed URL fails closed");
 });
