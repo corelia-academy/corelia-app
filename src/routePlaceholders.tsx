@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 import { useLocation } from "react-router";
 import { AppLoadingScreen } from "@/components/loading/AppLoadingScreen";
-import { AccountChromeSkeleton, WorkspaceChromeSkeleton } from "@/components/loading/LayoutChromeSkeleton";
+import { WorkspaceChromeSkeleton } from "@/components/loading/LayoutChromeSkeleton";
 import { LearnShellSkeleton, RouteSkeleton } from "@/components/loading/RouteSkeleton";
 import { isWorkspacePath, routeSkeletonVariantForPath } from "@/components/loading/routeSkeletonVariant";
 import { isInitialLoad } from "@/components/loading/skeletonReveal";
@@ -40,10 +40,11 @@ export function RoutePlaceholder({ pathname, withLayoutChrome = true }: RoutePla
 
   const variant = routeSkeletonVariantForPath(path);
   if (variant === "learn") return <LearnShellSkeleton className="h-dvh" />;
-  if (path.startsWith("/account")) {
-    const page = <RouteSkeleton variant={path === "/account/projects" ? "list" : "form"} bare />;
-    return withLayoutChrome ? <AccountChromeSkeleton>{page}</AccountChromeSkeleton> : page;
-  }
+  // TODO(legacy-account): Đã bỏ khung 2 cột Account cũ nên /account/settings & /account/cv dùng thẳng RouteSkeleton variant="form".
+  // if (path.startsWith("/account")) {
+  //   const page = <RouteSkeleton variant={path === "/account/projects" ? "list" : "form"} bare />;
+  //   return withLayoutChrome ? <AccountChromeSkeleton>{page}</AccountChromeSkeleton> : page;
+  // }
   const page =
     path === "/instructor/courses" ? <InstructorCoursesSkeleton /> : <RouteSkeleton variant={variant} />;
   return withLayoutChrome && isWorkspacePath(path) ? <WorkspaceChromeSkeleton>{page}</WorkspaceChromeSkeleton> : page;

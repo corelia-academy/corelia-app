@@ -65,9 +65,10 @@ export function NotificationInbox({ compact = false, drawer = false, onNavigate,
   const { isAuthenticated, authInitialized, profile, user } = useAuth();
   const userId = user?.id ?? null;
   // Achievements (Certificate vault) live on the public profile page.
-  const achievementsPath = profile?.username
-    ? `/@${encodeURIComponent(profile.username)}`
-    : "/account";
+  const profileHandle = profile?.username?.trim() || profile?.ocid?.trim() || profile?.id || userId;
+  const achievementsPath = profileHandle
+    ? `/@${encodeURIComponent(profileHandle)}`
+    : "/account/settings";
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const [unread, setUnread] = useState(false);

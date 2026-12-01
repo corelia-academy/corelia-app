@@ -177,7 +177,7 @@ export default function Header({ publicUI = false }: { publicUI?: boolean }) {
             ? `/@${profile.ocid.trim()}`
             : profile?.id
               ? `/@${profile.id}`
-              : "/account",
+              : "/account/settings",
         label: t("header.personalProfile"),
         icon: <UserCircle weight="duotone" aria-hidden />,
       },

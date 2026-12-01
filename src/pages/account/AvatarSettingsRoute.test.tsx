@@ -34,7 +34,7 @@ async function renderRoute() {
       <MemoryRouter initialEntries={["/settings/avatar"]}>
         <Routes>
           <Route path="/settings/avatar" element={<AvatarSettingsRoute />} />
-          <Route path="/account/profile" element={<p>profile-page</p>} />
+          <Route path="/:handle" element={<p>profile-page</p>} />
         </Routes>
       </MemoryRouter>,
     );

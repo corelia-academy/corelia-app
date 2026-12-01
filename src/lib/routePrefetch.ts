@@ -27,7 +27,14 @@ export const routeChunks = {
   jobDetail: routeChunk(() => import("@/pages/jobs/JobDetailPage")),
   jobMarket: routeChunk(() => import("@/pages/jobs/JobMarketPage")),
   login: routeChunk(() => import("@/pages/login/Auth")),
-  account: routeChunk(() => import("@/pages/account/Account")),
+  // TODO(legacy-account): Đã khóa giao diện Account cũ; chuyển prefetch sang Settings & CV mới.
+  // account: routeChunk(() => import("@/pages/account/Account")),
+  accountSettings: routeChunk(() =>
+    import("@/pages/account/AccountSettingsRoute").then((m) => ({ default: m.AccountSettingsRoute })),
+  ),
+  accountCv: routeChunk(() =>
+    import("@/pages/account/AccountCvRoute").then((m) => ({ default: m.AccountCvRoute })),
+  ),
   achievements: routeChunk(() => import("@/pages/achievements")),
   instructorLayout: routeChunk(() => import("@/pages/instructor/InstructorLayout")),
   adminLayout: routeChunk(() => import("@/pages/admin/AdminLayout")),
@@ -50,7 +57,8 @@ const routeLoaders: Array<{
   { matches: (path) => /^\/jobs\/[^/]+/.test(path), load: routeChunks.jobDetail.load },
   { matches: (path) => path.startsWith("/jobs"), load: routeChunks.jobs.load },
   { matches: (path) => path.startsWith("/login"), load: routeChunks.login.load },
-  { matches: (path) => path.startsWith("/account"), load: routeChunks.account.load },
+  { matches: (path) => path === "/account/cv", load: routeChunks.accountCv.load },
+  { matches: (path) => path.startsWith("/account"), load: routeChunks.accountSettings.load },
   { matches: (path) => path.startsWith("/achievements"), load: routeChunks.achievements.load },
   { matches: (path) => path.startsWith("/instructor"), load: routeChunks.instructorLayout.load },
   { matches: (path) => path.startsWith("/admin"), load: routeChunks.adminLayout.load },
