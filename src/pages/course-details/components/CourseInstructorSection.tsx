@@ -17,6 +17,7 @@ import { useTranslation } from "react-i18next";
 import type { InstructorSocialLink, InstructorSocialPlatform, PublicProfile } from "@/types/database";
 import type { CourseCoInstructorSnapshot } from "@/types/courses";
 import { UserAvatar } from "@/components/UserAvatar";
+import { Markdown } from "@/components/markdown/Markdown";
 
 interface CourseInstructorSectionProps {
   profile?: PublicProfile | null;
@@ -139,9 +140,11 @@ function InstructorCard({
 
       {bio ? (
         <div className="mt-3 border-t border-border-subtle pt-3">
-      <p className="line-clamp-4 whitespace-pre-wrap text-body-medium font-body text-foreground/90">
-            {bio}
-          </p>
+          <Markdown
+            content={bio}
+            variant="bio"
+            className="max-h-28 overflow-hidden text-body-medium text-foreground/90"
+          />
         </div>
       ) : null}
     </div>

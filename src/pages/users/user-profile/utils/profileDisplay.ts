@@ -27,6 +27,17 @@ export function readableProfileText(value: string | null | undefined): string | 
   return /[\p{L}\p{N}]/u.test(next) ? next : null;
 }
 
+/** Giữ xuống dòng cho Bio Markdown; chỉ loại ký tự điều khiển ẩn ngoài \n và \t. */
+export function readableProfileMarkdown(value: string | null | undefined): string | null {
+  const next = value
+    ?.replace(/\r\n?/g, "\n")
+    .replace(/[^\S\n\t]+/g, " ")
+    .replace(/[\p{Cc}\p{Cf}]/gu, (ch) => (ch === "\n" || ch === "\t" ? ch : ""))
+    .trim();
+  if (!next) return null;
+  return /[\p{L}\p{N}]/u.test(next) ? next : null;
+}
+
 export function profileTitle(p: PublicProfile): string {
   return (
     readableProfileText(p.full_name) ||

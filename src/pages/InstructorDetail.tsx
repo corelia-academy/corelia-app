@@ -7,6 +7,7 @@ import { publicInstructorDetailQueryOptions } from "@/features/instructor/instru
 import { PublicCourseCard } from "@/components/courses/PublicCourseCard";
 import { createMockParticipantPreview } from "@/components/participants/participantPreview";
 import { UserAvatar } from "@/components/UserAvatar";
+import { Markdown } from "@/components/markdown/Markdown";
 import { Button } from "@/components/ui/button";
 import {
   Breadcrumb,
@@ -201,9 +202,11 @@ const InstructorDetail = () => {
               <h2 className="mb-2 text-heading-small font-display text-foreground">
                 {translate("detail.instructorDetail.bioTitle")}
               </h2>
-              <p className="whitespace-pre-wrap text-sm leading-relaxed text-foreground/90">
-                {profile.instructor_bio}
-              </p>
+              <Markdown
+                content={profile.instructor_bio}
+                variant="bio"
+                className="text-sm leading-relaxed text-foreground/90"
+              />
             </div>
           ) : null}
         </section>

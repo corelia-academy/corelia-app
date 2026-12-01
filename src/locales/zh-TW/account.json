@@ -257,7 +257,7 @@
     "bio": {
       "label": "個人簡介",
       "placeholder": "簡短介紹一下您自己…",
-      "hint": "將顯示在您的公開資料中。"
+      "hint": "將顯示在您的公開資料中。支援 Markdown。"
     },
     "website": {
       "label": "網站",
@@ -323,7 +323,7 @@
     "cards": {
       "originLabel": "講師類型",
       "organizationLabel": "所屬機構",
-      "headlineLabel": "頭銜",
+      "headlineLabel": "頭銜 / 專長",
       "websiteLabel": "網站 / 作品集"
     },
     "tips": {
@@ -350,7 +350,7 @@
         "placeholder": "例如 Corelia、ABC 公司、XYZ 大學…"
       },
       "headline": {
-        "label": "頭銜",
+        "label": "頭銜 / 專長",
         "placeholder": "例如 資深前端工程師、資料分析導師…"
       },
       "bio": {

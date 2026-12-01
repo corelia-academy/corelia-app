@@ -28,11 +28,26 @@ export function EditProfileModal({
   const { t } = useTranslation("common");
   const { t: tAccount } = useTranslation("account");
   const { user, profile, refreshProfile } = useAuth();
+  const isInstructor = profile?.role === "instructor";
   const [fullName, setFullName] = useState(profile?.full_name ?? "");
-  const [bio, setBio] = useState(profile?.bio ?? "");
-  const [website, setWebsite] = useState(profile?.website ?? "");
+  const [bio, setBio] = useState(
+    profile?.bio ?? (isInstructor ? profile?.instructor_bio ?? "" : ""),
+  );
+  const [website, setWebsite] = useState(
+    profile?.website ?? (isInstructor ? profile?.instructor_website ?? "" : ""),
+  );
+  const [headline, setHeadline] = useState(profile?.instructor_headline ?? "");
+  const [organization, setOrganization] = useState(profile?.instructor_organization ?? "");
   const [links, setLinks] = useState(() => toLinkFields(profile?.instructor_social_links ?? []));
-  const [showWebsite, setShowWebsite] = useState(Boolean(profile?.website));
+  const [showWebsite, setShowWebsite] = useState(
+    Boolean(profile?.website || (isInstructor && profile?.instructor_website)),
+  );
+  const originLabel =
+    profile?.instructor_origin === "corelia"
+      ? tAccount("instructorProfile.origin.corelia")
+      : profile?.instructor_origin === "external"
+        ? tAccount("instructorProfile.origin.external")
+        : tAccount("instructorProfile.origin.unknown");
   const nextLinks = filledLinks(links);
   // Chỉ gửi link khi có thay đổi, để sửa tên không làm đảo thứ tự link của giảng viên
   const linksChanged = JSON.stringify(nextLinks) !== JSON.stringify(filledLinks(toLinkFields(profile?.instructor_social_links ?? [])));
@@ -75,11 +90,21 @@ export function EditProfileModal({
     setSaving(true);
     setError(null);
     try {
+      const trimmedBio = bio.trim() || null;
+      const trimmedWebsite = website.trim() || null;
       await updateProfileForUser(user, {
         full_name: fullName.trim() || null,
-        bio: bio.trim() || null,
-        website: website.trim() || null,
+        bio: trimmedBio,
+        website: trimmedWebsite,
         ...(linksChanged ? { instructor_social_links: nextLinks.length ? nextLinks : null } : {}),
+        ...(isInstructor
+          ? {
+              instructor_headline: headline.trim() || null,
+              instructor_organization: organization.trim() || null,
+              instructor_bio: trimmedBio,
+              instructor_website: trimmedWebsite,
+            }
+          : {}),
       });
       await refreshProfile(user);
       void queryClient.invalidateQueries({ queryKey: ["xp"] });
@@ -149,6 +174,33 @@ export function EditProfileModal({
               placeholder={tAccount("profile.bio.placeholder")}
             />
           </Field>
+          {isInstructor ? (
+            <div className="flex flex-col gap-4 border-t border-border-subtle pt-4">
+              <p className="text-title-medium text-foreground">
+                {tAccount("instructorProfile.title")}
+              </p>
+              <Field
+                label={tAccount("instructorProfile.fields.origin.label")}
+                hint={tAccount("instructorProfile.fields.origin.hint")}
+              >
+                <Input value={originLabel} readOnly disabled />
+              </Field>
+              <Field label={tAccount("instructorProfile.fields.organization.label")}>
+                <Input
+                  value={organization}
+                  onChange={(e) => setOrganization(e.target.value)}
+                  placeholder={tAccount("instructorProfile.fields.organization.placeholder")}
+                />
+              </Field>
+              <Field label={tAccount("instructorProfile.fields.headline.label")}>
+                <Input
+                  value={headline}
+                  onChange={(e) => setHeadline(e.target.value)}
+                  placeholder={tAccount("instructorProfile.fields.headline.placeholder")}
+                />
+              </Field>
+            </div>
+          ) : null}
           <div className="flex flex-col gap-2">
             <div className="flex items-center justify-between gap-3">
               <p className="text-title-medium text-foreground-subtle">{t("userProfile.info.links")}</p>

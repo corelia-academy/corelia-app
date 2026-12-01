@@ -2,8 +2,11 @@ import { useState } from "react";
 import { useParams, useSearchParams } from "react-router";
 import { useTranslation } from "react-i18next";
 import {
+  Briefcase,
+  Building2,
   Eye,
   EyeOff,
+  GraduationCap,
   Link as LinkIcon,
   Lock,
   ShieldAlert,
@@ -21,6 +24,8 @@ import { toast } from "sonner";
 import { UserAvatar } from "@/components/UserAvatar";
 import { AvatarAction } from "@/components/ui/avatar";
 import { SectionHeader } from "@/components/SectionHeader";
+import { Markdown } from "@/components/markdown/Markdown";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -45,9 +50,9 @@ import { AvatarEditorModal } from "@/pages/account/AvatarSettingsRoute";
 import { EditProfileModal } from "./components/EditProfileModal";
 import { UserProfileAchievementsSection } from "./components/UserProfileAchievementsSection";
 import { XpActivity } from "@/features/xp/XpActivity";
-// TODO(figma-profile): Figma hồ sơ chưa có Khóa học và Hackathon, ẩn tạm; bật lại khi có thiết kế
+// TODO(figma-profile): Figma hồ sơ chưa có Hackathon, ẩn tạm; bật lại khi có thiết kế
 // import { UserProfileContestsSection } from "./components/UserProfileContestsSection";
-// import { UserProfileCoursesSection } from "./components/UserProfileCoursesSection";
+import { UserProfileCoursesSection } from "./components/UserProfileCoursesSection";
 import { UserProfileProjectsSection } from "./components/UserProfileProjectsSection";
 // TODO(figma-profile): Figma cột phải chưa có thẻ Skill, ẩn tạm; bật lại khi có thiết kế
 // import { UserProfileSkillsCard } from "./components/UserProfileSkillsCard";
@@ -57,6 +62,7 @@ import {
   LINK_ICONS,
   LINK_NAMES,
   profileTitle,
+  readableProfileMarkdown,
   readableProfileText,
 } from "./utils/profileDisplay";
 import { usePageMeta } from "@/hooks/usePageMeta";
@@ -65,7 +71,7 @@ import {
   usePageTitleOverride,
 } from "@/components/navigation/PageTitle";
 
-const PROFILE_TABS = ["activity", "projects", "achievements"] as const;
+const PROFILE_TABS = ["activity", "projects", "achievements", "courses"] as const;
 type ProfileTab = (typeof PROFILE_TABS)[number];
 
 function isProfileTab(value: string | null): value is ProfileTab {
@@ -110,10 +116,34 @@ function ProfileSidebar({
   website: string | null;
 }) {
   const { t, i18n } = useTranslation("common");
+  const { t: tAccount } = useTranslation("account");
   const links = [
     ...(profile.instructor_social_links ?? []),
     ...(website ? [{ platform: "website" as const, url: website, label: t("userProfile.labels.website") }] : []),
   ].filter((link, index, all) => isValidHttpUrl(link.url) && all.findIndex((other) => other.url === link.url) === index);
+
+  const instructorHeadline = readableProfileText(profile.instructor_headline);
+  const instructorOrganization = readableProfileText(profile.instructor_organization);
+  const instructorOriginLabel =
+    profile.instructor_origin === "corelia"
+      ? tAccount("instructorProfile.origin.corelia")
+      : profile.instructor_origin === "external"
+        ? tAccount("instructorProfile.origin.external")
+        : null;
+  const instructorDetails =
+    profile.role === "instructor"
+      ? [
+          instructorHeadline
+            ? { label: tAccount("instructorProfile.cards.headlineLabel"), value: instructorHeadline, icon: Briefcase }
+            : null,
+          instructorOrganization
+            ? { label: tAccount("instructorProfile.cards.organizationLabel"), value: instructorOrganization, icon: Building2 }
+            : null,
+          instructorOriginLabel
+            ? { label: tAccount("instructorProfile.cards.originLabel"), value: instructorOriginLabel, icon: GraduationCap }
+            : null,
+        ].filter((item): item is { label: string; value: string; icon: typeof Briefcase } => item !== null)
+      : [];
 
   return (
     <aside className="grid grid-cols-[minmax(0,1fr)] gap-6 min-[536px]:grid-cols-2 min-[536px]:items-start min-[536px]:gap-4 lg:sticky lg:top-4 lg:col-start-2 lg:row-start-2 lg:flex lg:flex-col lg:items-stretch lg:gap-6 lg:self-start">
@@ -131,6 +161,20 @@ function ProfileSidebar({
         />
 
         <div className="flex flex-col gap-6">
+          {instructorDetails.length ? (
+            <dl className="flex flex-col gap-4">
+              {instructorDetails.map(({ label, value, icon: Icon }) => (
+                <div key={label} className="flex flex-col gap-1.5 [overflow-wrap:anywhere]">
+                  <dt className="text-title-medium text-foreground-subtle">{label}</dt>
+                  <dd className="flex items-start gap-2 text-body-medium text-foreground">
+                    <Icon className="mt-0.5 size-4 shrink-0 text-foreground-muted" aria-hidden />
+                    <span>{value}</span>
+                  </dd>
+                </div>
+              ))}
+            </dl>
+          ) : null}
+
           {links.length ? (
             <div className="flex flex-col gap-2.5">
               <p className="text-title-medium text-foreground-subtle">
@@ -180,7 +224,6 @@ export default function UserProfileLayout() {
   const { user, profile: currentUserProfile } = useAuth();
   const [searchParams, setSearchParams] = useSearchParams();
   const requestedTab = searchParams.get("tab");
-  const activeTab: ProfileTab = isProfileTab(requestedTab) ? requestedTab : "activity";
   const setActiveTab = (next: ProfileTab) =>
     setSearchParams((previous) => {
       const params = new URLSearchParams(previous);
@@ -225,9 +268,18 @@ export default function UserProfileLayout() {
 
   const website =
     profile?.website?.trim() || profile?.instructor_website?.trim() || null;
+  // `bio` 1 dòng dùng cho thẻ meta SEO; `bioMarkdown` giữ xuống dòng cho phần hiển thị Hero
   const bio =
     readableProfileText(profile?.bio) ||
     readableProfileText(profile?.instructor_bio);
+  const bioMarkdown =
+    readableProfileMarkdown(profile?.bio) ||
+    readableProfileMarkdown(profile?.instructor_bio);
+  const isInstructor = profile?.role === "instructor";
+  const activeTab: ProfileTab =
+    isProfileTab(requestedTab) && (requestedTab !== "courses" || isInstructor)
+      ? requestedTab
+      : "activity";
 
   usePageTitleOverride(!loading && !profile ? "notFound" : null);
   useDynamicPageTitle(profile ? profileTitle(profile) : null);
@@ -352,14 +404,23 @@ export default function UserProfileLayout() {
                 </>
               ) : profile ? (
                 <>
-                  <h1 data-profile-title className="text-heading-large font-display text-foreground [overflow-wrap:anywhere]">
-                    {profileTitle(profile)}
-                  </h1>
+                  <div className="flex flex-wrap items-center gap-2.5">
+                    <h1 data-profile-title className="text-heading-large font-display text-foreground [overflow-wrap:anywhere]">
+                      {profileTitle(profile)}
+                    </h1>
+                    {isInstructor ? (
+                      <Badge variant="outline" size="small" color="primary">
+                        {t("userProfile.overview.instructorHeadlineFallback")}
+                      </Badge>
+                    ) : null}
+                  </div>
                   {renderCounts("-ml-xs mt-3 flex md:hidden")}
-                  {bio ? (
-                    <p className="mt-2 max-w-[499px] text-body-large font-body text-foreground-subtle [overflow-wrap:anywhere]">
-                      {bio}
-                    </p>
+                  {bioMarkdown ? (
+                    <Markdown
+                      content={bioMarkdown}
+                      variant="bio"
+                      className="mt-2 max-w-[499px]"
+                    />
                   ) : null}
                 </>
               ) : (
@@ -492,7 +553,9 @@ export default function UserProfileLayout() {
               className="pt-5"
               value={activeTab}
               onValueChange={(value) => {
-                if (isProfileTab(value)) setActiveTab(value);
+                if (isProfileTab(value) && (value !== "courses" || isInstructor)) {
+                  setActiveTab(value);
+                }
               }}
             >
               {/* Như trang chủ: trên điện thoại khối XP và liên kết đứng trước nội dung; từ lg nằm ở cột phải */}
@@ -502,6 +565,9 @@ export default function UserProfileLayout() {
                   <Tabs.Tab value="activity">{t("userProfile.tabs.activity")}</Tabs.Tab>
                   <Tabs.Tab value="projects">{t("userProfile.tabs.projects")}</Tabs.Tab>
                   <Tabs.Tab value="achievements">{t("userProfile.tabs.achievementsTab")}</Tabs.Tab>
+                  {isInstructor ? (
+                    <Tabs.Tab value="courses">{t("userProfile.tabs.courses")}</Tabs.Tab>
+                  ) : null}
                 </Tabs.List>
                 <div className="min-w-0 lg:col-start-1 lg:row-start-2">
                   <Tabs.Panel value="activity">
@@ -515,8 +581,12 @@ export default function UserProfileLayout() {
                     {/* TODO(figma-milestones): khối mốc feed ẩn vì Figma đã chia về Projects/Activity/Achievements;
                         bật lại bằng: <UserProfileActivitySection profile={profile} /> (nhớ import lại) */}
                   </Tabs.Panel>
-                  {/* TODO(figma-profile): Figma chưa có Khóa học và Hackathon, ẩn tạm; bật lại khi có thiết kế
-                  <UserProfileCoursesSection profile={profile} />
+                  {isInstructor ? (
+                    <Tabs.Panel value="courses">
+                      <UserProfileCoursesSection profile={profile} />
+                    </Tabs.Panel>
+                  ) : null}
+                  {/* TODO(figma-profile): Figma chưa có Hackathon, ẩn tạm; bật lại khi có thiết kế
                   <UserProfileContestsSection profile={profile} isSelf={effectiveIsSelf} />
                   */}
                 </div>
