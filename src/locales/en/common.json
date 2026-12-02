@@ -267,6 +267,8 @@
       "linkLinkedin": "LinkedIn link",
       "linkOther": "Other link",
       "addLink": "Add another link",
+      "duplicateLink": "Dup #{{index}}",
+      "duplicateLinkTitle": "Duplicates link #{{index}} — shown only once on your profile",
       "subtitle": "Change the information shown on your profile",
       "cancel": "Cancel",
       "confirm": "Confirm",

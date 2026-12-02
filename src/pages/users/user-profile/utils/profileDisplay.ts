@@ -63,3 +63,35 @@ export function isValidHttpUrl(value: string): boolean {
     return false;
   }
 }
+
+export type DuplicateLinkSlotState = {
+  /** Số thứ tự hiển thị (1-based) của chính ô này trong danh sách link. */
+  slotNumber: number;
+  /** `null` nếu là ô đầu tiên trong nhóm trùng (#1); là số thứ tự ô đầu tiên nếu là ô trùng phía sau. */
+  duplicateOf: number | null;
+};
+
+/** Tìm các ô link không rỗng có cùng URL (sau khi trim) để hiển thị nhãn UX trong EditProfileModal. */
+export function findDuplicateLinkSlots(
+  slots: ReadonlyArray<{ id: string; url: string }>,
+): Map<string, DuplicateLinkSlotState> {
+  const byUrl = new Map<string, Array<{ id: string; slotNumber: number }>>();
+  slots.forEach((slot, index) => {
+    const key = slot.url.trim();
+    if (!key) return;
+    const group = byUrl.get(key) ?? [];
+    group.push({ id: slot.id, slotNumber: index + 1 });
+    byUrl.set(key, group);
+  });
+
+  const duplicates = new Map<string, DuplicateLinkSlotState>();
+  for (const group of byUrl.values()) {
+    if (group.length < 2) continue;
+    const first = group[0];
+    duplicates.set(first.id, { slotNumber: first.slotNumber, duplicateOf: null });
+    for (const item of group.slice(1)) {
+      duplicates.set(item.id, { slotNumber: item.slotNumber, duplicateOf: first.slotNumber });
+    }
+  }
+  return duplicates;
+}

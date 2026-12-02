@@ -206,6 +206,9 @@
   --color-warning: var(--warning);
   --color-warning-foreground: var(--warning-foreground);
   --color-warning-muted: var(--warning-muted);
+  --color-warning-soft: var(--warning-soft);
+  --color-warning-soft-border: var(--warning-soft-border);
+  --color-warning-soft-foreground: var(--warning-soft-foreground);
 
   --color-border: var(--border);
   --color-border-subtle: var(--border-subtle);
@@ -1041,6 +1044,9 @@
   --warning: var(--warning-400);
   --warning-foreground: var(--neutral-900);
   --warning-muted: var(--warning-100);
+  --warning-soft: var(--warning-100);
+  --warning-soft-border: var(--warning-200);
+  --warning-soft-foreground: var(--warning-600);
 
   /* ── Borders & Inputs ── */
   --border: var(--neutral-200);
@@ -1451,6 +1457,9 @@
   --warning: var(--warning-300);
   --warning-foreground: var(--warning-600);
   --warning-muted: var(--warning-600);
+  --warning-soft: color-mix(in srgb, var(--warning-300) 14%, transparent);
+  --warning-soft-border: color-mix(in srgb, var(--warning-300) 34%, transparent);
+  --warning-soft-foreground: var(--warning-300);
 
   /* ── Borders & Inputs ── */
   --border: var(--neutral-600);

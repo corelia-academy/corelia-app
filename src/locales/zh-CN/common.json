@@ -267,6 +267,8 @@
       "linkLinkedin": "LinkedIn 链接",
       "linkOther": "其他链接",
       "addLink": "添加其他链接",
+      "duplicateLink": "重复 #{{index}}",
+      "duplicateLinkTitle": "与链接 #{{index}} 重复 — 个人主页仅显示一次",
       "subtitle": "更改显示在你个人资料上的信息",
       "cancel": "取消",
       "confirm": "确认",

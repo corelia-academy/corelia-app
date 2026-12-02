@@ -1,9 +1,10 @@
 import { useState } from "react";
-import { Globe, Lock, Plus } from "@phosphor-icons/react";
+import { Globe, Lock, Plus, WarningCircle } from "@phosphor-icons/react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 
 import { UserAvatar } from "@/components/UserAvatar";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Field } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
@@ -14,7 +15,13 @@ import { PROFILE_NAME_MAX_LENGTH } from "@/lib/profileName";
 import { queryClient } from "@/lib/queryClient";
 import { useAuth } from "@/stores/authStore";
 import type { InstructorSocialLink } from "@/types/database";
-import { filledLinks, isValidHttpUrl, LINK_ICONS, toLinkFields } from "../utils/profileDisplay";
+import {
+  filledLinks,
+  findDuplicateLinkSlots,
+  isValidHttpUrl,
+  LINK_ICONS,
+  toLinkFields,
+} from "../utils/profileDisplay";
 
 export function EditProfileModal({
   open,
@@ -51,6 +58,11 @@ export function EditProfileModal({
   const nextLinks = filledLinks(links);
   // Chỉ gửi link khi có thay đổi, để sửa tên không làm đảo thứ tự link của giảng viên
   const linksChanged = JSON.stringify(nextLinks) !== JSON.stringify(filledLinks(toLinkFields(profile?.instructor_social_links ?? [])));
+  const duplicateSlots = findDuplicateLinkSlots([
+    ...links.slice(0, 2).map((link, index) => ({ id: `link-${index}`, url: link.url })),
+    ...(showWebsite ? [{ id: "website", url: website }] : []),
+    ...links.slice(2).map((link, index) => ({ id: `link-${index + 2}`, url: link.url })),
+  ]);
   const isPublic = profile?.profile_public ?? true;
   const VisibilityIcon = isPublic ? Globe : Lock;
   const [error, setError] = useState<string | null>(null);
@@ -64,6 +76,30 @@ export function EditProfileModal({
     }
     setError(null);
     setConfirmOpen(true);
+  }
+
+  function duplicateInputProps(slotId: string) {
+    const duplicate = duplicateSlots.get(slotId);
+    if (!duplicate) return {};
+    return {
+      renderTrailingContent: () =>
+        duplicate.duplicateOf === null ? (
+          <Badge size="xsmall" color="gray" variant="outline">
+            #{duplicate.slotNumber}
+          </Badge>
+        ) : (
+          <Badge
+            size="small"
+            color="warning"
+            variant="outline"
+            leadingIcon={<WarningCircle />}
+            className="border-warning-soft-border bg-warning-soft text-warning-soft-foreground"
+            title={t("userProfile.edit.duplicateLinkTitle", { index: duplicate.duplicateOf })}
+          >
+            {t("userProfile.edit.duplicateLink", { index: duplicate.duplicateOf })}
+          </Badge>
+        ),
+    };
   }
 
   function linkInput(link: InstructorSocialLink, index: number) {
@@ -81,6 +117,7 @@ export function EditProfileModal({
         placeholder={placeholder}
         value={link.url}
         onChange={(e) => setLinks((prev) => prev.map((item, i) => (i === index ? { ...item, url: e.target.value } : item)))}
+        {...duplicateInputProps(`link-${index}`)}
       />
     );
   }
@@ -221,6 +258,7 @@ export function EditProfileModal({
                 placeholder={t("userProfile.edit.linkOther")}
                 value={website}
                 onChange={(e) => setWebsite(e.target.value)}
+                {...duplicateInputProps("website")}
               />
             ) : null}
             {links.slice(2).map((link, index) => linkInput(link, index + 2))}

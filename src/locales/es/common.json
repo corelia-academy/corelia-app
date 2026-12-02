@@ -267,6 +267,8 @@
       "linkLinkedin": "Enlace de LinkedIn",
       "linkOther": "Otro enlace",
       "addLink": "Añadir otro enlace",
+      "duplicateLink": "Dup #{{index}}",
+      "duplicateLinkTitle": "Duplica el enlace #{{index}} — solo se muestra una vez en tu perfil",
       "subtitle": "Cambia la información que se muestra en tu perfil",
       "cancel": "Cancelar",
       "confirm": "Confirmar",

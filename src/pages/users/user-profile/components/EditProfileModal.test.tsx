@@ -145,4 +145,32 @@ describe("edit profile modal", () => {
     expect(modal("confirmation")).toBeNull();
     expect(updateProfileForUser).not.toHaveBeenCalled();
   });
+
+  it("highlights duplicate links in real time without blocking save", async () => {
+    await renderModal();
+    await act(async () => [...modal("slot").querySelectorAll("button")].find((b) => b.textContent === "userProfile.edit.addLink")!.click());
+    await setValue(linkField("userProfile.edit.linkGithub"), "https://github.com/corelia");
+    await setValue(linkField("profile.website.label"), "https://github.com/corelia");
+
+    const badgeEls = [...modal("slot").querySelectorAll('[data-slot="badge"]')];
+    expect(badgeEls.map((el) => el.textContent)).toEqual(["#1", "userProfile.edit.duplicateLink"]);
+    expect(badgeEls[1].className).toContain("bg-warning-soft");
+    expect(badgeEls[1].querySelector("svg")).not.toBeNull();
+    expect(modal("slot").querySelector(".border-warning\\/70")).toBeNull();
+
+    await act(async () => confirmButton("slot").click());
+    expect(modal("confirmation")).not.toBeNull();
+    await act(async () => confirmButton("confirmation").click());
+    expect(updateProfileForUser).toHaveBeenCalled();
+  });
+
+  it("clears duplicate badges immediately when links become unique", async () => {
+    await renderModal();
+    await setValue(linkField("userProfile.edit.linkGithub"), "https://github.com/corelia");
+    await setValue(linkField("userProfile.edit.linkLinkedin"), "https://github.com/corelia");
+    expect(modal("slot").querySelectorAll('[data-slot="badge"]')).toHaveLength(2);
+
+    await setValue(linkField("userProfile.edit.linkLinkedin"), "https://linkedin.com/in/corelia");
+    expect(modal("slot").querySelectorAll('[data-slot="badge"]')).toHaveLength(0);
+  });
 });
