@@ -25,7 +25,7 @@ export function WorkspaceChromeSkeleton({ children }: { children: ReactNode }) {
   );
 }
 
-/** Account area chrome (section nav + mobile section card) around a bare page placeholder. */
+/* TODO(legacy-account-cleanup): Xóa hẳn AccountChromeSkeleton ở Lượt B (chỉ dùng cho layout Account 2 cột cũ)
 export function AccountChromeSkeleton({ children }: { children: ReactNode }) {
   return (
     <div className="container-app pb-6 pt-4 sm:py-8">
@@ -51,3 +51,4 @@ export function AccountChromeSkeleton({ children }: { children: ReactNode }) {
     </div>
   );
 }
+*/

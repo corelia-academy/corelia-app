@@ -19,6 +19,7 @@ import {
 import { Modal } from "@/components/ui/modal";
 import { avatarAssets } from "@/lib/avatarAssets";
 import { cn } from "@/lib/utils";
+import { useAuth } from "@/stores/authStore";
 import { displayPart, useAvatarEditor } from "./useAvatarEditor";
 
 // Đúng bộ class ô chọn ở mục "Dropdown trigger indicator" của trang showcase Dropdown.
@@ -237,5 +238,8 @@ export function AvatarEditorModal({ open, onOpenChange }: { open: boolean; onOpe
 /** Đường dẫn cũ `/settings/avatar`: hiển thị đúng modal trên, đóng thì quay lại hồ sơ. */
 export function AvatarSettingsRoute() {
   const navigate = useNavigate();
-  return <AvatarEditorModal open onOpenChange={(open) => { if (!open) navigate("/account/profile"); }} />;
+  const { user, profile } = useAuth();
+  const profileHandle = profile?.username?.trim() || profile?.ocid?.trim() || profile?.id || user?.id;
+  const fallbackPath = profileHandle ? `/@${encodeURIComponent(profileHandle)}` : "/account/settings";
+  return <AvatarEditorModal open onOpenChange={(open) => { if (!open) navigate(fallbackPath); }} />;
 }

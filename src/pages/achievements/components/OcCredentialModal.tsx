@@ -98,6 +98,8 @@ export function OcCredentialModal({
       : item.data.mintCredentialId?.trim() || `CRL-BADGE-${item.data.id}`;
 
   const holderName = profile?.full_name?.trim() || null;
+  const profileHandle = profile?.username?.trim() || profile?.ocid?.trim() || profile?.id;
+  const profilePath = profileHandle ? `/@${encodeURIComponent(profileHandle)}` : "/account/settings";
   const holderOcid = profile?.ocid?.trim() || null;
   const hasName = Boolean(holderName);
   const hasOcid = Boolean(holderOcid);
@@ -143,7 +145,7 @@ export function OcCredentialModal({
                     <div className="flex items-center justify-between gap-2">
                       <p className="text-sm font-medium text-foreground">{holderName}</p>
                       <Link
-                        to="/account"
+                        to={profilePath}
                         onClick={() => onOpenChange(false)}
                         className="text-xs text-primary underline-offset-2 hover:underline shrink-0"
                       >
@@ -156,7 +158,7 @@ export function OcCredentialModal({
                         {t("achievements.oc.modal.review.nameMissing")}
                       </p>
                       <Link
-                        to="/account"
+                        to={profilePath}
                         onClick={() => onOpenChange(false)}
                         className="text-xs font-medium text-primary underline-offset-2 hover:underline shrink-0"
                       >

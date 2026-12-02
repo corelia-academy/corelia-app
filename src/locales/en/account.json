@@ -257,7 +257,7 @@
     "bio": {
       "label": "Bio",
       "placeholder": "A short intro about you…",
-      "hint": "This will be shown on your public profile."
+      "hint": "This will be shown on your public profile. Supports Markdown."
     },
     "website": {
       "label": "Website",
@@ -323,7 +323,7 @@
     "cards": {
       "originLabel": "Instructor type",
       "organizationLabel": "Organization",
-      "headlineLabel": "Headline",
+      "headlineLabel": "Title / Expertise",
       "websiteLabel": "Website / Portfolio"
     },
     "tips": {
@@ -350,7 +350,7 @@
         "placeholder": "e.g. Corelia, Company ABC, University XYZ..."
       },
       "headline": {
-        "label": "Headline",
+        "label": "Title / Expertise",
         "placeholder": "e.g. Senior Frontend Engineer, Data Analytics Mentor..."
       },
       "bio": {

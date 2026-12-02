@@ -9,7 +9,7 @@ describe("routeSkeletonVariantForPath", () => {
     ["/study/course-1/lesson/2", "learn"],
     ["/admin/instructors", "table"],
     ["/instructor/courses", "table"],
-    ["/account/profile", "form"],
+    ["/account/settings", "form"],
     ["/projects/new", "form"],
     ["/projects/my-app/edit", "form"],
     ["/projects/my-app", "detail"],

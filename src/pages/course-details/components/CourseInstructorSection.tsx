@@ -17,6 +17,8 @@ import { useTranslation } from "react-i18next";
 import type { InstructorSocialLink, InstructorSocialPlatform, PublicProfile } from "@/types/database";
 import type { CourseCoInstructorSnapshot } from "@/types/courses";
 import { UserAvatar } from "@/components/UserAvatar";
+import { Markdown } from "@/components/markdown/Markdown";
+import { normalizeProfileUrlKey } from "@/pages/users/user-profile/utils/profileDisplay";
 
 interface CourseInstructorSectionProps {
   profile?: PublicProfile | null;
@@ -139,9 +141,16 @@ function InstructorCard({
 
       {bio ? (
         <div className="mt-3 border-t border-border-subtle pt-3">
-      <p className="line-clamp-4 whitespace-pre-wrap text-body-medium font-body text-foreground/90">
-            {bio}
-          </p>
+          <div
+            data-slot="instructor-bio"
+            className="line-clamp-4 overflow-hidden"
+          >
+            <Markdown
+              content={bio}
+              variant="bio"
+              className="text-body-medium leading-relaxed text-foreground/90"
+            />
+          </div>
         </div>
       ) : null}
     </div>
@@ -208,10 +217,14 @@ export function CourseInstructorSection({
   const mainBio = profile.instructor_bio?.trim() || profile.bio?.trim();
 
   const mainSocialLinks: InstructorSocialLink[] = [...(profile.instructor_social_links ?? [])];
-  if (profile.instructor_website?.trim()) {
-    const alreadyHas = mainSocialLinks.some((l) => l.url === profile.instructor_website);
+  const mainWebsite = profile.instructor_website?.trim() || profile.website?.trim();
+  if (mainWebsite) {
+    const websiteKey = normalizeProfileUrlKey(mainWebsite);
+    const alreadyHas = mainSocialLinks.some(
+      (l) => normalizeProfileUrlKey(l.url) === websiteKey,
+    );
     if (!alreadyHas) {
-      mainSocialLinks.push({ platform: "website", url: profile.instructor_website });
+      mainSocialLinks.push({ platform: "website", url: mainWebsite });
     }
   }
 

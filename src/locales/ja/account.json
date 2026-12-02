@@ -257,7 +257,7 @@
     "bio": {
       "label": "自己紹介",
       "placeholder": "あなたについての短い紹介…",
-      "hint": "公開プロフィールに表示されます。"
+      "hint": "公開プロフィールに表示されます。Markdownに対応しています。"
     },
     "website": {
       "label": "ウェブサイト",
@@ -323,7 +323,7 @@
     "cards": {
       "originLabel": "講師タイプ",
       "organizationLabel": "所属",
-      "headlineLabel": "肩書き",
+      "headlineLabel": "肩書き・専門分野",
       "websiteLabel": "ウェブサイト / ポートフォリオ"
     },
     "tips": {
@@ -350,7 +350,7 @@
         "placeholder": "例：Corelia、ABC 株式会社、XYZ 大学..."
       },
       "headline": {
-        "label": "肩書き",
+        "label": "肩書き・専門分野",
         "placeholder": "例：シニアフロントエンドエンジニア、データ分析メンター..."
       },
       "bio": {

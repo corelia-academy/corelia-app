@@ -256,7 +256,9 @@
       "share": "Chia sẻ hồ sơ",
       "shareCopied": "Đã sao chép liên kết hồ sơ.",
       "shareCopyFailed": "Không thể sao chép liên kết.",
-      "editAvatar": "Chỉnh sửa avatar"
+      "editAvatar": "Chỉnh sửa avatar",
+      "showMoreBio": "Xem thêm",
+      "hideBio": "Ẩn"
     },
     "cover": {
       "add": "Thêm ảnh bìa"
@@ -267,6 +269,8 @@
       "linkLinkedin": "Đường dẫn LinkedIn",
       "linkOther": "Đường dẫn khác",
       "addLink": "Thêm link khác",
+      "duplicateLink": "Trùng #{{index}}",
+      "duplicateLinkTitle": "Trùng với đường dẫn #{{index}} — chỉ hiển thị một lần trên hồ sơ",
       "subtitle": "Thay đổi thông tin hiển thị trên hồ sơ",
       "cancel": "Huỷ",
       "confirm": "Xác nhận",

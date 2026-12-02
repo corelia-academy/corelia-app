@@ -223,19 +223,20 @@ function UserStatesShowcase({
             ? `/@${profile.ocid.trim()}`
             : profile?.id
               ? `/@${profile.id}`
-              : "/account",
+              : "/account/settings", // TODO(legacy-account-cleanup): trước là "/account"
         label: "Public profile",
         icon: <UserCircle aria-hidden />,
       },
-      {
-        to: "/account/profile",
-        label: "Personal info",
-        icon: <UserCircle aria-hidden />,
-      },
+      // TODO(legacy-account-cleanup): Xóa ở Lượt B (route /account/profile đã bỏ)
+      // {
+      //   to: "/account/profile",
+      //   label: "Personal info",
+      //   icon: <UserCircle aria-hidden />,
+      // },
       ...(profile?.role === "instructor"
         ? [
             {
-              to: "/account/instructor",
+              to: "/instructor/profile", // TODO(legacy-account-cleanup): trước là "/account/instructor"
               label: "Instructor profile",
               icon: <GraduationCap aria-hidden />,
             },
@@ -252,7 +253,7 @@ function UserStatesShowcase({
         icon: <Award aria-hidden />,
       },
       {
-        to: "/account",
+        to: "/account/settings", // TODO(legacy-account-cleanup): trước là "/account"
         label: "Settings",
         icon: <Settings aria-hidden />,
       },

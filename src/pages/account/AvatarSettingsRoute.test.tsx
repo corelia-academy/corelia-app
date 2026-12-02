@@ -1,28 +1,44 @@
 // @vitest-environment happy-dom
 import { act } from "react";
 import { createRoot } from "react-dom/client";
-import { afterEach, describe, expect, it, vi } from "vitest";
-import { MemoryRouter, Route, Routes } from "react-router";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { MemoryRouter, Route, Routes, useLocation } from "react-router";
 import { AvatarSettingsRoute } from "./AvatarSettingsRoute";
 import { saveMyAvatar } from "@/lib/avatarProfile";
 import { queryClient } from "@/lib/queryClient";
 
 vi.mock("react-i18next", () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
-vi.mock("@/stores/authStore", () => {
-  const value = {
-    user: { id: "11111111-1111-4111-8111-111111111111" },
-    profile: { id: "11111111-1111-4111-8111-111111111111", avatar_seed: null, avatar_config: { selections: {}, colors: {} } },
-    refreshProfile: vi.fn(async () => undefined),
-  };
-  return { useAuth: () => value };
-});
+const authState = vi.hoisted(() => ({
+  user: { id: "11111111-1111-4111-8111-111111111111" },
+  profile: {
+    id: "11111111-1111-4111-8111-111111111111",
+    username: null as string | null,
+    avatar_seed: null,
+    avatar_config: { selections: {}, colors: {} },
+  },
+  refreshProfile: vi.fn(async () => undefined),
+}));
+vi.mock("@/stores/authStore", () => ({ useAuth: () => authState }));
 vi.mock("@/lib/avatarProfile", () => ({ saveMyAvatar: vi.fn() }));
 vi.mock("@/lib/queryClient", () => ({ queryClient: { invalidateQueries: vi.fn(async () => undefined) } }));
 vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
 
 (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 let cleanup: (() => void) | undefined;
+beforeEach(() => {
+  authState.profile = {
+    id: "11111111-1111-4111-8111-111111111111",
+    username: null,
+    avatar_seed: null,
+    avatar_config: { selections: {}, colors: {} },
+  };
+});
 afterEach(() => { cleanup?.(); vi.clearAllMocks(); });
+
+function LocationDisplay() {
+  const location = useLocation();
+  return <p data-testid="location">{location.pathname}</p>;
+}
 
 async function renderRoute() {
   const container = document.createElement("div");
@@ -34,7 +50,7 @@ async function renderRoute() {
       <MemoryRouter initialEntries={["/settings/avatar"]}>
         <Routes>
           <Route path="/settings/avatar" element={<AvatarSettingsRoute />} />
-          <Route path="/account/profile" element={<p>profile-page</p>} />
+          <Route path="*" element={<><p>profile-page</p><LocationDisplay /></>} />
         </Routes>
       </MemoryRouter>,
     );
@@ -88,5 +104,14 @@ describe("avatar editor modal", () => {
     expect(queryClient.invalidateQueries).toHaveBeenCalled();
     expect(container.textContent).toContain("profile-page");
     expect(document.querySelector('[data-slot="modal"]')).toBeNull();
+  });
+
+  it("percent-encodes special characters in profile handle when returning from /settings/avatar", async () => {
+    authState.profile = { ...authState.profile, username: "dev/name?x#y" };
+    vi.mocked(saveMyAvatar).mockResolvedValue({ seed: "saved-seed", selections: {}, colors: {} });
+    const container = await renderRoute();
+    await act(async () => findButton("avatarEditor.save").click());
+
+    expect(container.querySelector('[data-testid="location"]')?.textContent).toBe("/@dev%2Fname%3Fx%23y");
   });
 });

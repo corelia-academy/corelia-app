@@ -256,7 +256,9 @@
       "share": "分享个人资料",
       "shareCopied": "已复制个人资料链接。",
       "shareCopyFailed": "无法复制链接。",
-      "editAvatar": "编辑头像"
+      "editAvatar": "编辑头像",
+      "showMoreBio": "展开更多",
+      "hideBio": "收起"
     },
     "cover": {
       "add": "添加封面图片"
@@ -267,6 +269,8 @@
       "linkLinkedin": "LinkedIn 链接",
       "linkOther": "其他链接",
       "addLink": "添加其他链接",
+      "duplicateLink": "重复 #{{index}}",
+      "duplicateLinkTitle": "与链接 #{{index}} 重复 — 个人主页仅显示一次",
       "subtitle": "更改显示在你个人资料上的信息",
       "cancel": "取消",
       "confirm": "确认",

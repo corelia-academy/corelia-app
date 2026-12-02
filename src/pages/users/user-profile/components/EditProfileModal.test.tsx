@@ -11,23 +11,31 @@ const refreshProfile = vi.fn(async () => undefined);
 
 vi.mock("react-i18next", () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 vi.mock("@/components/UserAvatar", () => ({ UserAvatar: () => <span data-testid="avatar" /> }));
-vi.mock("@/stores/authStore", () => {
-  const value = {
-    user: { id: "11111111-1111-4111-8111-111111111111" },
-    profile: {
-      id: "11111111-1111-4111-8111-111111111111",
-      full_name: "Admin Local",
-      username: "admin_local",
-      bio: null,
-      website: null,
-      avatar_url: null,
-      avatar_seed: null,
-      avatar_config: { selections: {}, colors: {} },
-    },
-    refreshProfile: (...args: unknown[]) => refreshProfile(...(args as [])),
-  };
-  return { useAuth: () => value };
+const defaultProfile = () => ({
+  id: "11111111-1111-4111-8111-111111111111",
+  full_name: "Admin Local",
+  username: "admin_local",
+  role: "student",
+  bio: null as string | null,
+  website: null as string | null,
+  instructor_bio: null as string | null,
+  instructor_website: null as string | null,
+  instructor_headline: null as string | null,
+  instructor_organization: null as string | null,
+  instructor_origin: null as string | null,
+  instructor_social_links: null as Array<{ platform: string; url: string; label?: string | null }> | null,
+  avatar_url: null,
+  avatar_seed: null,
+  avatar_config: { selections: {}, colors: {} },
 });
+
+const authState = {
+  user: { id: "11111111-1111-4111-8111-111111111111" },
+  profile: defaultProfile(),
+  refreshProfile: (...args: unknown[]) => refreshProfile(...(args as [])),
+};
+
+vi.mock("@/stores/authStore", () => ({ useAuth: () => authState }));
 vi.mock("@/lib/profile", () => ({ updateProfileForUser: vi.fn() }));
 vi.mock("@/features/profiles/publicProfileQueries", () => ({ publicProfileKeys: { all: ["public-profiles"] } }));
 vi.mock("@/lib/queryClient", () => ({ queryClient: { invalidateQueries: vi.fn(async () => undefined) } }));
@@ -40,6 +48,7 @@ const onOpenChange = vi.fn();
 const onEditAvatar = vi.fn();
 
 beforeEach(() => {
+  authState.profile = defaultProfile();
   vi.mocked(updateProfileForUser).mockResolvedValue({} as never);
 });
 afterEach(() => {
@@ -144,5 +153,93 @@ describe("edit profile modal", () => {
     await act(async () => confirmButton("slot").click());
     expect(modal("confirmation")).toBeNull();
     expect(updateProfileForUser).not.toHaveBeenCalled();
+  });
+
+  it("highlights duplicate links in real time with aria-describedby without blocking save", async () => {
+    await renderModal();
+    await act(async () => [...modal("slot").querySelectorAll("button")].find((b) => b.textContent === "userProfile.edit.addLink")!.click());
+    await setValue(linkField("userProfile.edit.linkGithub"), "https://github.com/corelia");
+    await setValue(linkField("profile.website.label"), "https://github.com/corelia");
+
+    const badgeEls = [...modal("slot").querySelectorAll('[data-slot="badge"]')];
+    expect(badgeEls.map((el) => el.textContent)).toEqual(["#1", "userProfile.edit.duplicateLink"]);
+    expect(badgeEls[1].className).toContain("bg-warning-soft");
+    expect(badgeEls[1].querySelector("svg")).not.toBeNull();
+    expect(badgeEls[1].id).toBe("profile-duplicate-link-website");
+    expect(linkField("profile.website.label").getAttribute("aria-describedby")).toContain("profile-duplicate-link-website");
+    expect(linkField("userProfile.edit.linkGithub").getAttribute("aria-describedby")).toBeNull();
+    expect(modal("slot").querySelector(".border-warning\\/70")).toBeNull();
+
+    await act(async () => confirmButton("slot").click());
+    expect(modal("confirmation")).not.toBeNull();
+    await act(async () => confirmButton("confirmation").click());
+    expect(updateProfileForUser).toHaveBeenCalled();
+  });
+
+  it("clears duplicate badges immediately when links become unique", async () => {
+    await renderModal();
+    await setValue(linkField("userProfile.edit.linkGithub"), "https://github.com/corelia");
+    await setValue(linkField("userProfile.edit.linkLinkedin"), "https://github.com/corelia");
+    expect(modal("slot").querySelectorAll('[data-slot="badge"]')).toHaveLength(2);
+
+    await setValue(linkField("userProfile.edit.linkLinkedin"), "https://linkedin.com/in/corelia");
+    expect(modal("slot").querySelectorAll('[data-slot="badge"]')).toHaveLength(0);
+    expect(linkField("userProfile.edit.linkLinkedin").getAttribute("aria-describedby")).toBeNull();
+  });
+
+  it("flags duplicate links when URLs differ only by scheme/host case, default port, or trailing slash", async () => {
+    await renderModal();
+    await setValue(linkField("userProfile.edit.linkGithub"), "https://github.com/corelia");
+    await setValue(linkField("userProfile.edit.linkLinkedin"), "HTTPS://GITHUB.com:443/corelia/");
+
+    const badges = [...modal("slot").querySelectorAll('[data-slot="badge"]')];
+    expect(badges.map((el) => el.textContent)).toEqual(["#1", "userProfile.edit.duplicateLink"]);
+    expect(linkField("userProfile.edit.linkGithub").getAttribute("aria-describedby")).toBeNull();
+    expect(linkField("userProfile.edit.linkLinkedin").getAttribute("aria-describedby")).toBe("profile-duplicate-link-link-1");
+  });
+
+  it("prioritizes instructor_bio and instructor_website for instructors and syncs both pairs on save", async () => {
+    authState.profile = {
+      ...defaultProfile(),
+      role: "instructor",
+      bio: "Old student bio",
+      website: "https://old.example.com",
+      instructor_bio: "Updated **instructor** bio",
+      instructor_website: "https://instructor.example.com",
+      instructor_headline: "Lead Mentor",
+      instructor_organization: "Corelia",
+    };
+
+    await renderModal();
+    const bioTextarea = modal("slot").querySelector<HTMLTextAreaElement>("textarea")!;
+    expect(bioTextarea.value).toBe("Updated **instructor** bio");
+    expect(linkField("profile.website.label").value).toBe("https://instructor.example.com");
+
+    await act(async () => confirmButton("slot").click());
+    await act(async () => confirmButton("confirmation").click());
+    expect(updateProfileForUser).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        bio: "Updated **instructor** bio",
+        instructor_bio: "Updated **instructor** bio",
+        website: "https://instructor.example.com",
+        instructor_website: "https://instructor.example.com",
+      }),
+    );
+  });
+
+  it("falls back to general bio and website when instructor fields are blank strings", async () => {
+    authState.profile = {
+      ...defaultProfile(),
+      role: "instructor",
+      bio: "Fallback bio",
+      website: "https://fallback.example.com",
+      instructor_bio: "   ",
+      instructor_website: "",
+    };
+
+    await renderModal();
+    expect(modal("slot").querySelector<HTMLTextAreaElement>("textarea")!.value).toBe("Fallback bio");
+    expect(linkField("profile.website.label").value).toBe("https://fallback.example.com");
   });
 });

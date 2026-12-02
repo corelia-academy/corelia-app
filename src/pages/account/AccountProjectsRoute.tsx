@@ -1,3 +1,6 @@
+// TODO(legacy-account-cleanup): File giao diện Account cũ, không còn dùng — xóa hẳn ở Lượt B.
+export {};
+/*
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { NavLink } from "react-router";
@@ -134,3 +137,4 @@ export function AccountProjectsRoute() {
     </div>
   );
 }
+*/

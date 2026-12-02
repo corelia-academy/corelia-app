@@ -1,3 +1,11 @@
+// TODO(legacy-account-cleanup): Xóa cả file test này ở Lượt B
+import { describe, it } from "vitest";
+
+describe.skip("AccountInstructorProfileRoute (legacy — slated for deletion in Pass 2)", () => {
+  it("removed", () => {});
+});
+
+/*
 // @vitest-environment happy-dom
 import { act } from "react";
 import { createRoot } from "react-dom/client";
@@ -51,3 +59,4 @@ it("redirects non-instructors once the profile is known", () => {
   const container = mount();
   expect(container.textContent).toContain("account-home");
 });
+*/

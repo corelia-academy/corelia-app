@@ -257,7 +257,7 @@
     "bio": {
       "label": "Biografía",
       "placeholder": "Una breve presentación sobre ti…",
-      "hint": "Se mostrará en tu perfil público."
+      "hint": "Se mostrará en tu perfil público. Admite Markdown."
     },
     "website": {
       "label": "Sitio web",
@@ -323,7 +323,7 @@
     "cards": {
       "originLabel": "Tipo de instructor",
       "organizationLabel": "Organización",
-      "headlineLabel": "Titular",
+      "headlineLabel": "Cargo / Especialidad",
       "websiteLabel": "Sitio web / Portafolio"
     },
     "tips": {
@@ -350,7 +350,7 @@
         "placeholder": "p. ej. Corelia, Empresa ABC, Universidad XYZ..."
       },
       "headline": {
-        "label": "Titular",
+        "label": "Cargo / Especialidad",
         "placeholder": "p. ej. Ingeniero frontend sénior, Mentor de análisis de datos..."
       },
       "bio": {

@@ -96,13 +96,14 @@ const AppliedJobsPage = lazy(() => import("@/pages/jobs/UserJobsPage").then((m) 
 const HiddenJobsPage = lazy(() => import("@/pages/jobs/UserJobsPage").then((m) => ({ default: m.HiddenJobsPage })));
 const JobMarketPage = lazyRoute(routeChunks.jobMarket);
 
-const Account = lazyRoute(routeChunks.account);
-const AccountProfileRoute = lazy(() =>
-  import("@/pages/account/AccountProfileRoute").then((m) => ({ default: m.AccountProfileRoute })),
-);
-const AccountProjectsRoute = lazy(() =>
-  import("@/pages/account/AccountProjectsRoute").then((m) => ({ default: m.AccountProjectsRoute })),
-);
+// TODO(legacy-account): Đã khóa giao diện Account cũ; giữ file để tham chiếu làm popup Project rồi xóa sau.
+// const Account = lazyRoute(routeChunks.account);
+// const AccountProfileRoute = lazy(() =>
+//   import("@/pages/account/AccountProfileRoute").then((m) => ({ default: m.AccountProfileRoute })),
+// );
+// const AccountProjectsRoute = lazy(() =>
+//   import("@/pages/account/AccountProjectsRoute").then((m) => ({ default: m.AccountProjectsRoute })),
+// );
 const AccountCvRoute = lazy(() =>
   import("@/pages/account/AccountCvRoute").then((m) => ({ default: m.AccountCvRoute })),
 );
@@ -112,11 +113,11 @@ const AccountSettingsRoute = lazy(() =>
 const AvatarSettingsRoute = lazy(() =>
   import("@/pages/account/AvatarSettingsRoute").then((m) => ({ default: m.AvatarSettingsRoute })),
 );
-const AccountInstructorProfileRoute = lazy(() =>
-  import("@/pages/account/AccountInstructorRoutes").then((m) => ({
-    default: m.AccountInstructorProfileRoute,
-  })),
-);
+// const AccountInstructorProfileRoute = lazy(() =>
+//   import("@/pages/account/AccountInstructorRoutes").then((m) => ({
+//     default: m.AccountInstructorProfileRoute,
+//   })),
+// );
 const InstructorWorkspaceProfileRoute = lazy(() =>
   import("@/pages/account/AccountInstructorRoutes").then((m) => ({
     default: m.InstructorWorkspaceProfileRoute,
@@ -164,8 +165,9 @@ const ListFallback = () => <InitialLoadFallback><RouteSkeleton variant="list" />
 const DetailFallback = () => <InitialLoadFallback><RouteSkeleton variant="detail" /></InitialLoadFallback>;
 const FormFallback = () => <InitialLoadFallback><RouteSkeleton variant="form" /></InitialLoadFallback>;
 const TableFallback = () => <InitialLoadFallback><RouteSkeleton variant="table" /></InitialLoadFallback>;
-const AccountFormFallback = () => <InitialLoadFallback><RouteSkeleton variant="form" bare /></InitialLoadFallback>;
-const AccountListFallback = () => <InitialLoadFallback><RouteSkeleton variant="list" bare /></InitialLoadFallback>;
+// TODO(legacy-account): Chỉ dùng cho layout <Account /> cũ.
+// const AccountFormFallback = () => <InitialLoadFallback><RouteSkeleton variant="form" bare /></InitialLoadFallback>;
+// const AccountListFallback = () => <InitialLoadFallback><RouteSkeleton variant="list" bare /></InitialLoadFallback>;
 // Hackathon tabs render under the already-visible contest header; their chunk is prefetched
 // with the layout, so a placeholder here would only add a second skeleton for React's ~300ms
 // Suspense reveal throttle.
@@ -584,7 +586,7 @@ function ApplicationRoutes() {
                 path="account/settings"
                 element={
                   <RequireAuth>
-                    <Suspense fallback={<AccountFormFallback />}>
+                    <Suspense fallback={<FormFallback />}>
                       <AccountSettingsRoute />
                     </Suspense>
                   </RequireAuth>
@@ -594,12 +596,19 @@ function ApplicationRoutes() {
                 path="account/cv"
                 element={
                   <RequireAuth>
-                    <Suspense fallback={<AccountFormFallback />}>
+                    <Suspense fallback={<FormFallback />}>
                       <AccountCvRoute />
                     </Suspense>
                   </RequireAuth>
                 }
               />
+              {/* TODO(legacy-account-cleanup): Xóa hẳn ở Lượt B
+              <Route path="account" element={<Navigate to="/account/settings" replace />} />
+              <Route path="account/profile" element={<Navigate to="/account/settings" replace />} />
+              <Route path="account/projects" element={<Navigate to="/projects" replace />} />
+              <Route path="account/instructor" element={<Navigate to="/instructor/profile" replace />} />
+              */}
+              {/* TODO(legacy-account): Đã khóa giao diện Account cũ; giữ file nguồn để tham chiếu làm popup Project rồi xóa sau.
               <Route
                 path="account"
                 element={
@@ -629,6 +638,7 @@ function ApplicationRoutes() {
                   }
                 />
               </Route>
+              */}
               <Route path="settings/avatar" element={<RequireAuth><Suspense fallback={<FormFallback />}><AvatarSettingsRoute /></Suspense></RequireAuth>} />
               <Route
                 path="admin"

@@ -70,14 +70,20 @@ export default function OCIDRedirect() {
 
         if (!resolvedOCId || !idToken) {
           setError(t("ocid.redirect.missingOcidFromSession"));
-          navigate("/account", { replace: true });
+          navigate("/account/settings", {
+            replace: true,
+            state: { scrollTo: "connect-ocid" },
+          });
           return;
         }
 
         try {
           await linkOcid(idToken);
           await refreshProfile(user);
-          navigate("/account", { replace: true });
+          navigate("/account/settings", {
+            replace: true,
+            state: { scrollTo: "connect-ocid" },
+          });
         } catch (e) {
           const message =
             e instanceof Error && e.message === "OCID_ALREADY_LINKED"

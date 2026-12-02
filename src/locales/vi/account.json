@@ -257,7 +257,7 @@
     "bio": {
       "label": "Giới thiệu",
       "placeholder": "Viết vài dòng giới thiệu ngắn…",
-      "hint": "Sẽ hiển thị trên hồ sơ công khai."
+      "hint": "Sẽ hiển thị trên hồ sơ công khai. Hỗ trợ Markdown."
     },
     "website": {
       "label": "Website",
@@ -323,7 +323,7 @@
     "cards": {
       "originLabel": "Loại giảng viên",
       "organizationLabel": "Đơn vị công tác",
-      "headlineLabel": "Headline",
+      "headlineLabel": "Chức danh / Chuyên môn",
       "websiteLabel": "Website / Portfolio"
     },
     "tips": {
@@ -350,7 +350,7 @@
         "placeholder": "Ví dụ: Corelia, Công ty ABC, Trường ĐH XYZ..."
       },
       "headline": {
-        "label": "Tiêu đề ngắn (headline)",
+        "label": "Chức danh / Chuyên môn",
         "placeholder": "Ví dụ: Senior Frontend Engineer, Data Analytics Mentor..."
       },
       "bio": {

@@ -24,7 +24,7 @@ vi.mock("react-i18next", () => ({ useTranslation: () => ({ t: (key: string) => k
 (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 let container: HTMLDivElement;
 let root: Root;
-async function render(path = "/account/profile") {
+async function render(path = "/account/settings") {
   await act(async () => root.render(<MemoryRouter initialEntries={[path]}><ConnectedAccountsCard /></MemoryRouter>));
 }
 beforeEach(() => {
@@ -64,7 +64,7 @@ describe("connected accounts status", () => {
     expect(container.textContent).not.toContain("xp.connections.chooseWallet");
   });
   it("keeps the OAuth error visible after cleaning callback parameters", async () => {
-    await render("/account/profile?error=server_error&error_description=private-code");
+    await render("/account/settings?error=server_error&error_description=private-code");
     expect(container.querySelector('[role="alert"]')?.textContent).toBe("xp.connections.oauthFailed");
     expect(container.textContent).not.toContain("private-code");
   });

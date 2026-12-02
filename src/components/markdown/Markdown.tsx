@@ -50,10 +50,59 @@ function InlineMarkdown({ value }: { value: string }) {
   );
 }
 
-export function Markdown({ content, compact, variant = "default", codeHeader = true }: { content: string; compact?: boolean; variant?: "default" | "lesson" | "inline"; codeHeader?: boolean }) {
+function BioMarkdown({ value, className }: { value: string; className?: string }) {
+  return (
+    <div className={cn("space-y-1.5 text-body-large leading-relaxed font-body text-foreground-subtle [overflow-wrap:anywhere]", className)}>
+      <ReactMarkdown
+        remarkPlugins={[remarkGfm]}
+        rehypePlugins={[rehypeSanitize]}
+        allowedElements={["p", "br", "strong", "em", "del", "code", "a", "ul", "ol", "li", "blockquote"]}
+        unwrapDisallowed
+        components={{
+          p: (props) => <p className="whitespace-pre-wrap" {...props} />,
+          a: (props) => (
+            <a
+              target="_blank"
+              rel="noopener noreferrer"
+              className="text-primary underline underline-offset-4 hover:opacity-80"
+              {...props}
+            />
+          ),
+          ul: (props) => <ul className="list-disc space-y-0.5 pl-5" {...props} />,
+          ol: (props) => <ol className="list-decimal space-y-0.5 pl-5" {...props} />,
+          blockquote: (props) => (
+            <blockquote className="border-l-2 border-border-subtle pl-3 italic text-foreground-muted" {...props} />
+          ),
+          code: ({ children }) => (
+            <code className="rounded bg-surface-raised px-1.5 py-0.5 font-mono text-[0.9em] text-foreground">
+              {children}
+            </code>
+          ),
+        }}
+      >
+        {value}
+      </ReactMarkdown>
+    </div>
+  );
+}
+
+export function Markdown({
+  content,
+  compact,
+  variant = "default",
+  codeHeader = true,
+  className,
+}: {
+  content: string;
+  compact?: boolean;
+  variant?: "default" | "lesson" | "inline" | "bio";
+  codeHeader?: boolean;
+  className?: string;
+}) {
   const value = content?.trim();
   if (!value) return null;
   if (variant === "inline") return <InlineMarkdown value={value} />;
+  if (variant === "bio") return <BioMarkdown value={value} className={className} />;
   const lesson = variant === "lesson" && !compact;
 
   return (

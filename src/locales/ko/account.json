@@ -257,7 +257,7 @@
     "bio": {
       "label": "소개",
       "placeholder": "자신을 짧게 소개해 주세요…",
-      "hint": "공개 프로필에 표시됩니다."
+      "hint": "공개 프로필에 표시됩니다. Markdown을 지원합니다."
     },
     "website": {
       "label": "웹사이트",
@@ -323,7 +323,7 @@
     "cards": {
       "originLabel": "강사 유형",
       "organizationLabel": "소속",
-      "headlineLabel": "헤드라인",
+      "headlineLabel": "직함 / 전문 분야",
       "websiteLabel": "웹사이트 / 포트폴리오"
     },
     "tips": {
@@ -350,7 +350,7 @@
         "placeholder": "예: Corelia, ABC 회사, XYZ 대학교..."
       },
       "headline": {
-        "label": "헤드라인",
+        "label": "직함 / 전문 분야",
         "placeholder": "예: 시니어 프론트엔드 엔지니어, 데이터 분석 멘토..."
       },
       "bio": {

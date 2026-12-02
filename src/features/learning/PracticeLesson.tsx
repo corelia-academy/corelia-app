@@ -12,13 +12,14 @@ import { validArtifact } from "./validation";
 import { readPracticeDraft } from "./practiceDraft";
 import { readArtifactDraft } from "./artifactDraft";
 import type { ArtifactField, LessonRendererProps } from "./types";
-import { appPath } from "@/lib/appUrl";
 
 export function PracticeLesson(props: LessonRendererProps) {
-  const { user } = useAuth();
-  return <Practice key={`${props.courseId}:${props.lesson.id}:${props.lesson.practice_config?.revision}:${props.mode}:${user?.id}:${props.draftEpoch ?? 0}`} {...props} userId={user?.id} />;
+  const { user, profile } = useAuth();
+  const profileHandle = profile?.username?.trim() || profile?.ocid?.trim() || profile?.id || user?.id;
+  const profilePath = profileHandle ? `/@${encodeURIComponent(profileHandle)}` : "/account/settings";
+  return <Practice key={`${props.courseId}:${props.lesson.id}:${props.lesson.practice_config?.revision}:${props.mode}:${user?.id}:${props.draftEpoch ?? 0}`} {...props} userId={user?.id} profilePath={profilePath} />;
 }
-function Practice({ lesson, mode, courseId, userId, onAction, onComplete, contentLocale, draftEpoch = 0 }: LessonRendererProps & { userId?: string }) {
+function Practice({ lesson, mode, courseId, userId, profilePath, onAction, onComplete, contentLocale, draftEpoch = 0 }: LessonRendererProps & { userId?: string; profilePath: string }) {
   const { t } = useLearningTranslation();
   const config = useMemo(() => lesson.practice_config ?? { mode: "instruction" as const }, [lesson.practice_config]);
   const key = mode === "learner" && userId ? `corelia:practice:${userId}:${courseId}:${lesson.id}:${config.revision ?? 1}${draftEpoch ? `:${draftEpoch}` : ""}` : null;
@@ -77,7 +78,7 @@ function Practice({ lesson, mode, courseId, userId, onAction, onComplete, conten
       </Field>
     ))}
     {mode === "learner" && (fields.length > 0 || config.mode === "submission") && <Link to={`/study/${courseId}/final-assignment`} className="text-primary underline">{t("learning.finalAssignmentLink")}</Link>}
-    {mode === "learner" && config.mode === "guided_project" && <div className="space-y-2 text-sm"><p>{t("learning.portfolioOptional")}</p><a href={appPath("/account/profile")} className="text-primary underline">{t("learning.openProfile")}</a></div>}
+    {mode === "learner" && config.mode === "guided_project" && <div className="space-y-2 text-sm"><p>{t("learning.portfolioOptional")}</p><Link to={profilePath} className="text-primary underline">{t("learning.openProfile")}</Link></div>}
     {(!saved || !artifactSaved) && <p role="status" className="text-sm text-foreground-muted">{t("learning.draftUnavailable")}</p>}
   </div>;
 }
