@@ -9,6 +9,7 @@ import { runLocalizeCourse, updateCourseLanguages } from "./localize.ts";
 import { lintLocalizedCourse } from "../../.claude/skills/course-author/scripts/localize-lint.mjs";
 import { runCourse, runCourseStep, runLesson } from "./orchestrator.ts";
 import {
+  buildHandoffFromRun,
   buildPlannerState,
   completeCoursePhase,
   formatPlannerStateTable,
@@ -17,6 +18,7 @@ import {
   loadQueue,
   runQueuedCourses,
   saveQueue,
+  startCourseRun,
 } from "./planner.ts";
 import {
   loadProfile,
@@ -130,18 +132,21 @@ function printUsage(): void {
     `Corelia Course Manager (TypeScript CLI)
 Cách dùng: pnpm cm [--repo <path>] [--json] <command> ...
 
-[Planner — Nhận thức & Khởi tạo khóa]
-  plan [--no-refresh]                    Bảng nhận thức tổng hợp (map, catalog DB, phase, locale, next action)
-  rank                                   Xếp hạng proposal hợp lệ trong backlog
+[Planner — Đánh giá & Mở đơn khóa học]
+  plan [--no-refresh]                    Bảng nhận thức tổng hợp (catalog Prod, map cache, tiến độ, ưu tiên)
+  start <slug> [--kind K] [--entry E] [--lang L] [--targets T] [--scope S] [--force]
+                                         Mở đơn .course-runs/<slug>/order.json (tự tái sử dụng map nếu có)
+  rank                                   (Legacy) Xếp hạng proposal trong backlog.json
   queue list|add|remove|clear|init|run   Khởi tạo handoff & chạy hàng đợi đa khóa
 
-[Generator — Sản xuất, Dịch & Đóng phase]
+[Generator — Blueprint, Sản xuất, Dịch & Đóng phase (tự chứa trong .course-runs/<slug>/)]
+  build-handoff <slug>                   Bước 0c: Kiểm định map.json + blueprint.json -> sinh handoff.json
   run-step <slug> <step> [--dry-run]     Chạy Bước 1(brief), 2(research), 3(curriculum), 4(curriculum-review), 7(course-review)
   run-lesson <slug> <id> [--notes ...]   Chạy vòng Write -> Verify -> Review -> Patch (hoặc patch theo --notes)
   run-course <slug> [--limit N]          Chạy lần lượt các bài chưa đạt trong khóa
   languages <slug> [--primary L] [--targets ..] [--review-vi] Xem / bật-tắt ngôn ngữ khóa học
   localize <slug> [--locales vi,ja,...]  Bản địa hóa khóa sang các locale + review văn phong theo module
-  phase-done <slug>                      Kiểm 3 gate của phase hiện tại và đánh dấu xong trong backlog
+  phase-done <slug>                      Kiểm 3 gate của phase hiện tại và ghi phase-state.json (+ đồng bộ backlog nếu có)
   status [slug] [--lint] [--max-cycles N] Xem trạng thái các khóa trong .course-runs/
 
 [Debug & Cấu hình]
@@ -666,6 +671,94 @@ async function main(): Promise<void> {
       return;
     }
     console.log(formatPlannerStateTable(state));
+    return;
+  }
+
+  if (cmd === "start") {
+    let kind: string | undefined;
+    let entry: string | undefined;
+    let mapSlug: string | undefined;
+    let language: string | undefined;
+    let targets: "all" | "none" | string[] | undefined;
+    let scopeNote: string | undefined;
+    let force = false;
+    const positionals: string[] = [];
+
+    const parseTargetsVal = (raw: string): "all" | "none" | string[] => {
+      const trimmed = raw.trim();
+      if (!trimmed) throw new Error("Giá trị --targets không được rỗng (dùng all, none hoặc vi,ja,...)");
+      const lower = trimmed.toLowerCase();
+      if (lower === "all" || lower === "none") return lower;
+      const list = trimmed.split(",").map((s) => s.trim()).filter(Boolean);
+      if (list.length === 0) throw new Error("Danh sách --targets không hợp lệ");
+      return list;
+    };
+
+    for (let i = 0; i < subArgs.length; i++) {
+      const a = subArgs[i];
+      if (a === "--kind" && subArgs[i + 1]) kind = subArgs[++i];
+      else if (a.startsWith("--kind=")) kind = a.slice("--kind=".length);
+      else if (a === "--entry" && subArgs[i + 1]) entry = subArgs[++i];
+      else if (a.startsWith("--entry=")) entry = a.slice("--entry=".length);
+      else if (a === "--map" && subArgs[i + 1]) mapSlug = subArgs[++i];
+      else if (a.startsWith("--map=")) mapSlug = a.slice("--map=".length);
+      else if ((a === "--lang" || a === "--primary") && subArgs[i + 1]) language = subArgs[++i];
+      else if (a.startsWith("--lang=")) language = a.slice("--lang=".length);
+      else if (a.startsWith("--primary=")) language = a.slice("--primary=".length);
+      else if (a === "--targets" && subArgs[i + 1]) targets = parseTargetsVal(subArgs[++i]);
+      else if (a.startsWith("--targets=")) targets = parseTargetsVal(a.slice("--targets=".length));
+      else if (a === "--review-vi") {
+        language = "vi";
+        targets = "none";
+      } else if (a === "--scope" && subArgs[i + 1]) scopeNote = subArgs[++i];
+      else if (a.startsWith("--scope=")) scopeNote = a.slice("--scope=".length);
+      else if (a === "--force") force = true;
+      else if (a.startsWith("-")) {
+        throw new Error(
+          `Cờ không hợp lệ cho lệnh start: '${a}'. Chỉ hỗ trợ --kind, --entry, --map, --lang, --targets, --review-vi, --scope, --force`,
+        );
+      } else {
+        positionals.push(a);
+      }
+    }
+
+    if (positionals.length !== 1) {
+      throw new Error(
+        "Dùng: start <slug> [--kind <ecosystem|role|skill>] [--entry <Entry>] [--map <map>] [--lang <en|vi>] [--targets <all|none|vi,ja>] [--review-vi] [--scope <note>] [--force]",
+      );
+    }
+    const res = startCourseRun(repoRoot, positionals[0], {
+      kind,
+      entry,
+      map: mapSlug,
+      language,
+      targets,
+      scopeNote,
+      force,
+    });
+    if (json) {
+      console.log(JSON.stringify(res, null, 2));
+    } else {
+      console.log(
+        `[start] Đã mở khóa "${res.slug}" tại ${res.course_dir} (map=${res.map_slug}, reused=${res.map_reused}, lang=${res.order.language})`,
+      );
+      console.log(`  Tiếp theo: ${res.next_step}`);
+    }
+    return;
+  }
+
+  if (cmd === "build-handoff") {
+    const parsed = parseRunOpts(subArgs);
+    const [slug] = parsed.positionals;
+    if (!slug) throw new Error("Dùng: build-handoff <slug>");
+    const res = buildHandoffFromRun(repoRoot, slug);
+    if (json) {
+      console.log(JSON.stringify(res, null, 2));
+    } else {
+      console.log(
+        `[build-handoff] Đã sinh ${res.handoff_path} (map=${res.map_slug}, phases=${res.phases_total}, lang=${res.language ?? "default"})`,
+      );
+    }
     return;
   }
 

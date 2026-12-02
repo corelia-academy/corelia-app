@@ -31,6 +31,58 @@ function readJsonOptional(filePath: string): Record<string, unknown> | null {
   }
 }
 
+export interface CoursePhaseStateFile {
+  produced_phases: string[];
+  updated_on?: string;
+}
+
+export function readCoursePhaseStateFile(courseDir: string): CoursePhaseStateFile | null {
+  const statePath = path.join(courseDir, "phase-state.json");
+  const raw = readJsonOptional(statePath);
+  if (!raw || !Array.isArray(raw.produced_phases)) return null;
+  const produced = raw.produced_phases.filter(
+    (x): x is string => typeof x === "string" && x.trim().length > 0,
+  );
+  return {
+    produced_phases: produced,
+    ...(typeof raw.updated_on === "string" ? { updated_on: raw.updated_on } : {}),
+  };
+}
+
+export function writeCoursePhaseStateFile(
+  courseDir: string,
+  producedPhases: readonly string[],
+): string {
+  fs.mkdirSync(courseDir, { recursive: true });
+  const statePath = path.join(courseDir, "phase-state.json");
+  const payload: CoursePhaseStateFile = {
+    produced_phases: producedPhases.filter((x) => typeof x === "string" && x.trim().length > 0),
+    updated_on: new Date().toISOString().slice(0, 10),
+  };
+  fs.writeFileSync(statePath, `${JSON.stringify(payload, null, 2)}\n`, "utf8");
+  return statePath;
+}
+
+function readBacklogProgress(backlogPath: string, slug: string): string[] | null {
+  const backlog = readJsonOptional(backlogPath);
+  const proposals = Array.isArray(backlog?.proposals) ? backlog.proposals : [];
+  const proposal = proposals.find((p) => p && p.slug === slug);
+  if (!proposal) return null;
+  return Array.isArray(proposal.produced_phases)
+    ? proposal.produced_phases.filter(
+        (id: unknown): id is string => typeof id === "string" && id.trim().length > 0,
+      )
+    : [];
+}
+
+export function initializeCoursePhaseState(repoRoot: string, slug: string): string {
+  const courseDir = path.join(repoRoot, ".course-runs", slug);
+  const statePath = path.join(courseDir, "phase-state.json");
+  if (fs.existsSync(statePath)) return statePath;
+  const progress = readBacklogProgress(path.join(repoRoot, ".course-plan", "backlog.json"), slug);
+  return writeCoursePhaseStateFile(courseDir, progress ?? []);
+}
+
 export function resolveCoursePhaseState(repoRoot: string, slug: string): PhaseResolution {
   const courseDir = path.join(repoRoot, ".course-runs", slug);
   const handoff = readJsonOptional(path.join(courseDir, "handoff.json"));
@@ -57,30 +109,33 @@ export function resolveCoursePhaseState(repoRoot: string, slug: string): PhaseRe
     return { mode: "legacy" };
   }
 
-  const backlogPath = path.join(repoRoot, ".course-plan", "backlog.json");
-  const backlog = readJsonOptional(backlogPath);
-  const proposals = backlog && Array.isArray(backlog.proposals) ? backlog.proposals : [];
-  const proposal = proposals.find(
-    (p) => p && typeof p === "object" && (p as { slug?: unknown }).slug === slug,
-  ) as { produced_phases?: unknown } | undefined;
+  let producedPhases: string[];
+  const localPhaseState = readCoursePhaseStateFile(courseDir);
+  if (localPhaseState !== null) {
+    producedPhases = localPhaseState.produced_phases;
+  } else {
+    const backlogPath = path.join(repoRoot, ".course-plan", "backlog.json");
+    if (fs.existsSync(backlogPath)) {
+      const progress = readBacklogProgress(backlogPath, slug);
+      if (progress === null) {
+        return {
+          mode: "phased",
+          handoff,
+          phases,
+          produced_phases: [],
+          current_phase: null,
+          current_phase_index: -1,
+          is_last_phase: false,
+          all_done: false,
+          proposal_error: `Backlog không có đề xuất slug "${slug}" tại ${backlogPath}`,
+        };
+      }
 
-  if (!backlog || !proposal) {
-    return {
-      mode: "phased",
-      handoff,
-      phases,
-      produced_phases: [],
-      current_phase: null,
-      current_phase_index: -1,
-      is_last_phase: false,
-      all_done: false,
-      proposal_error: `Backlog không có đề xuất slug "${slug}" tại ${backlogPath}`,
-    };
+      producedPhases = progress;
+    } else {
+      producedPhases = [];
+    }
   }
-
-  const producedPhases = Array.isArray(proposal.produced_phases)
-    ? proposal.produced_phases.filter((x): x is string => typeof x === "string" && x.trim().length > 0)
-    : [];
   const producedSet = new Set(producedPhases);
   const currentIdx = phases.findIndex((p) => !producedSet.has(p.id));
 

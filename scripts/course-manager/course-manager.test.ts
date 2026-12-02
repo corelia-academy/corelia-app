@@ -56,15 +56,18 @@ import {
 import {
   mergeCurriculumPhases,
   mergeResearchPhases,
+  readCoursePhaseStateFile,
   resolveCoursePhaseState,
 } from "./phase.ts";
 import {
+  buildHandoffFromRun,
   buildPlannerState,
   completeCoursePhase,
   extractQueueSlugs,
   formatPlannerStateTable,
   initCourseRunFromBacklog,
   loadPlanReport,
+  startCourseRun,
 } from "./planner.ts";
 import {
   defaultAgentProfile,
@@ -9033,19 +9036,19 @@ test("buildPlannerState & pnpm cm plan: unified map/catalog/phase/locale awarene
     const solRow = state.rows[1];
     assert.equal(solRow.map_slug, "solana");
     assert.equal(solRow.map_status, "missing");
-    assert.equal(solRow.next_action, "build_map");
+    assert.equal(solRow.next_action, "start");
     assert.deepEqual(solRow.related_db_courses, [{ slug: "solana-bootcamp", published: 21, total: 205 }]);
 
     const md = formatPlannerStateTable(state);
     assert.match(md, /\| ai-engineer \| role \| approved \(2p\) \| ai-engineer \(chosen\) \| 1\/2 \(next: p2\) \| en \(1\/2 loc\) \| — \| continue_phase \|/);
-    assert.match(md, /\| solana \| ecosystem \| missing \| — \| — \| — \| solana-bootcamp \(21 pub\) \| build_map \|/);
+    assert.match(md, /\| solana \| ecosystem \| missing \| — \| — \| — \| solana-bootcamp \(21 pub\) \| start \|/);
 
     const cliPath = path.join(REPO_ROOT, "scripts/course-manager/cli.ts");
     const cliRes = spawnSync("node", [cliPath, "--repo", tmp, "--json", "plan"], { encoding: "utf8" });
     assert.equal(cliRes.status, 0, cliRes.stderr);
     const parsedCli = JSON.parse(cliRes.stdout) as { rows: Array<{ map_slug: string; next_action: string }> };
     assert.equal(parsedCli.rows[0].next_action, "continue_phase");
-    assert.equal(parsedCli.rows[1].next_action, "build_map");
+    assert.equal(parsedCli.rows[1].next_action, "start");
 
     // 2. Legacy brief without language falls back to "vi", and uncompared produced course makes buildPlannerState match decideNext -> "evaluate"
     fs.writeFileSync(
@@ -9113,6 +9116,402 @@ test("buildPlannerState & pnpm cm plan: unified map/catalog/phase/locale awarene
     assert.deepEqual(goRow?.related_db_courses, [{ slug: "go-concurrency", published: 8, total: 8 }]);
     const tokMd = formatPlannerStateTable(tokState);
     assert.match(tokMd, /solidity-developer \(37 pub\), ethereum-solidity-foundry \(1 local\)/);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+  }
+});
+
+test("cm start preserves completed phases when adopting a backlog-backed run", () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "cm-backlog-progress-"));
+  try {
+    const slug = "existing-course";
+    const courseDir = path.join(tmp, ".course-runs", slug);
+    const planDir = path.join(tmp, ".course-plan");
+    fs.mkdirSync(courseDir, { recursive: true });
+    fs.mkdirSync(planDir);
+    fs.writeFileSync(path.join(courseDir, "handoff.json"), JSON.stringify({
+      phases: [{ id: "first" }, { id: "second" }],
+    }));
+    fs.writeFileSync(path.join(planDir, "backlog.json"), JSON.stringify({
+      proposals: [{ slug, status: "chosen", produced_phases: ["first"] }],
+    }));
+    const before = resolveCoursePhaseState(tmp, slug);
+    assert.equal(before.mode === "phased" && before.current_phase?.id, "second");
+    startCourseRun(tmp, slug);
+    assert.deepEqual(resolveCoursePhaseState(tmp, slug), before);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("V2 clean 2-role flow (zero backlog.json): cm plan -> cm start -> build-handoff -> phase-state.json -> phase-done", () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "cm-v2-clean-"));
+  try {
+    const planDir = path.join(tmp, ".course-plan");
+    fs.mkdirSync(path.join(planDir, "paths"), { recursive: true });
+    fs.mkdirSync(path.join(tmp, "docs", "learn"), { recursive: true });
+    fs.mkdirSync(path.join(tmp, ".claude", "skills", "course-author"), { recursive: true });
+    fs.symlinkSync(
+      path.join(REPO_ROOT, ".claude", "skills", "course-author", "scripts"),
+      path.join(tmp, ".claude", "skills", "course-author", "scripts"),
+      "junction",
+    );
+
+    fs.copyFileSync(
+      path.join(REPO_ROOT, "docs", "learn", "learn-proposal.md"),
+      path.join(tmp, "docs", "learn", "learn-proposal.md"),
+    );
+    fs.writeFileSync(
+      path.join(planDir, "catalog-export.json"),
+      JSON.stringify({
+        exported_at: "2026-12-02T00:00:00Z",
+        courses: [
+          {
+            slug: "solana-bootcamp",
+            title: "Solana Bootcamp",
+            modules: [],
+            published_lessons: [{ title: "Intro" }],
+            lesson_counts: { total: 21, published: 21 },
+          },
+          {
+            slug: "rust-survival-kit",
+            title: "Rust Survival Kit",
+            modules: [],
+            published_lessons: [],
+            lesson_counts: { total: 0, published: 0 },
+          },
+        ],
+      }),
+    );
+
+    const makeApprovedMap = (slug: string, kind: string, entry: string) => ({
+      slug,
+      kind,
+      entry,
+      title: `Track ${entry}`,
+      goal: `Master ${entry} end to end.`,
+      status: "approved",
+      updated_on: "2026-12-02",
+      sources: [{ url: `https://example.com/${slug}`, quote: `${entry} official docs`, observed_on: "2026-12-02" }],
+      phases: [
+        {
+          id: "p1",
+          title: "Phase 1",
+          goal: "Build mental model for phase 1",
+          topics: [
+            {
+              id: "t1",
+              title: "Core Topic 1",
+              mark: "essential",
+              mental_model: "Core mental model 1",
+              app_use: ["Use in app"],
+              pitfalls: ["Pitfall 1"],
+              sources: ["https://example.com/1"],
+            },
+            {
+              id: "t1-opt",
+              title: "Optional Topic 1",
+              mark: "optional",
+              mental_model: "Optional model",
+              app_use: ["Optional use"],
+              pitfalls: ["Optional pitfall"],
+              sources: ["https://example.com/opt"],
+            },
+          ],
+        },
+        {
+          id: "p2",
+          title: "Phase 2",
+          goal: "Build mental model for phase 2",
+          topics: [
+            {
+              id: "t2",
+              title: "Core Topic 2",
+              mark: "essential",
+              mental_model: "Core mental model 2",
+              app_use: ["Use in app 2"],
+              pitfalls: ["Pitfall 2"],
+              sources: ["https://example.com/2"],
+            },
+          ],
+        },
+      ],
+    });
+
+    // Cached approved map only for ai-engineer; python has NO prebuilt map
+    fs.writeFileSync(
+      path.join(planDir, "paths", "ai-engineer.json"),
+      JSON.stringify(makeApprovedMap("ai-engineer", "role", "AI Engineer")),
+    );
+
+    // 1. ZERO backlog.json -> buildPlannerState works via DEFAULT_FOCUS_PATHS (22 tracks)
+    assert.equal(fs.existsSync(path.join(planDir, "backlog.json")), false);
+    const state0 = buildPlannerState(tmp);
+    assert.equal(state0.focus_count, 22);
+    assert.equal(state0.catalog_export_status, "fresh");
+    assert.equal(state0.rows.length, 22);
+    const pyRow0 = state0.rows.find((r) => r.map_slug === "python");
+    const aiRow0 = state0.rows.find((r) => r.map_slug === "ai-engineer");
+    const solRow0 = state0.rows.find((r) => r.map_slug === "solana");
+    const rustRow0 = state0.rows.find((r) => r.map_slug === "rust");
+    assert.equal(aiRow0?.map_status, "approved");
+    assert.equal(aiRow0?.next_action, "start");
+    assert.equal(pyRow0?.map_status, "missing");
+    assert.equal(pyRow0?.next_action, "start");
+    assert.equal(solRow0?.next_action, "start");
+    assert.equal(rustRow0?.related_db_courses.length, 0);
+    // Uncovered tracks (including python with missing map!) must rank ahead of Prod-covered solana
+    const pyIdx0 = state0.rows.findIndex((r) => r.map_slug === "python");
+    const solIdx0 = state0.rows.findIndex((r) => r.map_slug === "solana");
+    assert.ok(pyIdx0 >= 0 && solIdx0 > pyIdx0);
+
+    // 2. cm start ai-engineer -> auto-reuses cached approved map
+    const aiStart = startCourseRun(tmp, "ai-engineer");
+    assert.equal(aiStart.map_reused, true);
+    assert.ok(fs.existsSync(path.join(tmp, ".course-runs", "ai-engineer", "map.json")));
+    assert.ok(fs.existsSync(path.join(tmp, ".course-runs", "ai-engineer", "order.json")));
+    assert.deepEqual(readCoursePhaseStateFile(path.join(tmp, ".course-runs", "ai-engineer"))?.produced_phases, []);
+
+    // 3. cm start python --review-vi (via CLI) -> no cached map, sets language=vi & target_locales=[]
+    const cliPath = path.join(REPO_ROOT, "scripts/course-manager/cli.ts");
+    const startCli = spawnSync(
+      "node",
+      [cliPath, "--repo", tmp, "--json", "start", "python", "--review-vi", "--scope", "Focus on backend Python"],
+      { encoding: "utf8" },
+    );
+    assert.equal(startCli.status, 0, startCli.stderr);
+    const pyStart = JSON.parse(startCli.stdout) as {
+      map_reused: boolean;
+      order: { kind: string; entry: string; language: string; target_locales: string[]; scope_note: string };
+    };
+    assert.equal(pyStart.map_reused, false);
+    assert.equal(pyStart.order.kind, "skill");
+    assert.equal(pyStart.order.entry, "Python");
+    assert.equal(pyStart.order.language, "vi");
+    assert.deepEqual(pyStart.order.target_locales, []);
+    assert.equal(pyStart.order.scope_note, "Focus on backend Python");
+
+    // Planner now elevates active blueprint runs to top
+    const state1 = buildPlannerState(tmp);
+    const pyRow1 = state1.rows.find((r) => r.map_slug === "python");
+    assert.equal(pyRow1?.next_action, "blueprint");
+    assert.equal(pyRow1?.primary_locale, "vi");
+    assert.deepEqual(pyRow1?.target_locales, []);
+
+    // 4. Generator Step 0: build-handoff rejects missing map / draft map / essential out_of_scope
+    const pyDir = path.join(tmp, ".course-runs", "python");
+    assert.throws(() => buildHandoffFromRun(tmp, "python"), /Thiếu file map/);
+
+    const draftPyMap = { ...makeApprovedMap("python", "skill", "Python"), status: "draft" };
+    fs.writeFileSync(path.join(pyDir, "map.json"), JSON.stringify(draftPyMap));
+    assert.throws(() => buildHandoffFromRun(tmp, "python"), /chưa được duyệt/);
+
+    // Approve map.json inside .course-runs/python/ (NOT in .course-plan/paths/)
+    fs.writeFileSync(
+      path.join(pyDir, "map.json"),
+      JSON.stringify(makeApprovedMap("python", "skill", "Python")),
+    );
+
+    // Essential topic in out_of_scope must fail
+    fs.writeFileSync(
+      path.join(pyDir, "blueprint.json"),
+      JSON.stringify({
+        title: "Python Core",
+        audience: "Developers",
+        level: "beginner",
+        promise: "Build Python apps.",
+        final_product: "CLI app",
+        out_of_scope: [{ topic_id: "t1", reason: "Try to skip essential" }],
+      }),
+    );
+    assert.throws(() => buildHandoffFromRun(tmp, "python"), /essential/);
+
+    // Valid compact blueprint (inherits language=vi & target_locales=[] from order.json!)
+    fs.writeFileSync(
+      path.join(pyDir, "blueprint.json"),
+      JSON.stringify({
+        title: "Python Core",
+        audience: "Developers",
+        level: "beginner",
+        promise: "Build Python apps.",
+        final_product: "CLI app",
+        differentiation: "Mechanism-first Python",
+        corelia_hook: "Corelia sandbox",
+        out_of_scope: [{ topic_id: "t1-opt", reason: "Deferred optional topic" }],
+      }),
+    );
+    const bhCli = spawnSync("node", [cliPath, "--repo", tmp, "--json", "build-handoff", "python"], {
+      encoding: "utf8",
+    });
+    assert.equal(bhCli.status, 0, bhCli.stderr);
+    const bhRes = JSON.parse(bhCli.stdout) as {
+      phases_total: number;
+      language: string;
+      target_locales: string[];
+    };
+    assert.equal(bhRes.phases_total, 2);
+    assert.equal(bhRes.language, "vi");
+    assert.deepEqual(bhRes.target_locales, []);
+
+    const generatedHandoff = JSON.parse(fs.readFileSync(path.join(pyDir, "handoff.json"), "utf8")) as {
+      slug: string;
+      language: string;
+      target_locales: string[];
+      phases: Array<{ id: string; topics: Array<{ id: string }> }>;
+    };
+    assert.equal(generatedHandoff.slug, "python");
+    assert.equal(generatedHandoff.language, "vi");
+    assert.deepEqual(generatedHandoff.target_locales, []);
+    assert.deepEqual(generatedHandoff.phases[0].topics.map((t) => t.id), ["t1"]);
+
+    // Planner now sees python as continue_phase (still ZERO backlog.json!)
+    assert.equal(fs.existsSync(path.join(planDir, "backlog.json")), false);
+    const state2 = buildPlannerState(tmp);
+    const pyRow2 = state2.rows.find((r) => r.map_slug === "python");
+    assert.equal(pyRow2?.next_action, "continue_phase");
+    assert.equal(pyRow2?.map_status, "approved");
+    assert.equal(pyRow2?.phases_done, 0);
+    assert.equal(pyRow2?.phases_total, 2);
+
+    // 5. Phase progression via phase-state.json WITHOUT backlog.json!
+    fs.mkdirSync(path.join(pyDir, "curriculum"), { recursive: true });
+    fs.mkdirSync(path.join(pyDir, "lessons"), { recursive: true });
+    fs.mkdirSync(path.join(pyDir, "reviews"), { recursive: true });
+    fs.writeFileSync(
+      path.join(pyDir, "brief.json"),
+      JSON.stringify({ slug: "python", title: "Python Core", language: "vi", target_locales: [], code_language: null }),
+    );
+    fs.writeFileSync(
+      path.join(pyDir, "curriculum", "p1.json"),
+      JSON.stringify({
+        outcomes: [{ outcome_id: "O1", text: "Do P1", check_lesson_ids: ["L1-1"] }],
+        modules: [{ module_id: "M1", title: "Cơ chế thực thi", lessons: [{ lesson_id: "L1-1", title: "Cách Python chạy mã", type: "article" }] }],
+      }),
+    );
+    fs.writeFileSync(
+      path.join(pyDir, "curriculum.json"),
+      JSON.stringify({
+        outcomes: [{ outcome_id: "O1", text: "Do P1", check_lesson_ids: ["L1-1"] }],
+        modules: [{ module_id: "M1", phase_id: "p1", title: "Cơ chế thực thi", lessons: [{ lesson_id: "L1-1", title: "Cách Python chạy mã", type: "article" }] }],
+      }),
+    );
+    fs.writeFileSync(
+      path.join(pyDir, "lessons", "L1-1.json"),
+      JSON.stringify({ lesson_id: "L1-1", title: "Cách Python chạy mã", article: { description_markdown: "## Cơ chế\nNội dung bài học rõ ràng." } }),
+    );
+    const currRevChecks = [
+      "alignment",
+      "outcome_coverage",
+      "learning_flow",
+      "practice_and_feedback",
+      "review_and_application",
+      "final_assignment",
+      "sources_by_topic",
+      "platform_formats",
+    ].map((criterion) => ({ criterion, result: "ok", basis: "đạt trong phase", refs: ["M1"] }));
+    const lessonRev = makePassReview("article");
+    const courseRevChecks = [
+      "terminology_consistency",
+      "concept_order",
+      "outcome_coverage",
+      "contradictions",
+      "tone_and_level",
+      "frame_consistency",
+    ].map((criterion) => ({ criterion, result: "ok", basis: "đạt trong phase", refs: ["M1"] }));
+
+    fs.writeFileSync(
+      path.join(pyDir, "reviews", "curriculum.p1.json"),
+      JSON.stringify({ verdict: "pass", checks: currRevChecks, issues: [], needs_research: [] }),
+    );
+    fs.writeFileSync(path.join(pyDir, "reviews", "L1-1.json"), JSON.stringify(lessonRev));
+    fs.writeFileSync(
+      path.join(pyDir, "reviews", "course.p1.json"),
+      JSON.stringify({ verdict: "pass", checks: courseRevChecks, issues: [] }),
+    );
+
+    const pd1 = completeCoursePhase(tmp, "python");
+    assert.equal(pd1.ok, true, pd1.missing_gates.join("; "));
+    assert.equal(pd1.phase_id, "p1");
+    assert.equal(pd1.next_phase?.id, "p2");
+    assert.equal(pd1.all_done, false);
+    assert.deepEqual(readCoursePhaseStateFile(pyDir)?.produced_phases, ["p1"]);
+
+    // Verify course-status-lib.mjs reads phase-state.json cleanly without backlog.json
+    const stAfterP1 = getCourseStatus(pyDir, { repoRoot: tmp, runLint: false });
+    assert.equal(stAfterP1.phase?.current_phase?.id, "p2");
+    assert.equal(stAfterP1.phase?.phases_done, 1);
+
+    // Editing the planning map does not change the phases in the active handoff.
+    const mapPath = path.join(pyDir, "map.json");
+    const savedMap = fs.readFileSync(mapPath, "utf8");
+    const editedMap = JSON.parse(savedMap);
+    editedMap.phases.pop();
+    fs.writeFileSync(mapPath, JSON.stringify(editedMap));
+    const activeRow = buildPlannerState(tmp).rows.find((row) => row.map_slug === "python");
+    assert.equal(activeRow?.next_action, "continue_phase");
+    assert.equal(activeRow?.next_phase?.id, "p2");
+    fs.writeFileSync(mapPath, savedMap);
+
+    // Complete p2 -> all_done -> Planner shows "done" (since target_locales: [])
+    fs.writeFileSync(
+      path.join(pyDir, "curriculum", "p2.json"),
+      JSON.stringify({
+        outcomes: [{ outcome_id: "O2", text: "Do P2", check_lesson_ids: ["L2-1"] }],
+        modules: [{ module_id: "M2", title: "Kiểm thử ứng dụng", lessons: [{ lesson_id: "L2-1", title: "Viết kiểm thử đơn vị", type: "article" }] }],
+      }),
+    );
+    fs.writeFileSync(
+      path.join(pyDir, "curriculum.json"),
+      JSON.stringify({
+        outcomes: [
+          { outcome_id: "O1", text: "Do P1", check_lesson_ids: ["L1-1"] },
+          { outcome_id: "O2", text: "Do P2", check_lesson_ids: ["L2-1"] },
+        ],
+        modules: [
+          { module_id: "M1", phase_id: "p1", title: "Cơ chế thực thi", lessons: [{ lesson_id: "L1-1", title: "Cách Python chạy mã", type: "article" }] },
+          { module_id: "M2", phase_id: "p2", title: "Kiểm thử ứng dụng", lessons: [{ lesson_id: "L2-1", title: "Viết kiểm thử đơn vị", type: "article" }] },
+        ],
+      }),
+    );
+    fs.writeFileSync(
+      path.join(pyDir, "lessons", "L2-1.json"),
+      JSON.stringify({ lesson_id: "L2-1", title: "Viết kiểm thử đơn vị", article: { description_markdown: "## Kiểm thử\nNội dung tổng hợp." } }),
+    );
+    fs.writeFileSync(
+      path.join(pyDir, "reviews", "curriculum.p2.json"),
+      JSON.stringify({ verdict: "pass", checks: currRevChecks, issues: [], needs_research: [] }),
+    );
+    fs.writeFileSync(path.join(pyDir, "reviews", "L2-1.json"), JSON.stringify(lessonRev));
+    fs.writeFileSync(
+      path.join(pyDir, "reviews", "course.p2.json"),
+      JSON.stringify({ verdict: "pass", checks: courseRevChecks, issues: [] }),
+    );
+
+    const pd2 = completeCoursePhase(tmp, "python");
+    assert.equal(pd2.ok, true, pd2.missing_gates.join("; "));
+    assert.equal(pd2.phase_id, "p2");
+    assert.equal(pd2.all_done, true);
+    assert.deepEqual(readCoursePhaseStateFile(pyDir)?.produced_phases, ["p1", "p2"]);
+
+    const resolvedFinal = resolveCoursePhaseState(tmp, "python");
+    assert.equal(resolvedFinal.mode, "phased");
+    if (resolvedFinal.mode === "phased") {
+      assert.equal(resolvedFinal.all_done, true);
+      assert.equal(resolvedFinal.proposal_error, null);
+    }
+
+    const stateDone = buildPlannerState(tmp);
+    const pyRowDone = stateDone.rows.find((r) => r.map_slug === "python");
+    assert.equal(pyRowDone?.next_action, "done");
+    assert.equal(pyRowDone?.phases_done, 2);
+    assert.equal(pyRowDone?.phases_total, 2);
+    // Imported progress may already include a phase later in the handoff.
+    fs.writeFileSync(path.join(pyDir, "phase-state.json"), JSON.stringify({ produced_phases: ["p2"] }));
+    const remaining = completeCoursePhase(tmp, "python");
+    assert.equal(remaining.ok, true, remaining.missing_gates.join("; "));
+    assert.equal(remaining.all_done, true);
+    assert.equal(remaining.next_phase, null);
+    assert.equal(fs.existsSync(path.join(planDir, "backlog.json")), false);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }

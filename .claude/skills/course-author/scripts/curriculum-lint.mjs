@@ -522,16 +522,27 @@ export function lintCurriculum(courseDir, options = {}) {
 
   let producedPhases = options.producedPhases ?? null;
   if (!producedPhases && !options.currentPhaseId && handoff && Array.isArray(handoff.phases) && handoff.phases.length > 0) {
-    const backlogFile = options.backlogPath ?? path.resolve(dir, "..", "..", ".course-plan", "backlog.json");
-    if (fs.existsSync(backlogFile)) {
+    const phaseStateFile = path.join(dir, "phase-state.json");
+    if (fs.existsSync(phaseStateFile)) {
       try {
-        const backlog = JSON.parse(fs.readFileSync(backlogFile, "utf8"));
-        const targetSlug = (typeof handoff.slug === "string" && handoff.slug.trim()) || path.basename(dir);
-        const prop = (backlog?.proposals ?? []).find((p) => p?.slug === targetSlug);
-        if (prop && Array.isArray(prop.produced_phases)) {
-          producedPhases = prop.produced_phases;
+        const ps = JSON.parse(fs.readFileSync(phaseStateFile, "utf8"));
+        if (ps && Array.isArray(ps.produced_phases)) {
+          producedPhases = ps.produced_phases;
         }
       } catch {}
+    }
+    if (!producedPhases) {
+      const backlogFile = options.backlogPath ?? path.resolve(dir, "..", "..", ".course-plan", "backlog.json");
+      if (fs.existsSync(backlogFile)) {
+        try {
+          const backlog = JSON.parse(fs.readFileSync(backlogFile, "utf8"));
+          const targetSlug = (typeof handoff.slug === "string" && handoff.slug.trim()) || path.basename(dir);
+          const prop = (backlog?.proposals ?? []).find((p) => p?.slug === targetSlug);
+          if (prop && Array.isArray(prop.produced_phases)) {
+            producedPhases = prop.produced_phases;
+          }
+        } catch {}
+      }
     }
   }
 

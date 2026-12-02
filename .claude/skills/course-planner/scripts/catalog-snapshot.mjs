@@ -312,7 +312,19 @@ export function takeCatalogSnapshot(repoRoot = ".", options = {}) {
       const mapSlug = typeof handoff?.map === "string" && handoff.map.trim() ? handoff.map.trim() : null;
       const handoffPhases = Array.isArray(handoff?.phases) ? handoff.phases : [];
       const phasesTotal = handoffPhases.length;
-      const doneList = backlogPhasesBySlug.get(canonicalSlug) || backlogPhasesBySlug.get(folderName) || [];
+      let doneList = null;
+      const phaseStateFile = path.join(runDir, "phase-state.json");
+      if (fs.existsSync(phaseStateFile)) {
+        try {
+          const ps = parseJsonFile(phaseStateFile);
+          if (ps && Array.isArray(ps.produced_phases)) {
+            doneList = ps.produced_phases.filter((x) => typeof x === "string" && x.trim());
+          }
+        } catch {}
+      }
+      if (!doneList) {
+        doneList = backlogPhasesBySlug.get(canonicalSlug) || backlogPhasesBySlug.get(folderName) || [];
+      }
       const phaseIdSet = new Set(handoffPhases.map((p) => p?.id).filter(Boolean));
       const phasesDone = phasesTotal > 0 ? doneList.filter((id) => phaseIdSet.has(id)).length : 0;
 

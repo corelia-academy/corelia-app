@@ -360,6 +360,8 @@ export type PlannerMapStatus =
   | "approved";
 
 export type PlannerNextAction =
+  | "start"
+  | "blueprint"
   | "build_map"
   | "fix_map"
   | "propose"
@@ -368,6 +370,40 @@ export type PlannerNextAction =
   | "continue_phase"
   | "localize"
   | "done";
+
+export interface CourseOrder {
+  slug: string;
+  map: string;
+  kind: string | null;
+  entry: string | null;
+  language: string;
+  target_locales: string[] | null;
+  scope_note: string | null;
+  related_prod_courses: PlannerRelatedDbCourse[];
+  created_on: string;
+}
+
+export interface StartCourseOutcome {
+  slug: string;
+  map_slug: string;
+  course_dir: string;
+  order_path: string;
+  phase_state_path: string;
+  map_path: string | null;
+  map_reused: boolean;
+  order: CourseOrder;
+  next_step: string;
+}
+
+export interface BuildHandoffOutcome {
+  slug: string;
+  map_slug: string;
+  handoff_path: string;
+  phase_state_path: string;
+  phases_total: number;
+  language: string | null;
+  target_locales: string[] | null;
+}
 
 export interface PlannerRelatedDbCourse {
   slug: string;

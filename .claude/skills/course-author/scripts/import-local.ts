@@ -977,25 +977,33 @@ const fetchInstructor = async () => {
 };
 
 if (isPhasedMode) {
-  const repoRoot = path.resolve(targetDir, "..", "..");
-  const backlogFile = path.join(repoRoot, ".course-plan", "backlog.json");
-  let backlogData: { proposals?: Array<Record<string, unknown>> };
-  try {
-    backlogData = JSON.parse(await Deno.readTextFile(backlogFile)) as {
-      proposals?: Array<Record<string, unknown>>;
-    };
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    throw new Error(`Không đọc được backlog tại ${backlogFile}: ${msg}`);
+  let producedPhases: string[];
+  const localPhaseState = await readOptional("phase-state.json");
+  if (localPhaseState && Array.isArray(localPhaseState.produced_phases)) {
+    producedPhases = (localPhaseState.produced_phases as unknown[]).filter(
+      (x): x is string => typeof x === "string" && x.trim().length > 0,
+    );
+  } else {
+    const repoRoot = path.resolve(targetDir, "..", "..");
+    const backlogFile = path.join(repoRoot, ".course-plan", "backlog.json");
+    let backlogData: { proposals?: Array<Record<string, unknown>> };
+    try {
+      backlogData = JSON.parse(await Deno.readTextFile(backlogFile)) as {
+        proposals?: Array<Record<string, unknown>>;
+      };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      throw new Error(`Không đọc được phase-state.json hoặc backlog tại ${backlogFile}: ${msg}`);
+    }
+    const targetSlug = (typeof handoff?.slug === "string" && handoff.slug.trim()) || String(brief.slug);
+    const proposal = (backlogData?.proposals ?? []).find((p) => p?.slug === targetSlug);
+    if (!proposal) {
+      throw new Error(`Backlog không có đề xuất slug "${targetSlug}"`);
+    }
+    producedPhases = Array.isArray(proposal.produced_phases)
+      ? (proposal.produced_phases as string[])
+      : [];
   }
-  const targetSlug = (typeof handoff?.slug === "string" && handoff.slug.trim()) || String(brief.slug);
-  const proposal = (backlogData?.proposals ?? []).find((p) => p?.slug === targetSlug);
-  if (!proposal) {
-    throw new Error(`Backlog không có đề xuất slug "${targetSlug}"`);
-  }
-  const producedPhases: string[] = Array.isArray(proposal.produced_phases)
-    ? (proposal.produced_phases as string[])
-    : [];
 
   const outcomesByPhase: Record<string, unknown[]> = {};
   for (const pid of producedPhases) {

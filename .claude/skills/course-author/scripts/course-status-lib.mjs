@@ -94,6 +94,24 @@ function resolvePhaseStateLocal(dir, slug, repoRoot, providedPhase) {
     return { mode: "legacy" };
   }
 
+  const phaseStatePath = path.join(dir, "phase-state.json");
+  const phaseStateDoc = readJsonOptional(phaseStatePath);
+  if (phaseStateDoc && Array.isArray(phaseStateDoc.produced_phases)) {
+    const producedPhases = phaseStateDoc.produced_phases.filter(
+      (x) => typeof x === "string" && x.trim().length > 0,
+    );
+    const producedSet = new Set(producedPhases);
+    const currentPhase = phases.find((p) => !producedSet.has(p.id)) ?? null;
+    return {
+      mode: "phased",
+      phases,
+      produced_phases: producedPhases,
+      current_phase: currentPhase,
+      all_done: currentPhase === null,
+      proposal_error: null,
+    };
+  }
+
   const backlogPath = repoRoot ? path.join(repoRoot, ".course-plan", "backlog.json") : null;
   if (backlogPath && fs.existsSync(backlogPath)) {
     const backlog = readJsonOptional(backlogPath);

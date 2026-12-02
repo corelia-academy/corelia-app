@@ -627,7 +627,16 @@ function lintCurriculumInStagingDir(
       fs.mkdirSync(path.join(stageRoot, ".course-plan"), { recursive: true });
       fs.copyFileSync(backlogSrc, path.join(stageRoot, ".course-plan", "backlog.json"));
     }
-    for (const rel of ["brief.json", "research.json", "handoff.json", "metadata.json", "final_assignment.json", "frame.md"]) {
+    for (const rel of [
+      "brief.json",
+      "research.json",
+      "handoff.json",
+      "phase-state.json",
+      "map.json",
+      "metadata.json",
+      "final_assignment.json",
+      "frame.md",
+    ]) {
       const src = path.join(courseDir, rel);
       if (fs.existsSync(src)) {
         fs.copyFileSync(src, path.join(stageCourseDir, rel));
