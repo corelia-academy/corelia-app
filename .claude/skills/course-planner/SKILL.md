@@ -26,62 +26,41 @@ Tất cả dữ liệu được lưu trong thư mục `.course-plan/` ở gốc 
 
 ---
 
-## Trình tự Điều phối (Coordinator Workflow)
+## Trình tự Điều phối (Coordinator Workflow — Vai Planner)
 
-Coordinator thực hiện tuần tự các bước sau. Mỗi lần chạy dừng đúng một lần: Human chọn một dòng trong bảng rank. Sau đó coordinator tự động thực hiện liên tục các bước tiếp theo mà không dừng giữa chừng khi có handoff.
+Pipeline tách thành 2 vai: **Planner** (`course-planner`, nhận thức & chốt `handoff.json`) và **Generator** (`course-author`, sản xuất nội dung & xuất bản). Coordinator thực hiện tuần tự các bước sau. Mỗi lần chạy dừng đúng một lần: Human chọn một dòng trong bảng trạng thái. Sau đó coordinator tự động thực hiện liên tục các bước tiếp theo mà không dừng giữa chừng khi có handoff.
 
-### Bước 1: Làm mới và Snapshot Catalog
-1. Làm mới dữ liệu catalog từ DB local (chỉ đọc):
+### Bước 1: Đồng bộ DB và Lấy Bảng Nhận thức Duy nhất (`pnpm cm plan`)
+1. *(Khi local DB đang chạy và cần làm mới export từ Postgres)* chạy chỉ đọc:
 ```bash
 node .claude/skills/course-planner/scripts/export-catalog.mjs
 ```
-Script chạy `export-catalog.sql` qua container `supabase_db_corelia-app` và ghi vào `.course-plan/catalog-export.json`. Nếu container không chạy hoặc lệnh lỗi, script giữ nguyên file export cũ và phát cảnh báo.
-
-2. Chạy script chụp snapshot:
+2. Chạy **1 lệnh nhận thức tổng hợp** (tự động chụp lại `catalog.json`, lint toàn bộ map & backlog, ghép tiến độ phase/locale trong `.course-runs/` và khóa đã publish trong DB theo từng mục `focus.paths`):
 ```bash
-node .claude/skills/course-planner/scripts/catalog-snapshot.mjs
+pnpm cm plan
 ```
-Script quét toàn bộ thư mục `.course-runs/*/` và `.course-plan/catalog-export.json` để cập nhật `.course-plan/catalog.json`.
+Agent **không cần** gọi rời từng script `catalog-snapshot.mjs` → `plan-lint.mjs` → `rank.mjs`; đọc trực tiếp cột `Map Status`, `Related DB Courses`, `Next Action` từ `pnpm cm plan`.
 
-### Bước 2: Kiểm tra và Dựng Skill Map Focus (AC-06)
-1. Đọc trường `focus` trong `.course-plan/backlog.json` (`focus.paths` hoặc `focus.path` cũ).
-2. Nếu có `focus.paths`:
-   - Xác định danh sách các map còn thiếu file `.course-plan/paths/<map-slug>.json` (hoặc map legacy cần dựng lại theo schema `phases`/`topics`).
-   - **Dựng tối đa 3 map còn thiếu mỗi lần chạy** theo đúng thứ tự trong danh sách:
-     - Với mỗi map cần dựng (tối đa 3 map):
-       - Chạy role `roles/01-path.md` để nghiên cứu tài liệu chính thức/roadmap và dựng map theo schema `phases[]` → `topics[]` (ban đầu ở `status: "draft"`).
-       - Coordinator chạy kiểm tra tự động:
-         1. `node .claude/skills/course-planner/scripts/plan-lint.mjs .course-plan/paths/<map-slug>.json`
-         2. `node .claude/skills/course-planner/scripts/evidence-check.mjs .course-plan/paths/<map-slug>.json` (kiểm cả `sources` cấp map lẫn `phases[].topics[].sources[]`)
-       - Nếu cả hai kiểm tra đạt: Coordinator tự động đặt `status: "approved"`.
-       - Nếu không đạt sau 2 lần sửa: giữ `draft` và ghi lỗi vào báo cáo.
-   - Các map còn thiếu tiếp theo vượt quá trần 3 map được ghi nhận vào báo cáo phiên để tiếp tục xử lý ở lần chạy sau.
-3. Với các map đã có sẵn:
-   - Nếu `status === "approved"` và đạt `plan-lint.mjs`: tái sử dụng, không sinh lại.
-   - Nếu `status === "draft"` có sẵn: coordinator không tự duyệt và báo giữ lại.
+### Bước 2: Dựng Skill Map còn thiếu / legacy (khi `Next Action` là `build_map` hoặc `fix_map`)
+1. Đọc danh sách các map ở trạng thái `missing`, `legacy`, `draft` hoặc `invalid` từ `pnpm cm plan` (tối đa **3 map mỗi lần chạy** theo thứ tự `focus.paths`):
+   - Chạy role `roles/01-path.md` để nghiên cứu tài liệu chính thức/roadmap và dựng `.course-plan/paths/<map-slug>.json` theo schema `phases[]` → `topics[]` (ban đầu ở `status: "draft"`).
+   - Chạy kiểm tra tự động:
+     1. `node .claude/skills/course-planner/scripts/plan-lint.mjs .course-plan/paths/<map-slug>.json`
+     2. `node .claude/skills/course-planner/scripts/evidence-check.mjs .course-plan/paths/<map-slug>.json`
+   - Nếu cả hai đạt: Coordinator tự đặt `status: "approved"`. Nếu fail sau 2 lần sửa: giữ `draft` và báo lỗi.
+2. Các map đã `approved` và đạt `plan-lint.mjs` được tái sử dụng.
 
-### Bước 3: Tạo Proposal, Kiểm tra Backlog và Xếp hạng
-Khi Human chỉ định một khóa cụ thể (slug): đi thẳng Bước 4 với dòng đó (`next.mjs --only <slug>`); không chạm các đề xuất `open`/`chosen` khác (khóa khác có thể đang được app khác sản xuất, xem mục Chạy song song nhiều app).
+### Bước 3: Tạo Proposal & Trình bảng chọn cho Human
+Khi Human chỉ định một khóa cụ thể (slug): đi thẳng Bước 4 với dòng đó (`next.mjs --only <slug>`); không chạm các đề xuất `open`/`chosen` khác.
 
 Khi Human chưa chỉ định khóa:
-1. Kiểm tra nếu `.course-plan/backlog.json` đã có đề xuất ở `status === "chosen"`: tiếp tục với đề xuất đó, không chọn mới.
-2. Với mỗi map thuộc `focus.paths` đã `approved` (và đạt `plan-lint.mjs`) nhưng chưa có đề xuất nào khác `rejected`: tạo đề xuất `open` bằng script (không tự gõ tay vào `backlog.json`):
+1. Nếu `pnpm cm plan` đã có đề xuất `status === "chosen"` (`evaluate` / `continue_phase`): tiếp tục với đề xuất đó, không chọn mới.
+2. Với mỗi map có `Next Action === "propose"` (đã `approved` nhưng chưa có đề xuất), tạo đề xuất `open` bằng script:
    ```bash
    node .claude/skills/course-planner/scripts/plan-update.mjs propose <map>
    ```
-   (Nếu còn đề xuất `open` định dạng cũ từ trước, báo Human xác nhận loại bằng `plan-update.mjs status <slug> rejected --reason "đề xuất định dạng cũ"` hoặc giữ lại để Human xử lý).
-3. Chạy kiểm tra lint cho backlog và map:
-   ```bash
-   node .claude/skills/course-planner/scripts/plan-lint.mjs .
-   ```
-4. Chạy script xếp hạng:
-   ```bash
-   node .claude/skills/course-planner/scripts/rank.mjs .course-plan/backlog.json --table
-   ```
-   Script lọc các proposal `open`/`chosen` thuộc `focus.paths`, xác định tính hợp lệ (`map approved`, đạt `plan-lint`, còn phase chưa sản xuất), xếp `eligible` trước → `priority` tăng dần → thứ tự `focus.paths`, và báo tool thiếu của phase kế tiếp ở cột cảnh báo (không chặn `eligible`).
-5. **Trình Human và DỪNG:**
-   In nguyên văn output của `rank.mjs --table`, kèm gợi ý chọn hàng `rank 1` và các cảnh báo môi trường (nếu có).
-   **DỪNG LẠI TẠI ĐÂY:** Chờ Human chọn một đề xuất (mỗi lần chạy dừng đúng một lần).
+3. Chạy lại `pnpm cm plan` (hoặc `node .claude/skills/course-planner/scripts/rank.mjs .course-plan/backlog.json --table` khi cần bảng xếp hạng ưu tiên) để trình Human.
+4. **Trình Human và DỪNG:** Render trực tiếp bảng trạng thái dạng Markdown chuẩn ngay trong nội dung trả lời cho Human (tuyệt đối không bọc bảng trong fenced code block như text/markdown để GUI app hiển thị thành bảng), giữ đủ mọi dòng/cột kèm cảnh báo môi trường (nếu có), rồi dừng chờ Human chọn một đề xuất.
 
 ### Bước 4: Tiếp nhận Lựa chọn của Human
 Sau khi Human chốt lựa chọn:
@@ -93,7 +72,7 @@ Sau khi Human chốt lựa chọn:
 ### Bước 5: Đánh giá Candidate (`roles/02-candidate.md`)
 Gọi role `roles/02-candidate.md` tạo/cập nhật `.course-plan/evaluations/<slug>.json`:
 - Thẩm định `catalog` (`verdict`, `compared_published_counts`, `draft_lessons_ignored`), `feasibility`, `evidence`, `catalog_courses`.
-- Chuẩn bị `handoff` gồm `title`, `audience`, `level`, `promise`, `final_product`, `differentiation`, `corelia_hook`, `out_of_scope` (chỉ được phép đưa topic `optional`).
+- Chuẩn bị `handoff` gồm `title`, `language` *(tùy chọn: `"en"` mặc định sản xuất hoặc `"vi"` nếu review tiếng Việt)*, `target_locales` *(tùy chọn: `[]` khi tắt dịch)*, `audience`, `level`, `promise`, `final_product`, `differentiation`, `corelia_hook`, `out_of_scope` (chỉ được phép đưa topic `optional`).
 - Chạy `node .claude/skills/course-planner/scripts/plan-lint.mjs .course-plan/evaluations/<slug>.json` và `node .claude/skills/course-planner/scripts/evidence-check.mjs .course-plan/evaluations/<slug>.json`. Nếu lỗi, role sửa tối đa 2 lần.
 
 ### Bước 6: Tính toán Quyết định (`next.mjs --only <slug>`)

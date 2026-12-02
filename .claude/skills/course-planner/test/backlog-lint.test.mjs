@@ -243,3 +243,36 @@ test("backlog-lint: P-07 & V-13 - kiểm tra exact entry trong learn-proposal.md
   assert.ok(res.problems.some((p) => p.includes("không tồn tại trong mục")));
   assert.ok(res.problems.some((p) => p.includes("không khớp với focus")));
 });
+
+test("backlog-lint: chosen khớp catalog state=in_production thì đạt, còn produced/in_catalog hoặc open vẫn bị chặn", () => {
+  const mapsBySlug = makeMaps();
+  const catInProd = { courses: [{ slug: "solana", state: "in_production" }] };
+  const okChosen = lintBacklogData(
+    {
+      focus: null,
+      proposals: [makeProposal({ slug: "solana", map: "solana", status: "chosen", decided_on: "2026-12-02" })],
+    },
+    { catalogData: catInProd, proposalDocContent: realDoc, mapsBySlug },
+  );
+  assert.strictEqual(okChosen.ok, true, okChosen.problems.join("; "));
+
+  const badOpen = lintBacklogData(
+    {
+      focus: null,
+      proposals: [makeProposal({ slug: "solana", map: "solana", status: "open" })],
+    },
+    { catalogData: catInProd, proposalDocContent: realDoc, mapsBySlug },
+  );
+  assert.strictEqual(badOpen.ok, false);
+  assert.ok(badOpen.problems.some((p) => p.includes("đã tồn tại trong catalog")));
+
+  const badChosenProduced = lintBacklogData(
+    {
+      focus: null,
+      proposals: [makeProposal({ slug: "solana", map: "solana", status: "chosen", decided_on: "2026-12-02" })],
+    },
+    { catalogData: { courses: [{ slug: "solana", state: "produced" }] }, proposalDocContent: realDoc, mapsBySlug },
+  );
+  assert.strictEqual(badChosenProduced.ok, false);
+  assert.ok(badChosenProduced.problems.some((p) => p.includes("đã tồn tại trong catalog")));
+});

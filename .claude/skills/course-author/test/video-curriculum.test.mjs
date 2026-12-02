@@ -764,3 +764,54 @@ test("V-07: 0/0 kiểm tra caption_evidence rỗng vs segment, và lesson-contex
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("V-08: lesson-context.mjs compact JSON và bỏ segments/caption_evidence/visual_evidence cho bài non-video nhưng giữ suggested_videos metadata + open_questions", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "context-nonvideo-compact-"));
+  try {
+    fs.writeFileSync(path.join(tmpDir, "curriculum.json"), JSON.stringify({
+      modules: [{
+        module_id: "M1",
+        lessons: [{ lesson_id: "L1-1", type: "article", source_ids: ["S1"] }],
+      }],
+    }));
+    fs.writeFileSync(path.join(tmpDir, "research.json"), JSON.stringify({
+      sources: [{ source_id: "S1", url: "https://example.com" }],
+      topics: [{ topic_id: "T01", title: "Topic 1", key_points: [{ text: "KP1", source_ids: ["S1"] }] }],
+      open_questions: ["Verify rate limit header name in production"],
+      videos: [{
+        video_id: "V_CAND",
+        topic_id: "T01",
+        url: "https://youtube.com/watch?v=V_CAND",
+        title: "Candidate Video",
+        channel: "Official",
+        duration_seconds: 300,
+        fit: "supplement",
+        covers: ["KP1"],
+        scope_notes: ["Applies to v2 API"],
+        evidence_source_ids: ["S1"],
+        caption_evidence: { start_seconds: 0, end_seconds: 120, cue_count: 20, cue_text_sha256: "deadbeef" },
+        visual_evidence: { method: "frames", checked_timestamps: [10], observation: "Slide", frame_sha256s: ["f1"] },
+        segments: [{ start_seconds: 0, end_seconds: 120, description: "Intro", caption_evidence: { cue_text_sha256: "seg1" } }],
+      }],
+    }));
+
+    const res = run(`node ${path.join(scriptsDir, "lesson-context.mjs")} ${tmpDir} L1-1`);
+    assert.equal(res.status, 0);
+    const trimmed = res.stdout.trim();
+    assert.equal(trimmed.includes("\n"), false, "Expected single-line compact JSON output");
+    const ctx = JSON.parse(trimmed);
+    assert.deepEqual(ctx.research.open_questions, ["Verify rate limit header name in production"]);
+    assert.equal(ctx.research.videos.length, 1);
+    const v = ctx.research.videos[0];
+    assert.equal(v.video_id, "V_CAND");
+    assert.equal(v.title, "Candidate Video");
+    assert.equal(v.fit, "supplement");
+    assert.deepEqual(v.covers, ["KP1"]);
+    assert.deepEqual(v.scope_notes, ["Applies to v2 API"]);
+    assert.equal("segments" in v, false);
+    assert.equal("caption_evidence" in v, false);
+    assert.equal("visual_evidence" in v, false);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

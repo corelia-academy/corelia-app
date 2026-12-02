@@ -218,9 +218,24 @@ export function rankShortlist(
   for (const fMapSlug of focusPaths) {
     const hasOccupyingProposal = allProposals.some((p) => isOccupyingMapProposal(p, fMapSlug));
     if (!hasOccupyingProposal) {
-      missingProposalSuggestions.push(
-        `Gợi ý tạo proposal cho "${fMapSlug}": node .claude/skills/course-planner/scripts/plan-update.mjs propose ${fMapSlug}`,
-      );
+      const mapEntry = ensureMapEntry(fMapSlug);
+      if (!mapEntry || mapEntry.missing) {
+        missingProposalSuggestions.push(
+          `Chưa có skill map "${fMapSlug}": dựng map bằng role 01-path (không dùng propose trước khi có map approved)`,
+        );
+      } else if (mapEntry.lintProblems.some((p) => p.includes("legacy"))) {
+        missingProposalSuggestions.push(
+          `Map "${fMapSlug}" đang ở định dạng legacy (nodes/layer): dựng lại bằng role 01-path`,
+        );
+      } else if (!mapEntry.lintOk || mapEntry.mapData?.status !== "approved") {
+        missingProposalSuggestions.push(
+          `Map "${fMapSlug}" chưa đạt approved (${mapEntry.mapData?.status || "invalid"}): hoàn thiện map trước khi propose`,
+        );
+      } else {
+        missingProposalSuggestions.push(
+          `Gợi ý tạo proposal cho "${fMapSlug}": node .claude/skills/course-planner/scripts/plan-update.mjs propose ${fMapSlug}`,
+        );
+      }
     }
   }
 

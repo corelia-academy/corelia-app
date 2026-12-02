@@ -1,18 +1,30 @@
 import fs from "node:fs";
 import path from "node:path";
-import { generateHandoff } from "../../.claude/skills/course-planner/scripts/next.mjs";
+import { takeCatalogSnapshot } from "../../.claude/skills/course-planner/scripts/catalog-snapshot.mjs";
+import {
+  getFocusEntries,
+  isOccupyingMapProposal,
+} from "../../.claude/skills/course-planner/scripts/constants.mjs";
+import { decideNext, generateHandoff } from "../../.claude/skills/course-planner/scripts/next.mjs";
 import {
   lintEvaluationData,
   lintMapData,
 } from "../../.claude/skills/course-planner/scripts/plan-lint.mjs";
 import { markPhaseDone } from "../../.claude/skills/course-planner/scripts/plan-update.mjs";
 import { findExecutable, runCmd } from "./exec.ts";
+import { resolveCourseTargetLocales } from "./localize.ts";
 import { runCourse, runCourseStep } from "./orchestrator.ts";
 import { assertActivePhase, resolveCoursePhaseState } from "./phase.ts";
 import { evaluatePhaseGates, inspectCourse } from "./state.ts";
 import type {
   CourseQueueFile,
   CourseStepKind,
+  PlannerMapStateRow,
+  PlannerMapStatus,
+  PlannerNextAction,
+  PlannerRelatedDbCourse,
+  PlannerRelatedLocalCourse,
+  PlannerStateReport,
   PlanReport,
   QueueCourseResult,
   QueueRunSummary,
@@ -405,4 +417,421 @@ export function completeCoursePhase(
     next_phase: nextPhase ? { id: nextPhase.id, title: nextPhase.title } : null,
     all_done: nextPhase === null,
   };
+}
+
+const RELATED_DB_TOKEN_ALIASES: Readonly<Record<string, readonly string[]>> = {
+  ethereum: ["ethereum", "evm", "solidity"],
+  nextjs: ["nextjs", "next"],
+  "web3-security": ["web3-security", "security", "audit"],
+  "full-stack": ["full-stack", "fullstack"],
+};
+
+function readJsonOptionalLocal(filePath: string): Record<string, unknown> | null {
+  if (!fs.existsSync(filePath)) return null;
+  try {
+    const parsed = JSON.parse(fs.readFileSync(filePath, "utf8")) as unknown;
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+function escapeCell(text: string): string {
+  return text.replace(/\|/g, "\\|").replace(/\r?\n/g, " ").trim();
+}
+
+function courseMatchesMapTokens(
+  course: Record<string, unknown>,
+  mapSlug: string,
+  tokens: ReadonlySet<string>,
+): boolean {
+  const slug = typeof course.slug === "string" ? course.slug : "";
+  if (!slug) return false;
+  const courseMap = typeof course.map === "string" ? course.map : "";
+  const slugLower = slug.toLowerCase();
+  if (courseMap === mapSlug || slugLower === mapSlug) return true;
+  const parts = slugLower.split(/[^a-z0-9]+/).filter(Boolean);
+  for (const tok of tokens) {
+    if (!tok) continue;
+    if (tok.includes("-")) {
+      if (
+        slugLower === tok ||
+        slugLower.startsWith(`${tok}-`) ||
+        slugLower.endsWith(`-${tok}`) ||
+        slugLower.includes(`-${tok}-`)
+      ) {
+        return true;
+      }
+    } else if (parts.includes(tok)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function buildMapMatchTokens(mapSlug: string, entry: string | null): Set<string> {
+  const tokens = new Set<string>(RELATED_DB_TOKEN_ALIASES[mapSlug] ?? [mapSlug]);
+  if (entry) {
+    const normEntry = entry.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
+    if (normEntry) tokens.add(normEntry);
+  }
+  return tokens;
+}
+
+function matchRelatedCourses(
+  mapSlug: string,
+  entry: string | null,
+  excludeSlug: string | null,
+  catalogCourses: readonly Record<string, unknown>[],
+): { db: PlannerRelatedDbCourse[]; local: PlannerRelatedLocalCourse[] } {
+  const tokens = buildMapMatchTokens(mapSlug, entry);
+  const db: PlannerRelatedDbCourse[] = [];
+  const local: PlannerRelatedLocalCourse[] = [];
+
+  for (const c of catalogCourses) {
+    const slug = typeof c.slug === "string" ? c.slug : "";
+    if (!slug || (excludeSlug && slug === excludeSlug)) continue;
+    if (!courseMatchesMapTokens(c, mapSlug, tokens)) continue;
+
+    const counts = (c.lesson_counts && typeof c.lesson_counts === "object"
+      ? c.lesson_counts
+      : null) as { published?: unknown; total?: unknown } | null;
+    const published =
+      typeof counts?.published === "number"
+        ? counts.published
+        : typeof c.lessons_published === "number"
+          ? c.lessons_published
+          : 0;
+    const total =
+      typeof counts?.total === "number"
+        ? counts.total
+        : typeof c.lessons_total === "number"
+          ? c.lessons_total
+          : published;
+
+    if (c.state === "in_catalog" && published > 0) {
+      db.push({ slug, published, total });
+    } else if (c.state === "produced") {
+      local.push({ slug, total });
+    }
+  }
+  return { db, local };
+}
+
+export function buildPlannerState(
+  repoRoot: string,
+  options?: { refreshCatalog?: boolean },
+): PlannerStateReport {
+  const root = path.resolve(repoRoot);
+  const planDir = path.join(root, ".course-plan");
+  const backlogPath = path.join(planDir, "backlog.json");
+  if (!fs.existsSync(backlogPath)) {
+    throw new Error(`Không tìm thấy ${backlogPath} — repo chưa có backlog course-planner.`);
+  }
+
+  let catalogData: Record<string, unknown> | null = null;
+  if (options?.refreshCatalog !== false) {
+    catalogData = takeCatalogSnapshot(root) as unknown as Record<string, unknown>;
+  } else {
+    catalogData = readJsonOptionalLocal(path.join(planDir, "catalog.json"));
+  }
+
+  const backlog = readJsonOptionalLocal(backlogPath) ?? {};
+  const focusEntries = getFocusEntries(backlog.focus) ?? [];
+  const proposals = Array.isArray(backlog.proposals)
+    ? (backlog.proposals as Array<Record<string, unknown>>)
+    : [];
+
+  const pathsDir = path.join(planDir, "paths");
+  const docPath = path.join(root, "docs", "learn", "learn-proposal.md");
+  const proposalDocContent = fs.existsSync(docPath) ? fs.readFileSync(docPath, "utf8") : null;
+
+  const catalogCourses = Array.isArray(catalogData?.courses)
+    ? (catalogData.courses as Array<Record<string, unknown>>)
+    : [];
+  const exportMeta = (catalogData?.export_metadata && typeof catalogData.export_metadata === "object"
+    ? catalogData.export_metadata
+    : null) as { export_status?: unknown; exported_at?: unknown } | null;
+  const rawExportStatus = exportMeta?.export_status;
+  const catalogExportStatus: "fresh" | "stale" | "missing" =
+    rawExportStatus === "stale"
+      ? "stale"
+      : rawExportStatus === "missing" || !exportMeta
+        ? "missing"
+        : "fresh";
+  const catalogExportedAt =
+    typeof exportMeta?.exported_at === "string" ? exportMeta.exported_at : null;
+
+  const mapQueue: Array<{ path: string; kind?: string; entry?: string }> = [...focusEntries];
+  const seenMaps = new Set(focusEntries.map((e) => e.path));
+  for (const p of proposals) {
+    if (!isOccupyingMapProposal(p)) continue;
+    const m = typeof p.map === "string" ? p.map.trim() : "";
+    if (m && !seenMaps.has(m)) {
+      seenMaps.add(m);
+      mapQueue.push({ path: m });
+    }
+  }
+
+  const rows: PlannerMapStateRow[] = [];
+  const warnings: string[] = [];
+
+  if (catalogExportStatus === "stale") {
+    warnings.push(
+      `catalog-export.json cũ từ ${catalogExportedAt || "không rõ"} (nên refresh export từ DB trước khi chốt khóa mới).`,
+    );
+  } else if (catalogExportStatus === "missing") {
+    warnings.push(
+      "Chưa có catalog-export.json từ DB local — chỉ đối chiếu được với các khóa trong .course-runs/.",
+    );
+  }
+
+  for (const focusItem of mapQueue) {
+    const mapSlug = focusItem.path;
+    const mapFile = path.join(pathsDir, `${mapSlug}.json`);
+    const mapData = readJsonOptionalLocal(mapFile);
+    let mapStatus: PlannerMapStatus = "missing";
+    let mapProblems: string[] = [];
+    let phases: Array<{ id?: string; title?: string }> = [];
+
+    if (!fs.existsSync(mapFile)) {
+      mapStatus = "missing";
+    } else if (!mapData) {
+      mapStatus = "invalid";
+      mapProblems = [`File map "${mapSlug}.json" không đọc được JSON`];
+    } else {
+      const lintRes = lintMapData(mapData, { proposalDocContent, pathsDir });
+      mapProblems = [...lintRes.problems];
+      if (mapProblems.some((p) => p.includes("legacy"))) {
+        mapStatus = "legacy";
+      } else if (!lintRes.ok) {
+        mapStatus = "invalid";
+      } else if (mapData.status === "approved") {
+        mapStatus = "approved";
+      } else {
+        mapStatus = "draft";
+      }
+      phases = Array.isArray(mapData.phases)
+        ? (mapData.phases as Array<{ id?: string; title?: string }>)
+        : [];
+    }
+
+    const kind =
+      (typeof mapData?.kind === "string" && mapData.kind) || focusItem.kind || null;
+    const entry =
+      (typeof mapData?.entry === "string" && mapData.entry) || focusItem.entry || null;
+
+    const occupyingProp = proposals.find((p) => isOccupyingMapProposal(p, mapSlug)) ?? null;
+    const propSlug = typeof occupyingProp?.slug === "string" ? occupyingProp.slug : null;
+    const propStatus = typeof occupyingProp?.status === "string" ? occupyingProp.status : null;
+    const doneIds = Array.isArray(occupyingProp?.produced_phases)
+      ? occupyingProp.produced_phases.filter((x): x is string => typeof x === "string")
+      : [];
+    const phasesTotal = phases.length;
+    const phasesDone = doneIds.length;
+    const nextPhaseObj =
+      phasesTotal > 0 && phasesDone < phasesTotal ? phases[phasesDone] : null;
+    const nextPhase =
+      nextPhaseObj && typeof nextPhaseObj.id === "string"
+        ? { id: nextPhaseObj.id, title: String(nextPhaseObj.title ?? nextPhaseObj.id) }
+        : null;
+
+    let primaryLocale: string | null = null;
+    let targetLocales: string[] | null = null;
+    let localizedLocales: string[] = [];
+    let courseRunStatus: string | null = null;
+
+    if (propSlug) {
+      const courseDir = path.join(root, ".course-runs", propSlug);
+      const brief = readJsonOptionalLocal(path.join(courseDir, "brief.json"));
+      const handoff = readJsonOptionalLocal(path.join(courseDir, "handoff.json"));
+      const rawLang =
+        typeof brief?.language === "string" && brief.language.trim()
+          ? brief.language.trim()
+          : typeof handoff?.language === "string" && handoff.language.trim()
+            ? handoff.language.trim()
+            : brief
+              ? "vi"
+              : null;
+      primaryLocale = rawLang;
+      if (rawLang) {
+        const cfgObj = brief ?? handoff ?? {};
+        try {
+          targetLocales = resolveCourseTargetLocales(rawLang, cfgObj);
+        } catch {
+          targetLocales = null;
+        }
+      }
+      const localesDir = path.join(courseDir, "locales");
+      if (fs.existsSync(localesDir)) {
+        try {
+          localizedLocales = fs
+            .readdirSync(localesDir, { withFileTypes: true })
+            .filter(
+              (d) =>
+                d.isDirectory() &&
+                fs.existsSync(path.join(localesDir, d.name, "course.json")),
+            )
+            .map((d) => d.name)
+            .sort();
+        } catch {
+          localizedLocales = [];
+        }
+      }
+      if (fs.existsSync(courseDir)) {
+        try {
+          const rep = inspectCourse(root, courseDir, false);
+          courseRunStatus = `${rep.overall_status} (${rep.summary.đạt}/${rep.summary.total})`;
+        } catch {
+          courseRunStatus = "đã có thư mục";
+        }
+      }
+    }
+
+    const { db: relatedDbCourses, local: relatedLocalCourses } = matchRelatedCourses(
+      mapSlug,
+      entry,
+      propSlug,
+      catalogCourses,
+    );
+
+    let nextAction: PlannerNextAction;
+    if (mapStatus === "missing" || mapStatus === "legacy") {
+      nextAction = "build_map";
+    } else if (mapStatus === "draft" || mapStatus === "invalid") {
+      nextAction = "fix_map";
+    } else if (!occupyingProp) {
+      nextAction = "propose";
+    } else if (propStatus === "open") {
+      nextAction = "choose";
+    } else if (propStatus === "produced" || (phasesTotal > 0 && phasesDone >= phasesTotal)) {
+      const missingTargets = (targetLocales ?? []).filter(
+        (loc) => !localizedLocales.includes(loc),
+      );
+      nextAction = missingTargets.length > 0 ? "localize" : "done";
+    } else if (propSlug) {
+      const decision = decideNext({ repoRoot: root, onlySlug: propSlug });
+      if (decision.pick?.slug === propSlug) {
+        nextAction = "continue_phase";
+      } else {
+        nextAction = "evaluate";
+        const blockEntry =
+          decision.needs_research[0] ?? decision.updates[0] ?? decision.rejected[0];
+        const blockReason =
+          typeof blockEntry?.reason === "string" && blockEntry.reason.trim()
+            ? blockEntry.reason.trim()
+            : "cần đánh giá lại evaluation";
+        warnings.push(`Khóa ${propSlug} bị chặn ở gate next.mjs: ${blockReason}`);
+      }
+    } else {
+      nextAction = "evaluate";
+    }
+
+    if (nextAction === "continue_phase" && propSlug) {
+      warnings.push(
+        `Khóa đang chạy dở: ${propSlug} (phase ${phasesDone}/${phasesTotal}, tiếp theo: ${nextPhase?.id ?? "?"}).`,
+      );
+    }
+
+    rows.push({
+      map_slug: mapSlug,
+      kind,
+      entry,
+      map_status: mapStatus,
+      map_problems: mapProblems,
+      phases_total: phasesTotal,
+      proposal_slug: propSlug,
+      proposal_status: propStatus,
+      phases_done: phasesDone,
+      next_phase: nextPhase,
+      primary_locale: primaryLocale,
+      target_locales: targetLocales,
+      localized_locales: localizedLocales,
+      course_run_status: courseRunStatus,
+      related_db_courses: relatedDbCourses,
+      related_local_courses: relatedLocalCourses,
+      next_action: nextAction,
+    });
+  }
+
+  return {
+    focus_count: focusEntries.length,
+    catalog_export_status: catalogExportStatus,
+    catalog_exported_at: catalogExportedAt,
+    rows,
+    warnings,
+  };
+}
+
+export function formatPlannerStateTable(state: PlannerStateReport): string {
+  const expTime = state.catalog_exported_at ? state.catalog_exported_at.slice(0, 10) : "none";
+  const header = `### Planner State (catalog: ${state.catalog_export_status.toUpperCase()} @ ${expTime} | focus: ${state.focus_count} maps)`;
+  const cols = [
+    "Map",
+    "Kind",
+    "Map Status",
+    "Proposal",
+    "Phase",
+    "Locales (runs)",
+    "Related Courses",
+    "Next Action",
+  ];
+  const lines = [
+    header,
+    "",
+    `| ${cols.join(" | ")} |`,
+    `| ${cols.map(() => "---").join(" | ")} |`,
+  ];
+
+  for (const r of state.rows) {
+    const mapSt =
+      r.map_status === "approved" && r.phases_total > 0
+        ? `approved (${r.phases_total}p)`
+        : r.map_status;
+    const propStr = r.proposal_slug
+      ? `${r.proposal_slug} (${r.proposal_status ?? "?"})`
+      : "—";
+    const phaseStr =
+      r.phases_total > 0 && r.proposal_slug
+        ? r.next_phase
+          ? `${r.phases_done}/${r.phases_total} (next: ${r.next_phase.id})`
+          : `${r.phases_done}/${r.phases_total}`
+        : "—";
+    let locStr = "—";
+    if (r.primary_locale) {
+      const targetCnt = r.target_locales ? r.target_locales.length : 0;
+      locStr =
+        targetCnt > 0
+          ? `${r.primary_locale} (${r.localized_locales.length}/${targetCnt} loc)`
+          : `${r.primary_locale} (single)`;
+    }
+    const relatedParts = [
+      ...r.related_db_courses.map((d) => `${d.slug} (${d.published} pub)`),
+      ...r.related_local_courses.map((l) => `${l.slug} (${l.total} local)`),
+    ];
+    const relStr = relatedParts.length > 0 ? relatedParts.join(", ") : "—";
+
+    const cells = [
+      r.map_slug,
+      r.kind ?? "—",
+      mapSt,
+      propStr,
+      phaseStr,
+      locStr,
+      relStr,
+      r.next_action,
+    ].map(escapeCell);
+    lines.push(`| ${cells.join(" | ")} |`);
+  }
+
+  if (state.warnings.length > 0) {
+    lines.push("", "Cảnh báo:");
+    for (const w of state.warnings) {
+      lines.push(`- ${w}`);
+    }
+  }
+
+  return lines.join("\n");
 }

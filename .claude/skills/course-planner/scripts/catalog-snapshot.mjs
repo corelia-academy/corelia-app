@@ -5,6 +5,9 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { lockDir, withLock, writeJsonAtomic } from "./lock.mjs";
 
+const parseJsonFile = (filePath) =>
+  JSON.parse(fs.readFileSync(filePath, "utf8").replace(/^\uFEFF/, ""));
+
 export function calculateContentState(modules) {
   let lessons_total = 0;
   let lessons_published = 0;
@@ -50,7 +53,7 @@ export function takeCatalogSnapshot(repoRoot = ".", options = {}) {
   let slugAliases = {};
   if (fs.existsSync(aliasesFile)) {
     try {
-      slugAliases = JSON.parse(fs.readFileSync(aliasesFile, "utf8"));
+      slugAliases = parseJsonFile(aliasesFile);
     } catch (err) {
       console.warn(`[catalog-snapshot] Cảnh báo đọc ${aliasesFile}: ${err.message}`);
     }
@@ -61,8 +64,7 @@ export function takeCatalogSnapshot(repoRoot = ".", options = {}) {
   let exportMetadata = null;
   if (fs.existsSync(exportFile)) {
     try {
-      const raw = fs.readFileSync(exportFile, "utf8");
-      const parsed = JSON.parse(raw);
+      const parsed = parseJsonFile(exportFile);
       dbCourses = Array.isArray(parsed) ? parsed : (parsed.courses ?? []);
       if (!Array.isArray(parsed) && parsed.exported_at) {
         exportMetadata = { exported_at: parsed.exported_at, source: parsed.source || "db_export" };
@@ -106,6 +108,20 @@ export function takeCatalogSnapshot(repoRoot = ".", options = {}) {
 
   const coursesMap = new Map();
   let hasMissingPublishedLessons = false;
+
+  // Đọc backlog.json một lần (nếu có) để lấy produced_phases cho khóa chạy theo phase
+  const backlogPhasesBySlug = new Map();
+  const backlogFile = path.join(coursePlanDir, "backlog.json");
+  if (fs.existsSync(backlogFile)) {
+    try {
+      const bl = parseJsonFile(backlogFile);
+      for (const p of Array.isArray(bl?.proposals) ? bl.proposals : []) {
+        if (p && typeof p.slug === "string" && Array.isArray(p.produced_phases)) {
+          backlogPhasesBySlug.set(p.slug, p.produced_phases.filter((x) => typeof x === "string" && x.trim()));
+        }
+      }
+    } catch {}
+  }
 
   // Nạp các khóa từ DB export, áp dụng ánh xạ slug cũ nếu có
   for (const c of dbCourses) {
@@ -154,6 +170,11 @@ export function takeCatalogSnapshot(repoRoot = ".", options = {}) {
       content_state: stats.content_state,
       published_lessons,
       lesson_counts,
+      map: typeof c.map === "string" && c.map.trim() ? c.map.trim() : null,
+      phases_done: 0,
+      phases_total: 0,
+      primary_locale: null,
+      localized_locales: [],
     });
   }
 
@@ -178,7 +199,7 @@ export function takeCatalogSnapshot(repoRoot = ".", options = {}) {
       let brief = null;
       if (hasBrief) {
         try {
-          brief = JSON.parse(fs.readFileSync(briefFile, "utf8"));
+          brief = parseJsonFile(briefFile);
         } catch (err) {
           console.warn(`[catalog-snapshot] Cảnh báo đọc ${briefFile}: ${err.message}`);
         }
@@ -187,7 +208,7 @@ export function takeCatalogSnapshot(repoRoot = ".", options = {}) {
       let handoff = null;
       if (hasHandoff) {
         try {
-          handoff = JSON.parse(fs.readFileSync(handoffFile, "utf8"));
+          handoff = parseJsonFile(handoffFile);
         } catch (err) {
           console.warn(`[catalog-snapshot] Cảnh báo đọc ${handoffFile}: ${err.message}`);
         }
@@ -205,7 +226,7 @@ export function takeCatalogSnapshot(repoRoot = ".", options = {}) {
       let curriculum = null;
       if (fs.existsSync(curFile)) {
         try {
-          curriculum = JSON.parse(fs.readFileSync(curFile, "utf8"));
+          curriculum = parseJsonFile(curFile);
         } catch (err) {
           console.warn(`[catalog-snapshot] Cảnh báo đọc ${curFile}: ${err.message}`);
         }
@@ -288,10 +309,45 @@ export function takeCatalogSnapshot(repoRoot = ".", options = {}) {
       // Áp dụng slug alias nếu folderName được ánh xạ
       const canonicalSlug = slugAliases[folderName] || folderName;
 
+      const mapSlug = typeof handoff?.map === "string" && handoff.map.trim() ? handoff.map.trim() : null;
+      const handoffPhases = Array.isArray(handoff?.phases) ? handoff.phases : [];
+      const phasesTotal = handoffPhases.length;
+      const doneList = backlogPhasesBySlug.get(canonicalSlug) || backlogPhasesBySlug.get(folderName) || [];
+      const phaseIdSet = new Set(handoffPhases.map((p) => p?.id).filter(Boolean));
+      const phasesDone = phasesTotal > 0 ? doneList.filter((id) => phaseIdSet.has(id)).length : 0;
+
+      // Với khóa chạy theo phase, chỉ đánh dấu "produced" khi đã xong đủ các phase trong handoff.phases
+      if (state === "produced" && phasesTotal > 0 && phasesDone < phasesTotal) {
+        state = "in_production";
+      }
+
+      const primaryLocale =
+        typeof brief?.language === "string" && brief.language.trim() ? brief.language.trim() : null;
+      const localizedLocales = [];
+      const localesRunDir = path.join(runDir, "locales");
+      if (fs.existsSync(localesRunDir)) {
+        try {
+          for (const locEnt of fs.readdirSync(localesRunDir, { withFileTypes: true })) {
+            if (!locEnt.isDirectory()) continue;
+            if (fs.existsSync(path.join(localesRunDir, locEnt.name, "course.json"))) {
+              localizedLocales.push(locEnt.name);
+            }
+          }
+        } catch {}
+      }
+      localizedLocales.sort();
+
       // Nếu đã có từ export DB thì giữ state in_catalog
       if (coursesMap.has(canonicalSlug)) {
         const existing = coursesMap.get(canonicalSlug);
         existing.state = "in_catalog";
+        if (mapSlug && !existing.map) existing.map = mapSlug;
+        if (phasesTotal > 0) {
+          existing.phases_done = phasesDone;
+          existing.phases_total = phasesTotal;
+        }
+        if (primaryLocale) existing.primary_locale = primaryLocale;
+        if (localizedLocales.length > 0) existing.localized_locales = localizedLocales;
         if ((!existing.modules || existing.modules.length === 0) && modules.length > 0) {
           existing.modules = modules;
           const stats = calculateContentState(modules);
@@ -326,6 +382,11 @@ export function takeCatalogSnapshot(repoRoot = ".", options = {}) {
           content_state: stats.content_state,
           published_lessons: [],
           lesson_counts: { total: stats.lessons_total, published: 0 },
+          map: mapSlug,
+          phases_done: phasesDone,
+          phases_total: phasesTotal,
+          primary_locale: primaryLocale,
+          localized_locales: localizedLocales,
         });
       }
     }

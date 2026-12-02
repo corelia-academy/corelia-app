@@ -9,7 +9,9 @@ import { runLocalizeCourse, updateCourseLanguages } from "./localize.ts";
 import { lintLocalizedCourse } from "../../.claude/skills/course-author/scripts/localize-lint.mjs";
 import { runCourse, runCourseStep, runLesson } from "./orchestrator.ts";
 import {
+  buildPlannerState,
   completeCoursePhase,
+  formatPlannerStateTable,
   initCourseRunFromBacklog,
   loadPlanReport,
   loadQueue,
@@ -128,21 +130,26 @@ function printUsage(): void {
     `Corelia Course Manager (TypeScript CLI)
 Cách dùng: pnpm cm [--repo <path>] [--json] <command> ...
 
-Lệnh:
-  providers                              Kiểm tra CLI (claude, codex, agy) & LiteLLM
-  status [slug] [--lint] [--max-cycles N] Xem trạng thái các khóa trong .course-runs/
-  profile show|init|set [slug] ...       Xem / tạo / đổi routing model & effort
-  verify <slug> <lesson_id> [--write]    Kiểm chứng Tầng 1 + lesson-lint (0 token)
-  context <slug> <lesson_id> [--mode ..] Đóng gói prompt bundle (write|review|patch)
+[Planner — Nhận thức & Khởi tạo khóa]
+  plan [--no-refresh]                    Bảng nhận thức tổng hợp (map, catalog DB, phase, locale, next action)
+  rank                                   Xếp hạng proposal hợp lệ trong backlog
+  queue list|add|remove|clear|init|run   Khởi tạo handoff & chạy hàng đợi đa khóa
+
+[Generator — Sản xuất, Dịch & Đóng phase]
   run-step <slug> <step> [--dry-run]     Chạy Bước 1(brief), 2(research), 3(curriculum), 4(curriculum-review), 7(course-review)
   run-lesson <slug> <id> [--notes ...]   Chạy vòng Write -> Verify -> Review -> Patch (hoặc patch theo --notes)
   run-course <slug> [--limit N]          Chạy lần lượt các bài chưa đạt trong khóa
   languages <slug> [--primary L] [--targets ..] [--review-vi] Xem / bật-tắt ngôn ngữ khóa học
   localize <slug> [--locales vi,ja,...]  Bản địa hóa khóa sang các locale + review văn phong theo module
-  localize-lint <slug> [locale]          Kiểm định cấu trúc & văn phong bản địa hóa (0 token)
   phase-done <slug>                      Kiểm 3 gate của phase hiện tại và đánh dấu xong trong backlog
-  rank                                   Chạy rank.mjs đối chiếu .course-plan & .course-runs
-  queue list|add|remove|clear|init|run   Quản lý và chạy hàng đợi đa khóa`,
+  status [slug] [--lint] [--max-cycles N] Xem trạng thái các khóa trong .course-runs/
+
+[Debug & Cấu hình]
+  providers                              Kiểm tra CLI (claude, codex, agy) & LiteLLM
+  profile show|init|set [slug] ...       Xem / tạo / đổi routing model & effort
+  verify <slug> <lesson_id> [--write]    Kiểm chứng Tầng 1 + lesson-lint (0 token)
+  context <slug> <lesson_id> [--mode ..] Đóng gói prompt bundle (write|review|patch)
+  localize-lint <slug> [locale]          Kiểm định cấu trúc & văn phong bản địa hóa (0 token)`,
   );
 }
 
@@ -293,7 +300,7 @@ async function main(): Promise<void> {
       }
       for (const [k, v] of steps) {
         const key = normalizeStepKey(k);
-        if (!key) throw new Error(`Step không hợp lệ: ${k} (hỗ trợ brief, research, curriculum, curriculum-review, lesson, lesson:<type>, lesson-review, course-review, localize, localize-review)`);
+        if (!key) throw new Error(`Step không hợp lệ: ${k} (hỗ trợ brief, research, curriculum, curriculum-review, lesson, lesson:<type>, lesson-patch, lesson-patch:<type>, lesson-review, course-review, localize, localize-glossary, localize-review)`);
         profile.steps[key] = parseAgentTarget(v);
       }
 
@@ -648,6 +655,17 @@ async function main(): Promise<void> {
         `[phase-done] ${res.slug}: hoàn tất phase "${res.phase_id}". Phase kế tiếp: ${res.next_phase!.id} (${res.next_phase!.title})`,
       );
     }
+    return;
+  }
+
+  if (cmd === "plan") {
+    const refreshCatalog = !subArgs.includes("--no-refresh");
+    const state = buildPlannerState(repoRoot, { refreshCatalog });
+    if (json) {
+      console.log(JSON.stringify(state, null, 2));
+      return;
+    }
+    console.log(formatPlannerStateTable(state));
     return;
   }
 

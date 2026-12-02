@@ -109,12 +109,26 @@ const filteredSetupSteps = (research?.setup_steps ?? []).filter((s) =>
   (s.source_ids ?? []).some((sid) => lessonSourceIds.has(sid))
 );
 
-const filteredVideos = (research?.videos ?? []).filter(
+const rawFilteredVideos = (research?.videos ?? []).filter(
   (v) =>
     (targetLesson.video_id && v.video_id === targetLesson.video_id) ||
     (v.topic_id && relatedTopicIds.has(v.topic_id)) ||
     (v.evidence_source_ids ?? []).some((sid) => lessonSourceIds.has(sid))
 );
+
+const filteredVideos =
+  targetLesson.type === "video"
+    ? rawFilteredVideos
+    : rawFilteredVideos.map((v) => {
+        if (!v || typeof v !== "object") return v;
+        const {
+          segments: _segments,
+          caption_evidence: _captionEvidence,
+          visual_evidence: _visualEvidence,
+          ...rest
+        } = v;
+        return rest;
+      });
 
 const frameFile = path.join(dir, "frame.md");
 const hasFrame = fs.existsSync(frameFile);
@@ -158,4 +172,4 @@ const context = {
   ...(hasFrame ? { frame_path: path.relative(dir, frameFile) || "frame.md" } : {}),
 };
 
-console.log(JSON.stringify(context, null, 2));
+console.log(JSON.stringify(context));

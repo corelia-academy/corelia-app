@@ -351,3 +351,59 @@ export interface QueueRunSummary {
   results: QueueCourseResult[];
   halted_reason: string | null;
 }
+
+export type PlannerMapStatus =
+  | "missing"
+  | "legacy"
+  | "draft"
+  | "invalid"
+  | "approved";
+
+export type PlannerNextAction =
+  | "build_map"
+  | "fix_map"
+  | "propose"
+  | "choose"
+  | "evaluate"
+  | "continue_phase"
+  | "localize"
+  | "done";
+
+export interface PlannerRelatedDbCourse {
+  slug: string;
+  published: number;
+  total: number;
+}
+
+export interface PlannerRelatedLocalCourse {
+  slug: string;
+  total: number;
+}
+
+export interface PlannerMapStateRow {
+  map_slug: string;
+  kind: string | null;
+  entry: string | null;
+  map_status: PlannerMapStatus;
+  map_problems: string[];
+  phases_total: number;
+  proposal_slug: string | null;
+  proposal_status: string | null;
+  phases_done: number;
+  next_phase: { id: string; title: string } | null;
+  primary_locale: string | null;
+  target_locales: string[] | null;
+  localized_locales: string[];
+  course_run_status: string | null;
+  related_db_courses: PlannerRelatedDbCourse[];
+  related_local_courses: PlannerRelatedLocalCourse[];
+  next_action: PlannerNextAction;
+}
+
+export interface PlannerStateReport {
+  focus_count: number;
+  catalog_export_status: "fresh" | "stale" | "missing";
+  catalog_exported_at: string | null;
+  rows: PlannerMapStateRow[];
+  warnings: string[];
+}

@@ -223,4 +223,20 @@ test("next: T5b - generateHandoff loại topic out_of_scope, tính đúng trư�
   for (const oldKey of ["modules", "path", "topic", "scope_note", "is_foundation", "prerequisite_courses", "coordinator_model"]) {
     assert.strictEqual(oldKey in handoff, false, `handoff không được chứa trường cũ ${oldKey}`);
   }
+
+  // Forward optional language & target_locales when present, validate via lintEvaluationData
+  const hWithLang = generateHandoff({
+    proposal: { slug: "solana-core", map: "solana" },
+    map,
+    evaluation: {
+      ...evaluation,
+      handoff: {
+        ...evaluation.handoff,
+        language: "vi",
+        target_locales: [],
+      },
+    },
+  });
+  assert.strictEqual(hWithLang.language, "vi");
+  assert.deepStrictEqual(hWithLang.target_locales, []);
 });

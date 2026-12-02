@@ -208,6 +208,13 @@ for (const id of ids) {
 
       if (validLabels) for (const m of t.matchAll(/Part [A-Z]+, Bài \d+/g)) if (!validLabels.has(m[0])) add(id, "nhãn-bài", `${where}: "${m[0]}" không có trong labels.json`);
 
+      const ungroupedSamePart = t.match(/\bPart\s+([A-Z]+),\s*Bài\s+\d+(?:\s*(?:,|và|hoặc|&|\/)\s*Part\s+\1,\s*Bài\s+\d+)+/g);
+      if (ungroupedSamePart) {
+        for (const m of ungroupedSamePart) {
+          add(id, "nhãn-bài", `${where}: "${m}" lặp cùng Part (gộp thành "Part X (Bài N, Bài M...)")`);
+        }
+      }
+
       const leak = t.match(INTERNAL_LEAK_REGEX);
       if (leak) add(id, "rò-nội-bộ", `${where}: "${leak[0]}" (không đưa ghi chú quy trình nghiên cứu/bộ chấm vào chữ người học)`);
 
@@ -246,6 +253,13 @@ for (const id of ids) {
       }
 
       if (validLabels) for (const m of t.matchAll(/Part [A-Z]+, Lesson \d+/g)) if (!validLabels.has(m[0])) add(id, "nhãn-bài", `${where}: "${m[0]}" missing from labels.json`);
+
+      const ungroupedSamePart = t.match(/\bPart\s+([A-Z]+),\s*Lesson\s+\d+(?:\s*(?:,|and|or|&|\/)\s*Part\s+\1,\s*Lesson\s+\d+)+/g);
+      if (ungroupedSamePart) {
+        for (const m of ungroupedSamePart) {
+          add(id, "nhãn-bài", `${where}: "${m}" repeats the same Part (group as "Part X (Lesson N, Lesson M...)")`);
+        }
+      }
 
       const leak = t.match(EN_INTERNAL_LEAK_REGEX);
       if (leak) add(id, "rò-nội-bộ", `${where}: "${leak[0]}" (do not leak research/grader notes into learner text)`);

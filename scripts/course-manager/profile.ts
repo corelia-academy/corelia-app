@@ -56,9 +56,9 @@ export function normalizeStepKey(raw: string): string | null {
     const [baseRaw, typeRaw, ...rest] = lower.split(":");
     if (rest.length > 0) return null;
     const base = normalizeStepKey(baseRaw);
-    if (base !== "lesson") return null;
+    if (base !== "lesson" && base !== "lesson-patch") return null;
     const normType = normalizeLessonTypeKey(typeRaw);
-    return normType ? `lesson:${normType}` : null;
+    return normType ? `${base}:${normType}` : null;
   }
   switch (lower) {
     case "1":
@@ -78,6 +78,10 @@ export function normalizeStepKey(raw: string): string | null {
     case "lesson":
     case "write":
       return "lesson";
+    case "lesson-patch":
+    case "lesson_patch":
+    case "patch":
+      return "lesson-patch";
     case "6":
     case "lesson-review":
     case "lesson_review":
@@ -90,6 +94,10 @@ export function normalizeStepKey(raw: string): string | null {
     case "8":
     case "localize":
       return "localize";
+    case "localize-glossary":
+    case "localize_glossary":
+    case "glossary":
+      return "localize-glossary";
     case "9":
     case "localize-review":
     case "localize_review":
@@ -213,6 +221,30 @@ export function resolveStepTarget(
   stepKey: string,
   lessonType?: string,
 ): AgentTarget {
+  if (!lessonType && stepKey.startsWith("lesson-patch:")) {
+    return resolveStepTarget(profile, "lesson-patch", stepKey.slice("lesson-patch:".length));
+  }
+  if (!lessonType && stepKey.startsWith("lesson:")) {
+    return resolveStepTarget(profile, "lesson", stepKey.slice("lesson:".length));
+  }
+  if (stepKey === "lesson-patch") {
+    let target = resolveStepTarget(profile, "lesson", lessonType);
+    if (profile.steps["lesson-patch"]) {
+      target = materializeTarget(profile.steps["lesson-patch"], target);
+    }
+    if (lessonType) {
+      const normType = normalizeLessonTypeKey(lessonType);
+      const typeOverride = normType ? profile.steps[`lesson-patch:${normType}`] : undefined;
+      if (typeOverride) {
+        target = materializeTarget(typeOverride, target);
+      }
+    }
+    return target;
+  }
+  if (stepKey === "localize-glossary") {
+    const baseLoc = resolveStepTarget(profile, "localize");
+    return materializeTarget(profile.steps["localize-glossary"], baseLoc);
+  }
   const baseTarget = materializeTarget(profile.steps[stepKey], profile.default_child);
   if (stepKey === "lesson" && lessonType) {
     const normType = normalizeLessonTypeKey(lessonType);

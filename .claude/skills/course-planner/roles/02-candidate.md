@@ -38,7 +38,9 @@ Kết quả được ghi vào file `.course-plan/evaluations/<slug>.json`. (Mộ
 
 ### 4. Gói Handoff Cấp Khóa (`handoff`)
 Chuẩn bị phần thông tin cấp khóa để `next.mjs` (`generateHandoff`) ghép cùng `phases[]` của map thành `.course-runs/<slug>/handoff.json`:
-- `title`: Tiêu đề tiếng Việt hiển thị của toàn khóa.
+- `title`: Tiêu đề hiển thị của khóa theo ngôn ngữ gốc (`"en"` mặc định cho khóa sản xuất đa ngôn ngữ; `"vi"` khi user chỉ định chế độ phát triển / review tiếng Việt).
+- `language` *(tùy chọn)*: Ngôn ngữ gốc (`"en"` mặc định sản xuất; `"vi"` nếu user yêu cầu viết/review tiếng Việt).
+- `target_locales` *(tùy chọn)*: Mảng mã ngôn ngữ đích cần dịch (`["en","zh-CN","ko","es","zh-TW","vi","ja"]`, không gồm `language`); đặt `[]` khi tắt dịch (chế độ review-vi), hoặc bỏ qua để `course-author` tự dịch đủ 6 ngôn ngữ còn lại.
 - `audience`: Đối tượng người học.
 - `level`: `"beginner"` | `"intermediate"` | `"advanced"`.
 - `promise`: Một câu, một hành động quan sát được người học làm được khi học xong toàn khóa (không mở đầu bằng "hiểu", "nắm", "biết", "tìm hiểu", "làm quen").

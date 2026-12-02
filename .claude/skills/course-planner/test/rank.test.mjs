@@ -211,3 +211,25 @@ test("rank: V-01 - không gợi ý propose cho map đã có proposal không-lega
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test("rank: map missing/legacy/draft không gợi ý lệnh propose chạy bị lỗi", () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "rank-non-approved-"));
+  try {
+    writeNewMap(tmp, "map-legacy", { legacy: true });
+    writeNewMap(tmp, "map-draft", { status: "draft" });
+    writeNewMap(tmp, "map-approved");
+    const backlog = {
+      focus: { paths: ["map-missing", "map-legacy", "map-draft", "map-approved"] },
+      proposals: [],
+    };
+    const res = rankShortlist(backlog, null, { repoRoot: tmp, toolChecker: () => true });
+    const joined = res.missingProposalSuggestions.join("\n");
+    assert.ok(!joined.includes("propose map-missing"));
+    assert.ok(!joined.includes("propose map-legacy"));
+    assert.ok(!joined.includes("propose map-draft"));
+    assert.ok(joined.includes("01-path"));
+    assert.ok(joined.includes("propose map-approved"));
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});

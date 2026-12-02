@@ -384,7 +384,7 @@ export function generateHandoff({ proposal, map, evaluation } = {}) {
     .map((p) => p.goal)
     .filter((g) => typeof g === "string" && g.trim());
 
-  return {
+  const handoffOut = {
     slug: String(proposal?.slug || evaluation?.slug || map?.slug || ""),
     title: String(baseHandoff.title || proposal?.title || map?.title || ""),
     map: String(map?.slug || proposal?.map || ""),
@@ -401,6 +401,13 @@ export function generateHandoff({ proposal, map, evaluation } = {}) {
     misconceptions,
     reasoning_outcomes,
   };
+  if (typeof baseHandoff.language === "string" && baseHandoff.language.trim()) {
+    handoffOut.language = baseHandoff.language.trim();
+  }
+  if (Array.isArray(baseHandoff.target_locales)) {
+    handoffOut.target_locales = [...baseHandoff.target_locales];
+  }
+  return handoffOut;
 }
 
 export function saveDecision(decision, repoRoot = ".", customDate = null) {

@@ -580,8 +580,12 @@ export function lintBacklogData(backlogData, { catalogData = null, proposalDocCo
       }
     }
 
-    // Slug open/chosen trùng catalog -> error
-    if ((status === "open" || status === "chosen") && prop?.slug && catalogBySlug.has(prop.slug)) {
+    // Slug open trùng catalog -> error; slug chosen chỉ lỗi khi catalog là khóa đã hoàn tất / in_catalog
+    const existingCat = prop?.slug ? catalogBySlug.get(prop.slug) : null;
+    if (
+      existingCat &&
+      (status === "open" || (status === "chosen" && existingCat.state !== "in_production"))
+    ) {
       add(slug, "slug-catalog", `slug "${prop.slug}" đã tồn tại trong catalog`);
     }
 
@@ -734,6 +738,20 @@ export function lintEvaluationData(evData, { catalogData = null, mapData = null,
     }
     if (handoff.corelia_hook != null && typeof handoff.corelia_hook !== "string") {
       add("handoff-corelia_hook", "handoff.corelia_hook phải là chuỗi");
+    }
+    const VALID_HANDOFF_LOCALES = new Set(["en", "vi", "ja", "ko", "zh-CN", "zh-TW", "es"]);
+    if (handoff.language !== undefined && handoff.language !== null) {
+      if (typeof handoff.language !== "string" || !VALID_HANDOFF_LOCALES.has(handoff.language.trim())) {
+        add("handoff-language", `handoff.language "${handoff.language}" không hợp lệ (hỗ trợ: en, vi, ja, ko, zh-CN, zh-TW, es)`);
+      }
+    }
+    if (handoff.target_locales !== undefined && handoff.target_locales !== null) {
+      if (
+        !Array.isArray(handoff.target_locales) ||
+        !handoff.target_locales.every((l) => typeof l === "string" && VALID_HANDOFF_LOCALES.has(l.trim()))
+      ) {
+        add("handoff-target_locales", "handoff.target_locales phải là mảng mã ngôn ngữ hợp lệ (en, vi, ja, ko, zh-CN, zh-TW, es)");
+      }
     }
 
     if (handoff.out_of_scope != null) {

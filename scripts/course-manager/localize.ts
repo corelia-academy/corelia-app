@@ -458,9 +458,9 @@ export function validateLocalizeReviewOutput(
       `review.verdict là "pass" nhưng còn tiêu chí "issue" hoặc lỗi "blocking"`,
     );
   }
-  if (rec.verdict === "needs_fix" && !hasIssueCheck && !hasBlockingIssue) {
+  if (rec.verdict === "needs_fix" && !hasBlockingIssue) {
     errors.push(
-      `review.verdict là "needs_fix" nhưng không có tiêu chí "issue" hay lỗi "blocking"`,
+      `review.verdict là "needs_fix" nhưng không có lỗi "blocking" nào trong issues`,
     );
   }
   if (rec.verdict === "needs_fix" && rec.issues.length === 0) {
@@ -1063,7 +1063,7 @@ export async function runLocalizeCourse(
           profile,
           executor,
           stepNum: 8,
-          stepKey: "localize",
+          stepKey: "localize-glossary",
           lessonId: `${loc}:glossary`,
           role: "localize",
           schemaKey: "localize-glossary",
@@ -1286,14 +1286,26 @@ export async function runLocalizeCourse(
         finalVerdict = "needs_fix";
         if (round >= maxReviewRounds) break;
 
-        // Targeted fix ONLY for flagged lessons inside this module
+        // Targeted fix ONLY for lessons that have at least one blocking issue
+        // (attaching any minor issues of those same lessons to resolve in one pass).
+        const blockingLessonIds = new Set<string>();
+        for (const issue of revJson.issues ?? []) {
+          if (
+            issue?.lesson_id &&
+            modLessonIds.has(issue.lesson_id) &&
+            issue.severity === "blocking"
+          ) {
+            blockingLessonIds.add(issue.lesson_id);
+          }
+        }
         const issuesByLesson = new Map<string, Record<string, unknown>[]>();
         for (const issue of revJson.issues ?? []) {
-          if (!issue?.lesson_id || !modLessonIds.has(issue.lesson_id)) continue;
+          if (!issue?.lesson_id || !blockingLessonIds.has(issue.lesson_id)) continue;
           const arr = issuesByLesson.get(issue.lesson_id) ?? [];
           arr.push(issue);
           issuesByLesson.set(issue.lesson_id, arr);
         }
+        if (issuesByLesson.size === 0) break;
 
         for (const [lid, issues] of issuesByLesson.entries()) {
           const canonEntry = canonRawMap.get(lid)!;

@@ -3,9 +3,9 @@ name: course-author
 description: Tạo một khóa học Corelia hoàn chỉnh (metadata, brief, research, curriculum, lesson, bài cuối khóa) bằng tiếng Việt, theo chuẩn learning-principles, ra file cục bộ sẵn để import lên Supabase staging. Dùng khi user yêu cầu tạo, soạn hoặc sinh khóa học mới cho Corelia.
 ---
 
-# Course author
+# Course author (Vai Generator)
 
-Bạn là coordinator. Bạn điều phối, kiểm output và quyết định bước tiếp theo; nội dung của từng bước do child (subagent) viết theo đúng file role.
+Pipeline sản xuất khóa học chỉ gồm 2 vai: **Planner** (`course-planner`, nhận thức trạng thái & xuất `handoff.json`) và **Generator** (`course-author`, thực thi qua `pnpm cm` để soạn, kiểm chứng, dịch và import khóa học). Bạn là coordinator của vai Generator: điều phối, kiểm output và quyết định bước tiếp theo; nội dung của từng bước do child (subagent) viết theo đúng file role.
 
 Trước khi bắt đầu, đọc `references/principles.md`, `references/writing.md` và `references/platform.md`. Ba file này là chuẩn chung; mọi role đều phải tuân theo. `principles.md` là bản của trang `/learn/learning-principles`, không sửa trong skill; quy ước viết riêng của skill đặt ở `writing.md`.
 
@@ -22,6 +22,7 @@ Khi không có `handoff.json`: thiếu tên khóa hoặc đối tượng thì h�
 
 ## Ngôn ngữ khóa học (mặc định vs bật/tắt theo khóa)
 
+- **Ưu tiên đọc từ `handoff.json`:** nếu `handoff.json` có `language` hoặc `target_locales`, bước 1 (`brief`) kế thừa đúng các giá trị đó (trừ khi user chỉ định ghi đè rõ ràng).
 - **Mặc định sản xuất (không đổi):** soạn bản gốc `"en"` (`brief.language = "en"`, bỏ trống `brief.target_locales`) để `pnpm cm localize <slug>` tỏa ra đủ 6 locale còn lại.
 - **Chế độ phát triển / tạo khóa review nội dung:** khi user hoặc handoff cho biết đang phát triển, chạy thử hoặc tạo khóa để đánh giá chất lượng nội dung trực tiếp bằng tiếng Việt, coordinator/brief chủ động đặt `brief.language = "vi"` và `brief.target_locales = []` (hoặc dùng `pnpm cm languages <slug> --review-vi` ở Bước 1 trước khi soạn nội dung) để không chạy dịch đa ngôn ngữ.
 - **Tùy chỉnh ngôn ngữ:** `--targets <vi,ja|all|none>` (qua `pnpm cm languages <slug>`) và cờ import `import-local.ts --locales=...` / `--no-locales` có thể bật/tắt bất cứ lúc nào. Riêng đổi ngôn ngữ gốc `brief.language` (`--primary <loc>` / `--review-vi`) chỉ hợp lệ ở Bước 1 trước khi khóa có `curriculum.json`, `final_assignment.json` hoặc `lessons/*.json`.

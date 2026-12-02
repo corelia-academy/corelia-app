@@ -240,6 +240,40 @@ function readOptional(filePath: string): string {
   }
 }
 
+function compactJson(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return "";
+  try {
+    return JSON.stringify(JSON.parse(trimmed));
+  } catch {
+    return trimmed;
+  }
+}
+
+function extractPhaseCurriculumMeta(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return "{}";
+  try {
+    const parsed = JSON.parse(trimmed) as unknown;
+    if (!isPlainObj(parsed)) return trimmed;
+    const meta: Record<string, unknown> = {};
+    for (const k of [
+      "status",
+      "no_video_reason",
+      "no_code_reason",
+      "unused_primary_videos",
+      "missing",
+    ]) {
+      if (Object.hasOwn(parsed, k)) {
+        meta[k] = parsed[k];
+      }
+    }
+    return JSON.stringify(meta);
+  } catch {
+    return trimmed;
+  }
+}
+
 function roleDocName(lessonType: string): string {
   switch (lessonType) {
     case "code_exercise":
@@ -871,8 +905,12 @@ export function buildCourseStepBundle(
       if (brief.trim()) {
         parts.push("\n\n# brief.json\n```json\n", brief.trim(), "\n```\n");
       }
-      parts.push(`\n\n# curriculum/${phaseId}.json\n\`\`\`json\n`, phaseCurriculum.trim(), "\n```\n");
-      parts.push("\n\n# curriculum.json (gộp)\n```json\n", curriculum.trim(), "\n```\n");
+      parts.push(
+        `\n\n# Ngoại lệ & metadata riêng của phase (${phaseId})\n\`\`\`json\n`,
+        extractPhaseCurriculumMeta(phaseCurriculum),
+        "\n```\n",
+      );
+      parts.push("\n\n# curriculum.json (gộp)\n```json\n", compactJson(curriculum), "\n```\n");
       if (finalAssignment.trim()) {
         parts.push("\n\n# final_assignment.json\n```json\n", finalAssignment.trim(), "\n```\n");
       }

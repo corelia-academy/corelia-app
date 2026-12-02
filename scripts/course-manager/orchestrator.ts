@@ -1080,7 +1080,7 @@ async function applyLessonPatchStep(params: {
     5,
     lessonId,
     "lesson-patch",
-    "lesson",
+    "lesson-patch",
     patchBundle.prompt,
     lessonType,
     (parsed) => {

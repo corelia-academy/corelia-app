@@ -59,8 +59,10 @@ import {
   resolveCoursePhaseState,
 } from "./phase.ts";
 import {
+  buildPlannerState,
   completeCoursePhase,
   extractQueueSlugs,
+  formatPlannerStateTable,
   initCourseRunFromBacklog,
   loadPlanReport,
 } from "./planner.ts";
@@ -3277,7 +3279,7 @@ test("V-06: course-review blocking patches only pointed lessons + re-reviews the
             duration_ms: 10,
           };
         }
-        if (stepKey === "lesson") {
+        if (stepKey === "lesson-patch") {
           assert.match(prompt, /CONTRADICTION_L1_1/);
           return {
             provider: "agy",
@@ -3306,7 +3308,7 @@ test("V-06: course-review blocking patches only pointed lessons + re-reviews the
       },
     });
 
-    assert.deepEqual(calls, ["course-review", "lesson", "lesson-review"]);
+    assert.deepEqual(calls, ["course-review", "lesson-patch", "lesson-review"]);
     assert.deepEqual(stepOutcome.patched_lessons, ["L1-1"]);
     assert.match(stepOutcome.next_action ?? "", /course-review/);
     assert.equal(stepOutcome.needs_coordinator, true);
@@ -3734,7 +3736,7 @@ test("V-10: phased course-review never patches committed phase lessons, handles 
             duration_ms: 5,
           };
         }
-        if (stepKey === "lesson") {
+        if (stepKey === "lesson-patch") {
           assert.match(prompt, /MIXED_CROSS_PHASE/);
           return {
             provider: "agy",
@@ -3762,7 +3764,7 @@ test("V-10: phased course-review never patches committed phase lessons, handles 
         throw new Error(`Unexpected stepKey: ${stepKey}`);
       },
     });
-    assert.deepEqual(mixedCalls, ["course-review", "lesson", "lesson-review"]);
+    assert.deepEqual(mixedCalls, ["course-review", "lesson-patch", "lesson-review"]);
     assert.deepEqual(resMixed.patched_lessons, ["L2-1"]);
     assert.equal(resMixed.needs_coordinator, true);
     assert.match(resMixed.coordinator_reason ?? "", /L1-1.*thuộc phase đã chốt/);
@@ -3988,7 +3990,7 @@ test("V-12 & V-13: runLesson write/patch guards reject invalid shapes without mo
         force: false,
         execute: async (_profile, stepKey) => {
           patchCalls += 1;
-          assert.equal(stepKey, "lesson");
+          assert.equal(stepKey, "lesson-patch");
           return {
             provider: "agy",
             model: "gemini-4-hydrogen-high",
@@ -5991,7 +5993,7 @@ test("V-24: runLesson --notes patches a đạt lesson (including finished phase)
       force: false,
       notes_file: notesFile,
       execute: async (_profile, stepKey, _cwd, prompt) => {
-        if (stepKey === "lesson") {
+        if (stepKey === "lesson-patch") {
           patchCalls += 1;
           assert.match(prompt, /\[human-review\] Note dòng 1/);
           assert.match(prompt, /\[human-review\] Note dòng 2/);
@@ -8564,6 +8566,553 @@ test("course language toggling: brief.target_locales schema, resolveCourseTarget
       const bad = spawnSync("node", [cliPath, ...badArgs], { encoding: "utf8" });
       assert.notEqual(bad.status, 0, `Expected failure for: ${badArgs.join(" ")}`);
     }
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+  }
+});
+
+test("localize severity filtering, validator, separate stepKeys (lesson-patch, localize-glossary), and phased course-review deduplication", async () => {
+  // 1. validateLocalizeReviewOutput rejects needs_fix when checks has "issue" but all issues are minor
+  const minorOnlyReview = {
+    locale: "vi",
+    module_id: "M1",
+    verdict: "needs_fix",
+    checks: [
+      { criterion: "native_phrasing", result: "issue", basis: "Cần chỉnh nhẹ" },
+      { criterion: "register_and_glossary", result: "ok", basis: "OK" },
+      { criterion: "technical_accuracy", result: "ok", basis: "OK" },
+      { criterion: "pedagogical_clarity", result: "ok", basis: "OK" },
+    ],
+    issues: [
+      {
+        lesson_id: "L1-1",
+        location: "title",
+        criterion: "native_phrasing",
+        severity: "minor",
+        problem: "Câu hơi dài",
+        original_excerpt: "Tiêu đề mẫu dài",
+        suggested_rewrite: "Tiêu đề gọn",
+      },
+    ],
+  };
+  const minorErrs = validateLocalizeReviewOutput(minorOnlyReview, "vi", "M1", new Set(["L1-1"]));
+  assert.ok(minorErrs.some((e) => e.includes('không có lỗi "blocking"')));
+
+  // 2. stepKey routing: lesson-patch, lesson-patch:<type>, and localize-glossary inheritance & overrides
+  assert.equal(normalizeStepKey("lesson-patch"), "lesson-patch");
+  assert.equal(normalizeStepKey("patch:article"), "lesson-patch:article");
+  assert.equal(normalizeStepKey("localize-glossary"), "localize-glossary");
+  assert.equal(normalizeStepKey("glossary"), "localize-glossary");
+
+  const baseProfile = defaultAgentProfile();
+  assert.deepEqual(
+    resolveStepTarget(baseProfile, "lesson-patch", "article"),
+    resolveStepTarget(baseProfile, "lesson", "article"),
+  );
+  assert.deepEqual(
+    resolveStepTarget(baseProfile, "lesson-patch", "quiz"),
+    resolveStepTarget(baseProfile, "lesson", "quiz"),
+  );
+  assert.deepEqual(
+    resolveStepTarget(baseProfile, "localize-glossary"),
+    resolveStepTarget(baseProfile, "localize"),
+  );
+
+  const customProfile = defaultAgentProfile();
+  customProfile.steps["lesson-patch"] = { model: "sonnet" };
+  customProfile.steps["lesson-patch:article"] = { effort: "medium" };
+  customProfile.steps["localize-glossary"] = { provider: "claude", model: "sonnet", effort: "high" };
+  assert.deepEqual(resolveStepTarget(customProfile, "lesson-patch", "article"), {
+    provider: "claude",
+    model: "sonnet",
+    effort: "medium",
+  });
+  assert.deepEqual(resolveStepTarget(customProfile, "lesson-patch:article"), {
+    provider: "claude",
+    model: "sonnet",
+    effort: "medium",
+  });
+  assert.deepEqual(resolveStepTarget(customProfile, "lesson-patch", "quiz"), {
+    provider: "claude",
+    model: "sonnet",
+    effort: "high",
+  });
+  assert.deepEqual(resolveStepTarget(customProfile, "localize-glossary"), {
+    provider: "claude",
+    model: "sonnet",
+    effort: "high",
+  });
+  assert.deepEqual(getStepCapability("localize-glossary").allowed, getStepCapability("localize").allowed);
+  assert.deepEqual(
+    getStepCapability("lesson-patch:article").allowed,
+    getStepCapability("lesson-patch").allowed,
+  );
+
+  // 3. runLocalizeCourse: blocking+minor on L1-1 vs minor-only on L1-2 -> fixes ONLY L1-1 (with both issues)
+  // and keeps L1-2 untouched + marked unchanged: true in round 2; glossary uses stepKey="localize-glossary"
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "cm-sev-dedup-"));
+  try {
+    const slug = "sev-dedup-demo";
+    const cDir = path.join(tmp, ".course-runs", slug);
+    fs.mkdirSync(path.join(cDir, "lessons"), { recursive: true });
+    fs.mkdirSync(path.join(cDir, "curriculum"), { recursive: true });
+    fs.mkdirSync(path.join(tmp, ".course-plan"), { recursive: true });
+
+    fs.writeFileSync(
+      path.join(tmp, ".course-plan", "backlog.json"),
+      JSON.stringify({
+        proposals: [{ slug, map: slug, status: "chosen", produced_phases: [] }],
+      }),
+    );
+
+    fs.writeFileSync(
+      path.join(cDir, "brief.json"),
+      JSON.stringify({ slug, title: "Severity Demo", language: "en", target_locales: ["vi"] }),
+    );
+    fs.writeFileSync(
+      path.join(cDir, "handoff.json"),
+      JSON.stringify({
+        slug,
+        title: "Severity Demo",
+        phases: [
+          { id: "p1", title: "Phase 1", topics: [] },
+          { id: "p2", title: "Phase 2", topics: [] },
+        ],
+      }),
+    );
+    fs.writeFileSync(
+      path.join(cDir, "curriculum", "p1.json"),
+      JSON.stringify({
+        status: "draft",
+        outcomes: [{ outcome_id: "O1", text: "Understand basics" }],
+        no_video_reason: "P1_NO_VIDEO_UNIQUE",
+        no_code_reason: "P1_NO_CODE_UNIQUE",
+        unused_primary_videos: [{ video_id: "V1", reason: "P1_UNUSED_VID" }],
+        missing: ["P1_MISSING_NOTE"],
+        modules: [
+          {
+            module_id: "M1",
+            title: "Module One",
+            description: "Desc",
+            lessons: [
+              { lesson_id: "L1-1", title: "Lesson One", type: "article" },
+              { lesson_id: "L1-2", title: "Lesson Two", type: "article" },
+            ],
+          },
+        ],
+      }),
+    );
+    fs.writeFileSync(
+      path.join(cDir, "curriculum.json"),
+      JSON.stringify({
+        outcomes: [{ outcome_id: "O1", text: "Understand basics" }],
+        modules: [
+          {
+            module_id: "M1",
+            title: "Module One",
+            description: "Desc",
+            lessons: [
+              { lesson_id: "L1-1", title: "Lesson One", type: "article" },
+              { lesson_id: "L1-2", title: "Lesson Two", type: "article" },
+            ],
+          },
+        ],
+      }),
+    );
+    for (const [lid, title] of [
+      ["L1-1", "Lesson One"],
+      ["L1-2", "Lesson Two"],
+    ]) {
+      fs.writeFileSync(
+        path.join(cDir, "lessons", `${lid}.json`),
+        JSON.stringify({
+          lesson_id: lid,
+          title,
+          short_description: "Short.",
+          summary: "Summary.",
+          resources: [],
+          article: { description_markdown: `Content for ${lid}.`, diagrams: [] },
+          video: null,
+          quiz: null,
+          code: null,
+          practice: null,
+        }),
+      );
+    }
+
+    // Check phased course-review bundle deduplication
+    const crBundle = buildCourseStepBundle(tmp, slug, "course-review");
+    assert.match(crBundle.prompt, /# Ngoại lệ & metadata riêng của phase \(p1\)/);
+    assert.match(crBundle.prompt, /P1_NO_VIDEO_UNIQUE/);
+    assert.match(crBundle.prompt, /P1_NO_CODE_UNIQUE/);
+    assert.match(crBundle.prompt, /P1_UNUSED_VID/);
+    assert.match(crBundle.prompt, /P1_MISSING_NOTE/);
+    assert.doesNotMatch(crBundle.prompt, /# curriculum\/p1\.json/);
+    const titleOccurrences = (crBundle.prompt.match(/"module_id":"M1"/g) ?? []).length;
+    assert.equal(titleOccurrences, 1);
+
+    const fixPrompts: string[] = [];
+    const reviewPrompts: string[] = [];
+    const glossaryStepKeys: string[] = [];
+    let revRound = 0;
+
+    const locOut = await runLocalizeCourse(tmp, slug, {
+      locales: ["vi"],
+      maxReviewRounds: 2,
+      executor: async (_p, stepKey, _cwd, prompt, _t, hooks) => {
+        const sk = hooks?.schemaKey ?? stepKey;
+        if (sk === "localize-glossary") {
+          glossaryStepKeys.push(stepKey);
+          return {
+            provider: "mock",
+            model: "mock",
+            raw_output: "{}",
+            tokens: 5,
+            duration_ms: 1,
+            parsed_json: {
+              glossary: { locale: "vi", terms: [{ en: "token", localized: "token", keep_en: true, note: "giữ" }] },
+              course: {
+                title: "Kiểm thử mức độ",
+                short_description: "Mô tả ngắn.",
+                description: "Mô tả đầy đủ.",
+                learning_outcomes: ["Hiểu rõ quy trình"],
+                final_assignment_title: null,
+                final_assignment_description: null,
+                final_assignment_instructions: null,
+              },
+              sections: [{ module_id: "M1", title: "Chương một", description: "Giới thiệu" }],
+            },
+          };
+        }
+        if (sk === "localize-lesson") {
+          const isFix = prompt.includes("Style Review Issues to Resolve");
+          if (isFix) fixPrompts.push(prompt);
+          const lid = prompt.includes("`L1-1`") ? "L1-1" : "L1-2";
+          return {
+            provider: "mock",
+            model: "mock",
+            raw_output: "{}",
+            tokens: 5,
+            duration_ms: 1,
+            parsed_json: {
+              lesson_id: lid,
+              locale: "vi",
+              title: lid === "L1-1" ? (isFix ? "Bài một đã sửa" : "Bài một") : "Bài hai",
+              short_description: "Tóm tắt ngắn.",
+              summary: "Kết luận gọn.",
+              resources: [],
+              article: {
+                description_markdown:
+                  lid === "L1-1" && isFix
+                    ? "Nội dung bài một đã sửa."
+                    : lid === "L1-1"
+                      ? "Nội dung bài một ban đầu."
+                      : "Nội dung bài hai ban đầu.",
+                diagrams: [],
+              },
+              video: null,
+              quiz: null,
+              code: null,
+              practice: null,
+            },
+          };
+        }
+        reviewPrompts.push(prompt);
+        revRound += 1;
+        const passNow = revRound >= 2;
+        return {
+          provider: "mock",
+          model: "mock",
+          raw_output: "{}",
+          tokens: 5,
+          duration_ms: 1,
+          parsed_json: {
+            locale: "vi",
+            module_id: "M1",
+            verdict: passNow ? "pass" : "needs_fix",
+            checks: [
+              { criterion: "native_phrasing", result: passNow ? "ok" : "issue", basis: "check" },
+              { criterion: "register_and_glossary", result: "ok", basis: "ok" },
+              { criterion: "technical_accuracy", result: "ok", basis: "ok" },
+              { criterion: "pedagogical_clarity", result: "ok", basis: "ok" },
+            ],
+            issues: passNow
+              ? []
+              : [
+                  {
+                    lesson_id: "L1-1",
+                    location: "article.description_markdown",
+                    criterion: "native_phrasing",
+                    severity: "blocking",
+                    problem: "L1_1_BLOCKING_FLAG",
+                    original_excerpt: "Nội dung bài một ban đầu.",
+                    suggested_rewrite: "Nội dung bài một đã sửa.",
+                  },
+                  {
+                    lesson_id: "L1-1",
+                    location: "title",
+                    criterion: "native_phrasing",
+                    severity: "minor",
+                    problem: "L1_1_MINOR_FLAG",
+                    original_excerpt: "Bài một",
+                    suggested_rewrite: "Bài một đã sửa",
+                  },
+                  {
+                    lesson_id: "L1-2",
+                    location: "title",
+                    criterion: "native_phrasing",
+                    severity: "minor",
+                    problem: "L1_2_MINOR_ONLY_FLAG",
+                    original_excerpt: "Bài hai",
+                    suggested_rewrite: "Bài hai gọn",
+                  },
+                ],
+          },
+        };
+      },
+    });
+
+    assert.deepEqual(glossaryStepKeys, ["localize-glossary"]);
+    assert.equal(fixPrompts.length, 1);
+    assert.match(fixPrompts[0], /`L1-1`/);
+    assert.match(fixPrompts[0], /L1_1_BLOCKING_FLAG/);
+    assert.match(fixPrompts[0], /L1_1_MINOR_FLAG/);
+    assert.doesNotMatch(fixPrompts[0], /L1_2_MINOR_ONLY_FLAG/);
+    assert.deepEqual(locOut.results[0].modules_reviewed[0].fixed_lessons, ["L1-1"]);
+    assert.equal(locOut.results[0].modules_reviewed[0].verdict, "pass");
+    assert.equal(reviewPrompts.length, 2);
+    assert.match(reviewPrompts[1], /focusing on updated lessons \[L1-1\]/);
+    assert.match(reviewPrompts[1], /"lesson_id":"L1-2","unchanged":true/);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+  }
+});
+
+test("buildPlannerState & pnpm cm plan: unified map/catalog/phase/locale awareness table", () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "cm-planner-state-"));
+  try {
+    const planDir = path.join(tmp, ".course-plan");
+    fs.mkdirSync(path.join(planDir, "paths"), { recursive: true });
+    fs.mkdirSync(path.join(planDir, "evaluations"), { recursive: true });
+    fs.mkdirSync(path.join(tmp, ".course-runs", "ai-engineer", "locales", "vi"), { recursive: true });
+
+    fs.writeFileSync(
+      path.join(planDir, "catalog-export.json"),
+      JSON.stringify({
+        exported_at: "2026-12-01T00:00:00Z",
+        courses: [
+          {
+            slug: "solana-bootcamp",
+            title: "Solana Bootcamp",
+            modules: [],
+            published_lessons: [{ title: "Intro" }],
+            lesson_counts: { total: 205, published: 21 },
+          },
+        ],
+      }),
+    );
+
+    fs.writeFileSync(
+      path.join(planDir, "paths", "ai-engineer.json"),
+      JSON.stringify({
+        slug: "ai-engineer",
+        kind: "role",
+        entry: "AI Engineer",
+        title: "AI Engineer Path",
+        goal: "Build reliable LLM apps.",
+        status: "approved",
+        sources: [{ url: "https://example.com/ai", quote: "AI Engineering", observed_on: "2026-12-01" }],
+        phases: [
+          {
+            id: "p1",
+            title: "Foundations",
+            goal: "Understand API",
+            topics: [
+              {
+                id: "t1",
+                title: "Messages",
+                mark: "essential",
+                mental_model: "Stateless calls",
+                app_use: ["Send history"],
+                pitfalls: ["Overflow context"],
+                sources: ["https://example.com/ai/1"],
+              },
+            ],
+          },
+          {
+            id: "p2",
+            title: "RAG",
+            goal: "Build retrieval",
+            topics: [
+              {
+                id: "t2",
+                title: "Vector search",
+                mark: "essential",
+                mental_model: "Similarity + lexical",
+                app_use: ["Hybrid search"],
+                pitfalls: ["Chunk drift"],
+                sources: ["https://example.com/ai/2"],
+              },
+            ],
+          },
+        ],
+      }),
+    );
+
+    fs.writeFileSync(
+      path.join(planDir, "evaluations", "ai-engineer.json"),
+      JSON.stringify({
+        slug: "ai-engineer",
+        map: "ai-engineer",
+        evaluated_on: "2026-12-01",
+        catalog_courses: ["solana-bootcamp"],
+        compared_published_counts: { "solana-bootcamp": 21 },
+        draft_lessons_ignored: 0,
+        catalog: { verdict: "new", basis: "New AI track", refs: [] },
+        feasibility: { verdict: "feasible", basis: "Supported" },
+        evidence: [{ claim: "In demand", kind: "inferred", urls: ["https://example.com/ai"], observed_on: "2026-12-01" }],
+        handoff: {
+          title: "AI Engineer",
+          language: "en",
+          target_locales: ["vi", "ja"],
+          audience: "Developers",
+          level: "intermediate",
+          promise: "Build LLM systems.",
+          final_product: "GitHub repo + notes",
+          out_of_scope: [],
+        },
+      }),
+    );
+
+    fs.writeFileSync(
+      path.join(planDir, "backlog.json"),
+      JSON.stringify({
+        focus: {
+          paths: [
+            { path: "ai-engineer", kind: "role", entry: "AI Engineer" },
+            { path: "solana", kind: "ecosystem", entry: "Solana" },
+          ],
+        },
+        proposals: [
+          {
+            slug: "ai-engineer",
+            map: "ai-engineer",
+            title: "AI Engineer",
+            status: "chosen",
+            added_on: "2026-12-01",
+            produced_phases: ["p1"],
+          },
+        ],
+      }),
+    );
+
+    fs.writeFileSync(
+      path.join(tmp, ".course-runs", "ai-engineer", "brief.json"),
+      JSON.stringify({ slug: "ai-engineer", title: "AI Engineer", language: "en", target_locales: ["vi", "ja"] }),
+    );
+    fs.writeFileSync(
+      path.join(tmp, ".course-runs", "ai-engineer", "locales", "vi", "course.json"),
+      JSON.stringify({ title: "Kỹ sư AI" }),
+    );
+
+    const state = buildPlannerState(tmp);
+    assert.equal(state.focus_count, 2);
+    assert.equal(state.catalog_export_status, "fresh");
+    assert.equal(state.rows.length, 2);
+
+    const aiRow = state.rows[0];
+    assert.equal(aiRow.map_slug, "ai-engineer");
+    assert.equal(aiRow.map_status, "approved");
+    assert.equal(aiRow.phases_done, 1);
+    assert.equal(aiRow.phases_total, 2);
+    assert.equal(aiRow.next_phase?.id, "p2");
+    assert.equal(aiRow.primary_locale, "en");
+    assert.deepEqual(aiRow.localized_locales, ["vi"]);
+    assert.equal(aiRow.next_action, "continue_phase");
+
+    const solRow = state.rows[1];
+    assert.equal(solRow.map_slug, "solana");
+    assert.equal(solRow.map_status, "missing");
+    assert.equal(solRow.next_action, "build_map");
+    assert.deepEqual(solRow.related_db_courses, [{ slug: "solana-bootcamp", published: 21, total: 205 }]);
+
+    const md = formatPlannerStateTable(state);
+    assert.match(md, /\| ai-engineer \| role \| approved \(2p\) \| ai-engineer \(chosen\) \| 1\/2 \(next: p2\) \| en \(1\/2 loc\) \| — \| continue_phase \|/);
+    assert.match(md, /\| solana \| ecosystem \| missing \| — \| — \| — \| solana-bootcamp \(21 pub\) \| build_map \|/);
+
+    const cliPath = path.join(REPO_ROOT, "scripts/course-manager/cli.ts");
+    const cliRes = spawnSync("node", [cliPath, "--repo", tmp, "--json", "plan"], { encoding: "utf8" });
+    assert.equal(cliRes.status, 0, cliRes.stderr);
+    const parsedCli = JSON.parse(cliRes.stdout) as { rows: Array<{ map_slug: string; next_action: string }> };
+    assert.equal(parsedCli.rows[0].next_action, "continue_phase");
+    assert.equal(parsedCli.rows[1].next_action, "build_map");
+
+    // 2. Legacy brief without language falls back to "vi", and uncompared produced course makes buildPlannerState match decideNext -> "evaluate"
+    fs.writeFileSync(
+      path.join(tmp, ".course-runs", "ai-engineer", "brief.json"),
+      JSON.stringify({ slug: "ai-engineer", title: "AI Engineer" }),
+    );
+    const extraDir = path.join(tmp, ".course-runs", "extra-produced-demo");
+    fs.mkdirSync(path.join(extraDir, "lessons"), { recursive: true });
+    fs.mkdirSync(path.join(extraDir, "reviews"), { recursive: true });
+    fs.writeFileSync(path.join(extraDir, "brief.json"), JSON.stringify({ slug: "extra-produced-demo", title: "Extra" }));
+    fs.writeFileSync(
+      path.join(extraDir, "curriculum.json"),
+      JSON.stringify({ modules: [{ module_id: "M1", lessons: [{ lesson_id: "L1-1", title: "L1" }] }] }),
+    );
+    fs.writeFileSync(path.join(extraDir, "lessons", "L1-1.json"), JSON.stringify({ lesson_id: "L1-1" }));
+    fs.writeFileSync(path.join(extraDir, "reviews", "L1-1.json"), JSON.stringify({ verdict: "pass" }));
+
+    const blockedState = buildPlannerState(tmp);
+    assert.equal(blockedState.rows[0].primary_locale, "vi");
+    assert.equal(blockedState.rows[0].next_action, "evaluate");
+    assert.ok(blockedState.warnings.some((w) => w.includes("extra-produced-demo")));
+
+    // 3. Token boundary matching + local produced matching + solidity alias for ethereum
+    fs.writeFileSync(
+      path.join(planDir, "catalog-export.json"),
+      JSON.stringify({
+        exported_at: "2026-12-01T00:00:00Z",
+        courses: [
+          { slug: "solidity-developer", title: "Solidity", modules: [], published_lessons: [{ title: "L" }], lesson_counts: { total: 37, published: 37 } },
+          { slug: "javascript-basics", title: "JS", modules: [], published_lessons: [{ title: "L" }], lesson_counts: { total: 10, published: 10 } },
+          { slug: "go-concurrency", title: "Go", modules: [], published_lessons: [{ title: "L" }], lesson_counts: { total: 8, published: 8 } },
+        ],
+      }),
+    );
+    const localEthDir = path.join(tmp, ".course-runs", "ethereum-solidity-foundry");
+    fs.mkdirSync(path.join(localEthDir, "lessons"), { recursive: true });
+    fs.mkdirSync(path.join(localEthDir, "reviews"), { recursive: true });
+    fs.writeFileSync(path.join(localEthDir, "brief.json"), JSON.stringify({ slug: "ethereum-solidity-foundry", title: "Eth" }));
+    fs.writeFileSync(
+      path.join(localEthDir, "curriculum.json"),
+      JSON.stringify({ modules: [{ module_id: "M1", lessons: [{ lesson_id: "L1-1", title: "L1" }] }] }),
+    );
+    fs.writeFileSync(path.join(localEthDir, "lessons", "L1-1.json"), JSON.stringify({ lesson_id: "L1-1" }));
+    fs.writeFileSync(path.join(localEthDir, "reviews", "L1-1.json"), JSON.stringify({ verdict: "pass" }));
+    fs.writeFileSync(
+      path.join(planDir, "backlog.json"),
+      JSON.stringify({
+        focus: {
+          paths: [
+            { path: "ethereum", kind: "ecosystem", entry: "Ethereum" },
+            { path: "java", kind: "skill", entry: "Java" },
+            { path: "go", kind: "skill", entry: "Go" },
+          ],
+        },
+        proposals: [],
+      }),
+    );
+    const tokState = buildPlannerState(tmp);
+    const ethRow = tokState.rows.find((r) => r.map_slug === "ethereum");
+    const javaRow = tokState.rows.find((r) => r.map_slug === "java");
+    const goRow = tokState.rows.find((r) => r.map_slug === "go");
+    assert.deepEqual(ethRow?.related_db_courses, [{ slug: "solidity-developer", published: 37, total: 37 }]);
+    assert.deepEqual(ethRow?.related_local_courses, [{ slug: "ethereum-solidity-foundry", total: 1 }]);
+    assert.deepEqual(javaRow?.related_db_courses, []);
+    assert.deepEqual(goRow?.related_db_courses, [{ slug: "go-concurrency", published: 8, total: 8 }]);
+    const tokMd = formatPlannerStateTable(tokState);
+    assert.match(tokMd, /solidity-developer \(37 pub\), ethereum-solidity-foundry \(1 local\)/);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }

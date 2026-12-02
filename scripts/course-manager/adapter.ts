@@ -96,6 +96,10 @@ const STEP_CAPABILITY_TABLE: Record<
     allowed: [...BASE_TOOLS],
     required: () => [],
   },
+  "localize-glossary": {
+    allowed: [...BASE_TOOLS],
+    required: () => [],
+  },
   "localize-review": {
     allowed: [...BASE_TOOLS],
     required: () => [],
@@ -112,6 +116,7 @@ function canonicalCapabilityKey(
   }
   const lower = stepKey.trim().toLowerCase();
   if (lower.startsWith("lesson:")) return "lesson";
+  if (lower.startsWith("lesson-patch:")) return "lesson-patch";
   return lower;
 }
 

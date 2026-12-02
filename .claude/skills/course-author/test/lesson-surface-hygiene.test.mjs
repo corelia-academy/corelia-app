@@ -343,3 +343,92 @@ test("H-07: edge case chất lượng fill (trùng solution, đáp án rỗng/tr
   assert.ok(sameSrc.stdout.includes("fill-đáp-án"), sameSrc.stdout);
   assert.ok(sameSrc.stdout.includes("starter_source trùng reference_solution"), sameSrc.stdout);
 });
+
+test("H-08: nhãn-bài chặn lặp cùng Part chưa gộp cho cả vi và en, nhưng cho phép gộp hoặc khác Part", () => {
+  // 1. vi: lặp cùng Part -> lỗi
+  const viBad = runLintOnCourseCopy((tmpDir) => {
+    const l1Path = path.join(tmpDir, "lessons", "L1-1.json");
+    const l1 = makeCleanArticle(JSON.parse(fs.readFileSync(l1Path, "utf8")));
+    l1.article.description_markdown += "\n\nBạn đã thấy cách tính ở Part A, Bài 1 và Part A, Bài 2 trước đó.";
+    fs.writeFileSync(l1Path, JSON.stringify(l1));
+  }, ["L1-1"]);
+  assert.equal(viBad.status, 1, viBad.stdout);
+  assert.match(viBad.stdout, /nhãn-bài.*lặp cùng Part/);
+
+  // 2. vi: đã gộp hoặc khác Part -> đạt
+  const viGood = runLintOnCourseCopy((tmpDir) => {
+    const l1Path = path.join(tmpDir, "lessons", "L1-1.json");
+    const l1 = makeCleanArticle(JSON.parse(fs.readFileSync(l1Path, "utf8")));
+    l1.article.description_markdown += "\n\nXem lại Part A (Bài 1, Bài 2) hoặc đối chiếu Part A, Bài 2 và Part B, Bài 1.";
+    fs.writeFileSync(l1Path, JSON.stringify(l1));
+  }, ["L1-1"]);
+  assert.equal(viGood.status, 0, viGood.stdout);
+
+  // 3. en: lặp cùng Part -> lỗi; gộp / khác Part -> đạt
+  const tmpEn = fs.mkdtempSync(path.join(os.tmpdir(), "hygiene-en-part-"));
+  try {
+    fs.mkdirSync(path.join(tmpEn, "lessons"), { recursive: true });
+    fs.mkdirSync(path.join(tmpEn, "verification"), { recursive: true });
+    fs.writeFileSync(path.join(tmpEn, "brief.json"), JSON.stringify({ slug: "en-demo", title: "Demo", language: "en" }));
+    fs.writeFileSync(
+      path.join(tmpEn, "curriculum.json"),
+      JSON.stringify({
+        modules: [
+          {
+            module_id: "M1",
+            title: "Module A",
+            lessons: [
+              { lesson_id: "L1-1", title: "First", type: "article" },
+              { lesson_id: "L1-2", title: "Second", type: "article" },
+            ],
+          },
+          {
+            module_id: "M2",
+            title: "Module B",
+            lessons: [{ lesson_id: "L2-1", title: "Third", type: "article" }],
+          },
+        ],
+      }),
+    );
+    fs.writeFileSync(
+      path.join(tmpEn, "labels.json"),
+      JSON.stringify({
+        lessons: {
+          "L1-1": "Part A, Lesson 1",
+          "L1-2": "Part A, Lesson 2",
+          "L2-1": "Part B, Lesson 1",
+        },
+      }),
+    );
+    fs.writeFileSync(path.join(tmpEn, "verification", "L1-1.md"), "# V\n");
+
+    const writeEnLesson = (md) => {
+      fs.writeFileSync(
+        path.join(tmpEn, "lessons", "L1-1.json"),
+        JSON.stringify({
+          lesson_id: "L1-1",
+          title: "First",
+          short_description: "Summary.",
+          summary: "Done.",
+          resources: [],
+          article: { description_markdown: md, diagrams: [] },
+          video: null,
+          quiz: null,
+          code: null,
+          practice: null,
+        }),
+      );
+    };
+
+    writeEnLesson("Compare Part A, Lesson 1 and Part A, Lesson 2 before proceeding.");
+    const enBad = spawnSync("node", [lintScript, tmpEn, "L1-1"], { encoding: "utf8" });
+    assert.equal(enBad.status, 1, enBad.stdout);
+    assert.match(enBad.stdout, /nhãn-bài.*repeats the same Part/);
+
+    writeEnLesson("Compare Part A (Lesson 1, Lesson 2) with Part A, Lesson 2 and Part B, Lesson 1.");
+    const enGood = spawnSync("node", [lintScript, tmpEn, "L1-1"], { encoding: "utf8" });
+    assert.equal(enGood.status, 0, enGood.stdout);
+  } finally {
+    fs.rmSync(tmpEn, { recursive: true, force: true });
+  }
+});

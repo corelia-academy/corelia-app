@@ -322,3 +322,67 @@ test("catalog-snapshot: V-07 - catalog.json lọc modules chỉ giữ bài publi
   }
 });
 
+test("catalog-snapshot: khóa chạy theo phase mới xong 1/2 phase giữ state in_production và ghi map/phases/locales", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cat-snap-phased-"));
+  try {
+    const planDir = path.join(tmpDir, ".course-plan");
+    fs.mkdirSync(planDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(planDir, "backlog.json"),
+      JSON.stringify({
+        proposals: [
+          {
+            slug: "demo-phased",
+            map: "demo-map",
+            status: "chosen",
+            produced_phases: ["p1"],
+          },
+        ],
+      }),
+    );
+
+    const runDir = path.join(tmpDir, ".course-runs", "demo-phased");
+    fs.mkdirSync(path.join(runDir, "lessons"), { recursive: true });
+    fs.mkdirSync(path.join(runDir, "reviews"), { recursive: true });
+    fs.mkdirSync(path.join(runDir, "locales", "vi"), { recursive: true });
+    fs.writeFileSync(
+      path.join(runDir, "handoff.json"),
+      "\uFEFF" +
+        JSON.stringify({
+          slug: "demo-phased",
+          map: "demo-map",
+          phases: [
+            { id: "p1", title: "P1" },
+            { id: "p2", title: "P2" },
+          ],
+        }),
+    );
+    fs.writeFileSync(
+      path.join(runDir, "brief.json"),
+      JSON.stringify({ slug: "demo-phased", title: "Demo Phased", language: "en" }),
+    );
+    fs.writeFileSync(
+      path.join(runDir, "curriculum.json"),
+      JSON.stringify({
+        modules: [{ module_id: "M1", lessons: [{ lesson_id: "L1-1", title: "Intro" }] }],
+      }),
+    );
+    fs.writeFileSync(path.join(runDir, "lessons", "L1-1.json"), JSON.stringify({ lesson_id: "L1-1" }));
+    fs.writeFileSync(path.join(runDir, "reviews", "L1-1.json"), JSON.stringify({ verdict: "pass" }));
+    fs.writeFileSync(path.join(runDir, "reviews", "curriculum.json"), JSON.stringify({ verdict: "pass" }));
+    fs.writeFileSync(path.join(runDir, "locales", "vi", "course.json"), JSON.stringify({ title: "Bản Việt" }));
+
+    const result = takeCatalogSnapshot(tmpDir);
+    const entry = result.courses.find((c) => c.slug === "demo-phased");
+    assert.ok(entry);
+    assert.strictEqual(entry.state, "in_production");
+    assert.strictEqual(entry.map, "demo-map");
+    assert.strictEqual(entry.phases_done, 1);
+    assert.strictEqual(entry.phases_total, 2);
+    assert.strictEqual(entry.primary_locale, "en");
+    assert.deepStrictEqual(entry.localized_locales, ["vi"]);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
