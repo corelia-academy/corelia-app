@@ -99,7 +99,7 @@ export function OcCredentialModal({
 
   const holderName = profile?.full_name?.trim() || null;
   const profileHandle = profile?.username?.trim() || profile?.ocid?.trim() || profile?.id;
-  const profilePath = profileHandle ? `/@${profileHandle}` : "/account/settings";
+  const profilePath = profileHandle ? `/@${encodeURIComponent(profileHandle)}` : "/account/settings";
   const holderOcid = profile?.ocid?.trim() || null;
   const hasName = Boolean(holderName);
   const hasOcid = Boolean(holderOcid);

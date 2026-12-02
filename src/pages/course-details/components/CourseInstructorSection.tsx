@@ -140,11 +140,16 @@ function InstructorCard({
 
       {bio ? (
         <div className="mt-3 border-t border-border-subtle pt-3">
-          <Markdown
-            content={bio}
-            variant="bio"
-            className="max-h-28 overflow-hidden text-body-medium text-foreground/90"
-          />
+          <div
+            data-slot="instructor-bio"
+            className="line-clamp-4 overflow-hidden"
+          >
+            <Markdown
+              content={bio}
+              variant="bio"
+              className="text-body-medium leading-relaxed text-foreground/90"
+            />
+          </div>
         </div>
       ) : null}
     </div>
@@ -211,10 +216,11 @@ export function CourseInstructorSection({
   const mainBio = profile.instructor_bio?.trim() || profile.bio?.trim();
 
   const mainSocialLinks: InstructorSocialLink[] = [...(profile.instructor_social_links ?? [])];
-  if (profile.instructor_website?.trim()) {
-    const alreadyHas = mainSocialLinks.some((l) => l.url === profile.instructor_website);
+  const mainWebsite = profile.instructor_website?.trim() || profile.website?.trim();
+  if (mainWebsite) {
+    const alreadyHas = mainSocialLinks.some((l) => l.url.trim() === mainWebsite);
     if (!alreadyHas) {
-      mainSocialLinks.push({ platform: "website", url: profile.instructor_website });
+      mainSocialLinks.push({ platform: "website", url: mainWebsite });
     }
   }
 

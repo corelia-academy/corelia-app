@@ -52,7 +52,7 @@ function InlineMarkdown({ value }: { value: string }) {
 
 function BioMarkdown({ value, className }: { value: string; className?: string }) {
   return (
-    <div className={cn("space-y-1.5 text-body-large font-body text-foreground-subtle [overflow-wrap:anywhere]", className)}>
+    <div className={cn("space-y-1.5 text-body-large leading-relaxed font-body text-foreground-subtle [overflow-wrap:anywhere]", className)}>
       <ReactMarkdown
         remarkPlugins={[remarkGfm]}
         rehypePlugins={[rehypeSanitize]}

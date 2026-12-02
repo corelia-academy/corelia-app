@@ -256,7 +256,9 @@
       "share": "프로필 공유",
       "shareCopied": "프로필 링크를 복사했습니다.",
       "shareCopyFailed": "링크를 복사하지 못했습니다.",
-      "editAvatar": "아바타 편집"
+      "editAvatar": "아바타 편집",
+      "showMoreBio": "더 보기",
+      "hideBio": "숨기기"
     },
     "cover": {
       "add": "커버 이미지 추가"

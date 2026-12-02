@@ -240,6 +240,6 @@ export function AvatarSettingsRoute() {
   const navigate = useNavigate();
   const { user, profile } = useAuth();
   const profileHandle = profile?.username?.trim() || profile?.ocid?.trim() || profile?.id || user?.id;
-  const fallbackPath = profileHandle ? `/@${profileHandle}` : "/account/settings";
+  const fallbackPath = profileHandle ? `/@${encodeURIComponent(profileHandle)}` : "/account/settings";
   return <AvatarEditorModal open onOpenChange={(open) => { if (!open) navigate(fallbackPath); }} />;
 }

@@ -24,7 +24,6 @@ import { toast } from "sonner";
 import { UserAvatar } from "@/components/UserAvatar";
 import { AvatarAction } from "@/components/ui/avatar";
 import { SectionHeader } from "@/components/SectionHeader";
-import { Markdown } from "@/components/markdown/Markdown";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -48,6 +47,7 @@ import { XpStatPanel } from "@/features/xp/XpStatPanel";
 
 import { AvatarEditorModal } from "@/pages/account/AvatarSettingsRoute";
 import { EditProfileModal } from "./components/EditProfileModal";
+import { ProfileBio } from "./components/ProfileBio";
 import { UserProfileAchievementsSection } from "./components/UserProfileAchievementsSection";
 import { XpActivity } from "@/features/xp/XpActivity";
 // TODO(figma-profile): Figma hồ sơ chưa có Hackathon, ẩn tạm; bật lại khi có thiết kế
@@ -266,16 +266,17 @@ export default function UserProfileLayout() {
       ? followerCountOverride.count
       : Number(profile?.follower_count ?? 0);
 
-  const website =
-    profile?.website?.trim() || profile?.instructor_website?.trim() || null;
-  // `bio` 1 dòng dùng cho thẻ meta SEO; `bioMarkdown` giữ xuống dòng cho phần hiển thị Hero
-  const bio =
-    readableProfileText(profile?.bio) ||
-    readableProfileText(profile?.instructor_bio);
-  const bioMarkdown =
-    readableProfileMarkdown(profile?.bio) ||
-    readableProfileMarkdown(profile?.instructor_bio);
   const isInstructor = profile?.role === "instructor";
+  const website = isInstructor
+    ? profile?.instructor_website?.trim() || profile?.website?.trim() || null
+    : profile?.website?.trim() || profile?.instructor_website?.trim() || null;
+  // `bio` 1 dòng dùng cho thẻ meta SEO; `bioMarkdown` giữ xuống dòng cho phần hiển thị Hero
+  const bio = isInstructor
+    ? readableProfileText(profile?.instructor_bio) || readableProfileText(profile?.bio)
+    : readableProfileText(profile?.bio) || readableProfileText(profile?.instructor_bio);
+  const bioMarkdown = isInstructor
+    ? readableProfileMarkdown(profile?.instructor_bio) || readableProfileMarkdown(profile?.bio)
+    : readableProfileMarkdown(profile?.bio) || readableProfileMarkdown(profile?.instructor_bio);
   const activeTab: ProfileTab =
     isProfileTab(requestedTab) && (requestedTab !== "courses" || isInstructor)
       ? requestedTab
@@ -416,11 +417,7 @@ export default function UserProfileLayout() {
                   </div>
                   {renderCounts("-ml-xs mt-3 flex md:hidden")}
                   {bioMarkdown ? (
-                    <Markdown
-                      content={bioMarkdown}
-                      variant="bio"
-                      className="mt-2 max-w-[499px]"
-                    />
+                    <ProfileBio key={profile.id} content={bioMarkdown} />
                   ) : null}
                 </>
               ) : (

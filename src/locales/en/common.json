@@ -256,7 +256,9 @@
       "share": "Share profile",
       "shareCopied": "Profile link copied.",
       "shareCopyFailed": "Couldn't copy the link.",
-      "editAvatar": "Edit avatar"
+      "editAvatar": "Edit avatar",
+      "showMoreBio": "Show more",
+      "hideBio": "Hide"
     },
     "cover": {
       "add": "Add cover image"

@@ -49,6 +49,8 @@ const InstructorDetail = () => {
 
   const instructorBio =
     profile?.instructor_bio?.trim() || profile?.bio?.trim() || undefined;
+  const instructorWebsite =
+    profile?.instructor_website?.trim() || profile?.website?.trim() || undefined;
 
   // A failed request (network/server) is not "not found": offer a retry instead.
   const loadFailed = isValidUuid && detailQuery.isError && !detailQuery.data;
@@ -182,9 +184,9 @@ const InstructorDetail = () => {
                     <span>{profile.instructor_organization}</span>
                   </span>
                 )}
-                {profile.instructor_website && (
+                {instructorWebsite && (
                   <a
-                    href={profile.instructor_website}
+                    href={instructorWebsite}
                     target="_blank"
                     rel="noreferrer"
                     className="inline-flex items-center gap-2 text-primary hover:underline"
@@ -197,13 +199,13 @@ const InstructorDetail = () => {
             </div>
           </div>
 
-          {profile.instructor_bio ? (
+          {instructorBio ? (
             <div className="mt-5 border-t border-border-subtle pt-4">
               <h2 className="mb-2 text-heading-small font-display text-foreground">
                 {translate("detail.instructorDetail.bioTitle")}
               </h2>
               <Markdown
-                content={profile.instructor_bio}
+                content={instructorBio}
                 variant="bio"
                 className="text-sm leading-relaxed text-foreground/90"
               />

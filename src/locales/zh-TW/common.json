@@ -256,7 +256,9 @@
       "share": "分享個人檔案",
       "shareCopied": "已複製個人檔案連結。",
       "shareCopyFailed": "無法複製連結。",
-      "editAvatar": "編輯頭像"
+      "editAvatar": "編輯頭像",
+      "showMoreBio": "展開更多",
+      "hideBio": "收合"
     },
     "cover": {
       "add": "新增封面圖片"

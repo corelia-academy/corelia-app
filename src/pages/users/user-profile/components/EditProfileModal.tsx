@@ -36,19 +36,19 @@ export function EditProfileModal({
   const { t: tAccount } = useTranslation("account");
   const { user, profile, refreshProfile } = useAuth();
   const isInstructor = profile?.role === "instructor";
+  const initialBio = isInstructor
+    ? (profile?.instructor_bio?.trim() ? profile.instructor_bio : (profile?.bio ?? ""))
+    : (profile?.bio ?? "");
+  const initialWebsite = isInstructor
+    ? (profile?.instructor_website?.trim() ? profile.instructor_website : (profile?.website ?? ""))
+    : (profile?.website ?? "");
   const [fullName, setFullName] = useState(profile?.full_name ?? "");
-  const [bio, setBio] = useState(
-    profile?.bio ?? (isInstructor ? profile?.instructor_bio ?? "" : ""),
-  );
-  const [website, setWebsite] = useState(
-    profile?.website ?? (isInstructor ? profile?.instructor_website ?? "" : ""),
-  );
+  const [bio, setBio] = useState(initialBio);
+  const [website, setWebsite] = useState(initialWebsite);
   const [headline, setHeadline] = useState(profile?.instructor_headline ?? "");
   const [organization, setOrganization] = useState(profile?.instructor_organization ?? "");
   const [links, setLinks] = useState(() => toLinkFields(profile?.instructor_social_links ?? []));
-  const [showWebsite, setShowWebsite] = useState(
-    Boolean(profile?.website || (isInstructor && profile?.instructor_website)),
-  );
+  const [showWebsite, setShowWebsite] = useState(Boolean(initialWebsite.trim()));
   const originLabel =
     profile?.instructor_origin === "corelia"
       ? tAccount("instructorProfile.origin.corelia")
@@ -81,7 +81,10 @@ export function EditProfileModal({
   function duplicateInputProps(slotId: string) {
     const duplicate = duplicateSlots.get(slotId);
     if (!duplicate) return {};
+    const warningId =
+      duplicate.duplicateOf !== null ? `profile-duplicate-link-${slotId}` : undefined;
     return {
+      ...(warningId ? { "aria-describedby": warningId } : {}),
       renderTrailingContent: () =>
         duplicate.duplicateOf === null ? (
           <Badge size="xsmall" color="gray" variant="outline">
@@ -89,6 +92,7 @@ export function EditProfileModal({
           </Badge>
         ) : (
           <Badge
+            id={warningId}
             size="small"
             color="warning"
             variant="outline"

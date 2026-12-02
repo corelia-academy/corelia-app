@@ -56,11 +56,15 @@ function InstructorProfileSection() {
   const { t } = useTranslation("account");
   const { user, profile, refreshProfile } = useAuth();
   const [headline, setHeadline] = useState(profile?.instructor_headline ?? "");
-  const [bio, setBio] = useState(profile?.instructor_bio ?? "");
+  const [bio, setBio] = useState(
+    profile?.instructor_bio?.trim() ? profile.instructor_bio : (profile?.bio ?? ""),
+  );
   const [organization, setOrganization] = useState(
     profile?.instructor_organization ?? "",
   );
-  const [website, setWebsite] = useState(profile?.instructor_website ?? "");
+  const [website, setWebsite] = useState(
+    profile?.instructor_website?.trim() ? profile.instructor_website : (profile?.website ?? ""),
+  );
   const [socialLinks, setSocialLinks] = useState<InstructorSocialLink[]>(
     profile?.instructor_social_links ?? [],
   );
@@ -120,11 +124,15 @@ function InstructorProfileSection() {
     setSaving(true);
     try {
       if (!user) return;
+      const trimmedBio = bio.trim() || null;
+      const trimmedWebsite = website.trim() || null;
       await updateProfileForUser(user, {
-        instructor_headline: headline || null,
-        instructor_bio: bio || null,
-        instructor_organization: organization || null,
-        instructor_website: website || null,
+        bio: trimmedBio,
+        website: trimmedWebsite,
+        instructor_headline: headline.trim() || null,
+        instructor_bio: trimmedBio,
+        instructor_organization: organization.trim() || null,
+        instructor_website: trimmedWebsite,
         instructor_social_links: socialLinks.length > 0 ? socialLinks : null,
       });
       await refreshProfile(user);

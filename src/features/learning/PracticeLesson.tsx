@@ -16,7 +16,7 @@ import type { ArtifactField, LessonRendererProps } from "./types";
 export function PracticeLesson(props: LessonRendererProps) {
   const { user, profile } = useAuth();
   const profileHandle = profile?.username?.trim() || profile?.ocid?.trim() || profile?.id || user?.id;
-  const profilePath = profileHandle ? `/@${profileHandle}` : "/account/settings";
+  const profilePath = profileHandle ? `/@${encodeURIComponent(profileHandle)}` : "/account/settings";
   return <Practice key={`${props.courseId}:${props.lesson.id}:${props.lesson.practice_config?.revision}:${props.mode}:${user?.id}:${props.draftEpoch ?? 0}`} {...props} userId={user?.id} profilePath={profilePath} />;
 }
 function Practice({ lesson, mode, courseId, userId, profilePath, onAction, onComplete, contentLocale, draftEpoch = 0 }: LessonRendererProps & { userId?: string; profilePath: string }) {

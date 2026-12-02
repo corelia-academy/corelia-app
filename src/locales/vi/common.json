@@ -256,7 +256,9 @@
       "share": "Chia sẻ hồ sơ",
       "shareCopied": "Đã sao chép liên kết hồ sơ.",
       "shareCopyFailed": "Không thể sao chép liên kết.",
-      "editAvatar": "Chỉnh sửa avatar"
+      "editAvatar": "Chỉnh sửa avatar",
+      "showMoreBio": "Xem thêm",
+      "hideBio": "Ẩn"
     },
     "cover": {
       "add": "Thêm ảnh bìa"
