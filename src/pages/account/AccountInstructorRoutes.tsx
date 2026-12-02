@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Navigate } from "react-router";
+// TODO(legacy-account-cleanup): Xóa ở Lượt B
+// import { Navigate } from "react-router";
 import { GithubLogo } from "@phosphor-icons/react";
 import {
   Building2,
@@ -18,7 +19,8 @@ import {
   Instagram,
 } from "lucide-react";
 import { useAuth } from "@/stores/authStore";
-import { RouteSkeleton } from "@/components/loading/RouteSkeleton";
+// TODO(legacy-account-cleanup): Xóa ở Lượt B
+// import { RouteSkeleton } from "@/components/loading/RouteSkeleton";
 import { updateProfileForUser } from "@/lib/profile";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -407,17 +409,18 @@ function InstructorProfileSection() {
   );
 }
 
-export function AccountInstructorProfileRoute() {
-  const { profile, profileLoading } = useAuth();
-  // Hard reload: wait for the profile before deciding, or instructors get bounced to /account.
-  if (profileLoading) {
-    return <RouteSkeleton variant="form" bare />;
-  }
-  if (profile?.role !== "instructor") {
-    return <Navigate to="/account" replace />;
-  }
-  return <InstructorProfileSection key={profile.id} />;
-}
+// TODO(legacy-account-cleanup): Xóa hẳn ở Lượt B (chỉ giữ InstructorWorkspaceProfileRoute cho /instructor/profile)
+// export function AccountInstructorProfileRoute() {
+//   const { profile, profileLoading } = useAuth();
+//   // Hard reload: wait for the profile before deciding, or instructors get bounced to /account.
+//   if (profileLoading) {
+//     return <RouteSkeleton variant="form" bare />;
+//   }
+//   if (profile?.role !== "instructor") {
+//     return <Navigate to="/account" replace />;
+//   }
+//   return <InstructorProfileSection key={profile.id} />;
+// }
 
 export function InstructorWorkspaceProfileRoute() {
   return (

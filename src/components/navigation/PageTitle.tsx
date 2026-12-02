@@ -54,10 +54,11 @@ export type PageTitleKey =
   | "jobDetail"
   | "search"
   | "publicProfile"
-  | "accountProfile"
+  // TODO(legacy-account-cleanup): Xóa ở Lượt B
+  // | "accountProfile"
   | "accountCv"
   | "accountSettings"
-  | "accountProjects"
+  // | "accountProjects"
   | "instructorProfile"
   | "users"
   | "instructors"

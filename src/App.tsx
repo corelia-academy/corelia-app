@@ -602,10 +602,12 @@ function ApplicationRoutes() {
                   </RequireAuth>
                 }
               />
+              {/* TODO(legacy-account-cleanup): Xóa hẳn ở Lượt B
               <Route path="account" element={<Navigate to="/account/settings" replace />} />
               <Route path="account/profile" element={<Navigate to="/account/settings" replace />} />
               <Route path="account/projects" element={<Navigate to="/projects" replace />} />
               <Route path="account/instructor" element={<Navigate to="/instructor/profile" replace />} />
+              */}
               {/* TODO(legacy-account): Đã khóa giao diện Account cũ; giữ file nguồn để tham chiếu làm popup Project rồi xóa sau.
               <Route
                 path="account"

@@ -300,7 +300,7 @@ describe("admin component detail pages", () => {
     expect(document.body.querySelector('[data-testid="avatar-user-menu"]')).not.toBeNull();
     expect(
       document.body.querySelectorAll('[data-testid="avatar-user-menu"] [role="menuitem"]'),
-    ).toHaveLength(6);
+    ).toHaveLength(5);
     expect(
       document.body.querySelectorAll('[data-testid="avatar-user-menu"] a'),
     ).toHaveLength(0);

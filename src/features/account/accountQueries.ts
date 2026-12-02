@@ -6,11 +6,13 @@ import {
   countMintedCredentials,
   getNotificationPreferences,
 } from "@/lib/notificationPreferences";
-import { listMyProjectsForAccount } from "@/lib/projects";
+// TODO(legacy-account-cleanup): Xóa ở Lượt B
+// import { listMyProjectsForAccount } from "@/lib/projects";
 
 export const accountKeys = {
   all: ["account"] as const,
-  projects: (userId: string) => [...accountKeys.all, "projects", userId] as const,
+  // TODO(legacy-account-cleanup): Xóa ở Lượt B
+  // projects: (userId: string) => [...accountKeys.all, "projects", userId] as const,
   notificationPreferences: (userId: string) =>
     [...accountKeys.all, "notification-preferences", userId] as const,
   mintedCredentialCount: (userId: string) =>
@@ -21,15 +23,16 @@ function privateMeta(userId: string) {
   return { scope: "private", userId, showInGlobalLoading: false } as const;
 }
 
-export function accountProjectsQueryOptions(userId: string | undefined) {
-  return queryOptions({
-    queryKey: accountKeys.projects(userId || "missing"),
-    queryFn: () => listMyProjectsForAccount(),
-    enabled: Boolean(userId),
-    staleTime: 30_000,
-    meta: privateMeta(userId || "missing"),
-  });
-}
+// TODO(legacy-account-cleanup): Xóa ở Lượt B
+// export function accountProjectsQueryOptions(userId: string | undefined) {
+//   return queryOptions({
+//     queryKey: accountKeys.projects(userId || "missing"),
+//     queryFn: () => listMyProjectsForAccount(),
+//     enabled: Boolean(userId),
+//     staleTime: 30_000,
+//     meta: privateMeta(userId || "missing"),
+//   });
+// }
 
 export function notificationPreferencesQueryOptions(userId: string | undefined) {
   return queryOptions({

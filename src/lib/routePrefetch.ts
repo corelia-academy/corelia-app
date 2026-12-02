@@ -58,7 +58,9 @@ const routeLoaders: Array<{
   { matches: (path) => path.startsWith("/jobs"), load: routeChunks.jobs.load },
   { matches: (path) => path.startsWith("/login"), load: routeChunks.login.load },
   { matches: (path) => path === "/account/cv", load: routeChunks.accountCv.load },
-  { matches: (path) => path.startsWith("/account"), load: routeChunks.accountSettings.load },
+  // TODO(legacy-account-cleanup): Xóa dòng cũ ở Lượt B
+  // { matches: (path) => path.startsWith("/account"), load: routeChunks.accountSettings.load },
+  { matches: (path) => path === "/account/settings", load: routeChunks.accountSettings.load },
   { matches: (path) => path.startsWith("/achievements"), load: routeChunks.achievements.load },
   { matches: (path) => path.startsWith("/instructor"), load: routeChunks.instructorLayout.load },
   { matches: (path) => path.startsWith("/admin"), load: routeChunks.adminLayout.load },
