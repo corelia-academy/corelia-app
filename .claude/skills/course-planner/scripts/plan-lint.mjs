@@ -957,7 +957,12 @@ if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToP
         result = lintBacklogData(data, { catalogData, proposalDocContent, pathsDir: pDir });
         label = "backlog";
       } else if (isMap) {
-        result = lintMapData(data, { proposalDocContent, pathsDir: path.dirname(resolved) });
+        const defaultPathsDir = path.join(root, ".course-plan", "paths");
+        const mapPathsDir =
+          path.basename(resolved) === "map.json" && fs.existsSync(defaultPathsDir)
+            ? defaultPathsDir
+            : path.dirname(resolved);
+        result = lintMapData(data, { proposalDocContent, pathsDir: mapPathsDir });
         label = "skill map";
       } else if (isEvaluation) {
         const planRootDir = path.basename(path.dirname(resolved)) === "evaluations"
@@ -965,7 +970,16 @@ if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToP
           : path.dirname(resolved);
         const evalPathsDir = fs.existsSync(path.join(planRootDir, "paths"))
           ? path.join(planRootDir, "paths")
-          : null;
+          : fs.existsSync(path.join(root, ".course-plan", "paths"))
+            ? path.join(root, ".course-plan", "paths")
+            : null;
+        let localMapData = null;
+        const siblingMapFile = path.join(path.dirname(resolved), "map.json");
+        if (fs.existsSync(siblingMapFile)) {
+          try {
+            localMapData = JSON.parse(fs.readFileSync(siblingMapFile, "utf8"));
+          } catch {}
+        }
         let evalBacklogData = null;
         const evalBacklogFile = path.join(planRootDir, "backlog.json");
         if (fs.existsSync(evalBacklogFile)) {
@@ -973,7 +987,12 @@ if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToP
             evalBacklogData = JSON.parse(fs.readFileSync(evalBacklogFile, "utf8"));
           } catch {}
         }
-        result = lintEvaluationData(data, { catalogData, pathsDir: evalPathsDir, backlogData: evalBacklogData });
+        result = lintEvaluationData(data, {
+          catalogData,
+          mapData: localMapData,
+          pathsDir: evalPathsDir,
+          backlogData: evalBacklogData,
+        });
         label = "evaluation";
       } else {
         console.error(`[plan-lint] LỖI: không nhận dạng được loại file ${path.basename(resolved)} (backlog, map hoặc evaluation).`);

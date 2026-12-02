@@ -4,7 +4,13 @@ import fs from "node:fs";
 import path from "node:path";
 import { execSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { getFocusPaths, isLegacyProposal, isOccupyingMapProposal } from "./constants.mjs";
+import {
+  getFocusEntries,
+  getFocusPaths,
+  isLegacyProposal,
+  isOccupyingMapProposal,
+  matchRelatedCatalogCourses,
+} from "./constants.mjs";
 import { lintMapData } from "./plan-lint.mjs";
 
 export function escapeTableCell(text) {
@@ -86,7 +92,10 @@ export function rankShortlist(
     : (Array.isArray(backlogData?.shortlist) ? backlogData.shortlist : []);
 
   const envWarnings = [];
+  const focusEntries = getFocusEntries(backlogData?.focus) ?? [];
   const focusPaths = getFocusPaths(backlogData?.focus) ?? [];
+  const focusEntryByPath = new Map(focusEntries.map((item) => [item.path, item.entry ?? null]));
+  const catalogCourses = Array.isArray(catalogData?.courses) ? catalogData.courses : [];
   const pDir = pathsDir || path.join(path.resolve(repoRoot), ".course-plan", "paths");
   const proposalDocContent = readOptionalProposalDoc(repoRoot);
 
@@ -176,6 +185,19 @@ export function rankShortlist(
       warnings.push(`Thiếu công cụ cho phase kế tiếp: ${missingTools.join(", ")}`);
     }
 
+    const matchedRelated = mapSlug
+      ? matchRelatedCatalogCourses(catalogCourses, mapSlug, {
+          entry: mapData?.entry ?? focusEntryByPath.get(mapSlug) ?? null,
+          excludeSlug: prop?.slug || null,
+        })
+      : { db: [], local: [] };
+    const hasRelatedPublished = matchedRelated.db.length > 0;
+    if (hasRelatedPublished) {
+      warnings.push(
+        `Catalog đã có khóa liên quan: ${matchedRelated.db.map((d) => `${d.slug} (${d.published} pub)`).join(", ")}`,
+      );
+    }
+
     const eligible = ineligibleReasons.length === 0;
     const focusIndex = mapSlug && focusPaths.length > 0 ? focusPaths.indexOf(mapSlug) : -1;
 
@@ -190,6 +212,8 @@ export function rankShortlist(
       next_phase: nextPhase ? { id: nextPhase.id, title: nextPhase.title } : null,
       priority: typeof prop.priority === "number" && Number.isFinite(prop.priority) ? prop.priority : null,
       missing_tools: missingTools,
+      related_db_courses: matchedRelated.db,
+      has_related_published: hasRelatedPublished,
       warnings,
       ineligible_reasons: ineligibleReasons,
       eligible,
@@ -197,12 +221,15 @@ export function rankShortlist(
     };
   });
 
-  // Sắp xếp: eligible trước -> priority tăng dần (thiếu = cuối) -> thứ tự focus.paths -> slug
+  // Sắp xếp: eligible trước -> priority tăng dần -> map trống khóa Prod trước -> thứ tự focus.paths -> slug
   processed.sort((a, b) => {
     if (a.eligible !== b.eligible) return a.eligible ? -1 : 1;
     const aPrio = a.priority ?? Infinity;
     const bPrio = b.priority ?? Infinity;
     if (aPrio !== bPrio) return aPrio - bPrio;
+    if (a.has_related_published !== b.has_related_published) {
+      return a.has_related_published ? 1 : -1;
+    }
     if (a.focus_index !== b.focus_index) return a.focus_index - b.focus_index;
     return a.slug.localeCompare(b.slug);
   });

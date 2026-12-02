@@ -3,9 +3,9 @@ name: course-author
 description: Tạo một khóa học Corelia hoàn chỉnh (metadata, brief, research, curriculum, lesson, bài cuối khóa) bằng tiếng Việt, theo chuẩn learning-principles, ra file cục bộ sẵn để import lên Supabase staging. Dùng khi user yêu cầu tạo, soạn hoặc sinh khóa học mới cho Corelia.
 ---
 
-# Course author (Vai Generator)
+# Course author (Vai 2 — Self-Contained Generator)
 
-Pipeline sản xuất khóa học chỉ gồm 2 vai: **Planner** (`course-planner`, nhận thức trạng thái & xuất `handoff.json`) và **Generator** (`course-author`, thực thi qua `pnpm cm` để soạn, kiểm chứng, dịch và import khóa học). Bạn là coordinator của vai Generator: điều phối, kiểm output và quyết định bước tiếp theo; nội dung của từng bước do child (subagent) viết theo đúng file role.
+Pipeline sản xuất khóa học chỉ gồm 2 vai: **Planner** (`course-planner`, đánh giá catalog & mở đơn `.course-runs/<slug>/order.json` qua `pnpm cm start <slug>`) và **Generator** (`course-author`, thực thi qua `pnpm cm` để dựng blueprint/handoff nếu chưa có, soạn, kiểm chứng, dịch và import khóa học). Toàn bộ trạng thái của khóa học nằm gọn trong một thư mục duy nhất `.course-runs/<slug>/` (không phụ thuộc `.course-plan/backlog.json`). Bạn là coordinator của vai Generator: điều phối, kiểm output và quyết định bước tiếp theo; nội dung của từng bước do child (subagent) viết theo đúng file role.
 
 Trước khi bắt đầu, đọc `references/principles.md`, `references/writing.md` và `references/platform.md`. Ba file này là chuẩn chung; mọi role đều phải tuân theo. `principles.md` là bản của trang `/learn/learning-principles`, không sửa trong skill; quy ước viết riêng của skill đặt ở `writing.md`.
 
@@ -16,9 +16,11 @@ Trước khi bắt đầu, đọc `references/principles.md`, `references/writin
 - Phạm vi và ngoại phạm vi, nếu có
 - Map/track trong catalog, nếu có
 
-Nếu có file `.course-runs/<slug>/handoff.json`: lấy `slug` (chính là tên thư mục), tên khóa (`title`), đối tượng (`audience`), trình độ (`level`), `map`, `map_kind`, `phases` (phạm vi bài theo map), `out_of_scope`, cùng `promise`, `final_product`, `differentiation`, `corelia_hook`, `mental_models`, `misconceptions`, `reasoning_outcomes` từ file này; không hỏi lại các trường đã có. `brief.slug` bắt buộc trùng với `handoff.slug`.
+Nếu có file `.course-runs/<slug>/order.json` nhưng **chưa có `handoff.json`**: chạy **Bước 0 (Blueprint nội bộ)** bên dưới ngay trong `.course-runs/<slug>/` để dựng `map.json` (nếu chưa có bản tái sử dụng), `blueprint.json` và sinh `handoff.json` qua `pnpm cm build-handoff <slug>` — không hỏi lại các trường đã có trong `order.json`.
 
-Khi không có `handoff.json`: thiếu tên khóa hoặc đối tượng thì hỏi user, không tự đoán.
+Nếu đã có file `.course-runs/<slug>/handoff.json`: lấy `slug` (chính là tên thư mục), tên khóa (`title`), đối tượng (`audience`), trình độ (`level`), `map`, `map_kind`, `phases` (phạm vi bài theo map), `out_of_scope`, cùng `promise`, `final_product`, `differentiation`, `corelia_hook`, `mental_models`, `misconceptions`, `reasoning_outcomes` từ file này; không hỏi lại các trường đã có. `brief.slug` bắt buộc trùng với `handoff.slug`.
+
+Khi không có cả `order.json` lẫn `handoff.json`: thiếu tên khóa hoặc đối tượng thì hỏi user, không tự đoán.
 
 ## Ngôn ngữ khóa học (mặc định vs bật/tắt theo khóa)
 
@@ -32,7 +34,11 @@ Khi không có `handoff.json`: thiếu tên khóa hoặc đối tượng thì h�
 Mỗi khóa một thư mục `.course-runs/<slug>/` ở gốc repo. Không commit thư mục này.
 
 ```
-handoff.json       (từ course-planner)
+order.json         (từ Planner: pnpm cm start <slug>)
+map.json           bước 0a (copy tự động từ .course-plan/paths/ hoặc dựng mới bằng course-planner/roles/01-path.md)
+blueprint.json     bước 0b (thẩm định trùng lặp catalog, tính khả thi & khung handoff)
+handoff.json       bước 0c (sinh bởi pnpm cm build-handoff <slug>)
+phase-state.json   tiến độ phase tự chứa (cập nhật bởi pnpm cm phase-done <slug>)
 metadata.json      bước 1
 brief.json         bước 1
 research.json      bước 2
@@ -55,7 +61,10 @@ Mỗi file chỉ do một child ghi. Child đọc file của bước trước, k
 
 | Bước | Role | Đầu vào | Đầu ra |
 |---|---|---|---|
-| 1 | `roles/01-brief.md` | đầu vào user, catalog hiện có | `metadata.json`, `brief.json` |
+| 0a | `../course-planner/roles/01-path.md` *(chỉ khi chưa có `map.json` approved)* | `order.json`, `docs/learn/learn-proposal.md` | `map.json` |
+| 0b | `../course-planner/roles/02-candidate.md` *(khi chưa có `handoff.json`)* | `order.json`, `map.json`, `.course-plan/catalog.json`, `platform.md` | `blueprint.json` |
+| 0c | CLI `pnpm cm build-handoff <slug>` | `order.json`, `map.json`, `blueprint.json` | `handoff.json`, `phase-state.json` |
+| 1 | `roles/01-brief.md` | `handoff.json` (hoặc đầu vào user), catalog hiện có | `metadata.json`, `brief.json` |
 | 2 | `roles/02-research.md` | `brief.json` | `research.json` |
 | 3 | `roles/03-curriculum.md` | `brief.json`, `research.json` | `curriculum.json`, `final_assignment.json` |
 | 4 | `roles/04-curriculum-review.md` | các file bước 1–3 | `reviews/curriculum.json` |
@@ -63,9 +72,19 @@ Mỗi file chỉ do một child ghi. Child đọc file của bước trước, k
 | 6 | `roles/06-lesson-review/` (`common.md` + file loại bài) | lesson, output `lesson-context.mjs`, `verification/<id>.md` | `reviews/<id>.json` |
 | 7 | `roles/07-course-review.md` | `brief.json`, `curriculum.json`, digest, `frame.md` (nếu có) | `reviews/course.json` (hoặc `reviews/course.<phase_id>.json`) |
 
+### Bước 0: Blueprint nội bộ (khi đã có `order.json` nhưng chưa có `handoff.json`)
+1. **Bước 0a (`map.json`):** Nếu `.course-runs/<slug>/map.json` chưa tồn tại hoặc chưa `status: "approved"`:
+   - Gọi role `.claude/skills/course-planner/roles/01-path.md` nghiên cứu tài liệu chính thức và dựng `.course-runs/<slug>/map.json` theo schema `phases[]` → `topics[]` (`status: "draft"`).
+   - Chạy kiểm tra bắt buộc:
+     1. `node .claude/skills/course-planner/scripts/plan-lint.mjs .course-runs/<slug>/map.json`
+     2. `node .claude/skills/course-planner/scripts/evidence-check.mjs .course-runs/<slug>/map.json`
+   - Khi cả hai đạt, đặt `status: "approved"`. (Tùy chọn: có thể lưu thêm một bản sao vào `.course-plan/paths/<map>.json` để chia sẻ tái sử dụng cho cả team.) Nếu fail sau 2 lần sửa: dừng và ghi lý do vào `.course-runs/<slug>/run-report.md`.
+2. **Bước 0b (`blueprint.json`):** Dựa trên `order.json`, `map.json`, `.course-plan/catalog.json` (đối chiếu khóa Prod trong `order.related_prod_courses`) và `references/platform.md`, gọi role `.claude/skills/course-planner/roles/02-candidate.md` ghi `.course-runs/<slug>/blueprint.json` gồm `catalog`, `feasibility`, và `handoff` (`title`, `audience`, `level`, `promise`, `final_product`, `differentiation`, `corelia_hook`, `out_of_scope` chỉ trỏ topic `optional`; kế thừa `language`/`target_locales` từ `order.json`). Kiểm bằng `plan-lint.mjs .course-runs/<slug>/blueprint.json` và `evidence-check.mjs .course-runs/<slug>/blueprint.json` (nếu có URL bằng chứng).
+3. **Bước 0c (`handoff.json`):** Chạy `pnpm cm build-handoff <slug>` để xác thực toàn bộ hợp đồng `map.json` + `blueprint.json` và xuất `.course-runs/<slug>/handoff.json` cùng `.course-runs/<slug>/phase-state.json`. Sau bước này, chạy liên tục Bước 1–7 qua `pnpm cm`.
+
 Khi `handoff.json` có `phases[]` (chế độ theo phase):
 - Bước 1 (`brief`) chạy **1 lần cho cả khóa**.
-- Sau đó mỗi phase lặp tuần tự: Bước 2 (`research`) → Bước 3 (`curriculum`) → Bước 4 (`curriculum-review`) → Bước 5–6 (`run-course` chỉ chạy lesson của phase hiện tại) → Bước 7 (`course-review`) → `pnpm cm phase-done <slug>` (kiểm 3 gate và đánh dấu xong phase trong backlog). `cm` tự lưu file từng phase và dựng `research.json`/`curriculum.json` gộp.
+- Sau đó mỗi phase lặp tuần tự: Bước 2 (`research`) → Bước 3 (`curriculum`) → Bước 4 (`curriculum-review`) → Bước 5–6 (`run-course` chỉ chạy lesson của phase hiện tại) → Bước 7 (`course-review`) → `pnpm cm phase-done <slug>` (kiểm 3 gate và ghi tiến độ vào `.course-runs/<slug>/phase-state.json`, đồng bộ `.course-plan/backlog.json` nếu tồn tại). `cm` tự lưu file từng phase và dựng `research.json`/`curriculum.json` gộp.
 
 Bước 5 và 6 chạy theo từng lesson. Các lesson không phụ thuộc nhau có thể chạy song song, mỗi lesson một child; mỗi coordinator chạy tối đa 4 child cùng lúc, vì quota model dùng chung giữa các app chạy song song. Bài nối tiếp nội dung bài trước hoặc dùng lại khung code của bài trước phải chờ bài trước viết xong (để đọc `prev_lesson_path`).
 

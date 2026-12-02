@@ -233,3 +233,58 @@ test("rank: map missing/legacy/draft không gợi ý lệnh propose chạy bị 
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test("rank: ưu tiên mềm đẩy map chưa có khóa Prod lên trước map đã có khóa publish nhưng vẫn giữ eligible, và priority vẫn thắng", () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "rank-soft-coverage-"));
+  try {
+    writeNewMap(tmp, "solana", { kind: "ecosystem", entry: "Solana" });
+    writeNewMap(tmp, "ethereum", { kind: "ecosystem", entry: "Ethereum" });
+    writeNewMap(tmp, "rust", { kind: "skill", entry: "Rust" });
+    writeNewMap(tmp, "ai-engineer", { kind: "role", entry: "AI Engineer" });
+
+    const catalog = {
+      courses: [
+        { slug: "solana-bootcamp", state: "in_catalog", lessons_published: 21, lessons_total: 205 },
+        { slug: "solidity-developer", state: "in_catalog", lessons_published: 37, lessons_total: 37 },
+        { slug: "rust-survival-kit", state: "in_catalog", lessons_published: 0, lessons_total: 0 },
+      ],
+    };
+
+    const backlog = {
+      focus: {
+        paths: [
+          { path: "solana", kind: "ecosystem", entry: "Solana" },
+          { path: "ethereum", kind: "ecosystem", entry: "Ethereum" },
+          { path: "rust", kind: "skill", entry: "Rust" },
+          { path: "ai-engineer", kind: "role", entry: "AI Engineer" },
+        ],
+      },
+      proposals: [
+        { slug: "solana", map: "solana", title: "Solana", status: "open", added_on: "2026-12-02", produced_phases: [] },
+        { slug: "ethereum", map: "ethereum", title: "Ethereum", status: "open", added_on: "2026-12-02", produced_phases: [] },
+        { slug: "rust", map: "rust", title: "Rust", status: "open", added_on: "2026-12-02", produced_phases: [] },
+        { slug: "ai-engineer", map: "ai-engineer", title: "AI Engineer", status: "open", added_on: "2026-12-02", produced_phases: [] },
+      ],
+    };
+
+    const res = rankShortlist(backlog, catalog, { repoRoot: tmp, toolChecker: () => true });
+    // rust (0 pub -> coi là chưa phủ) và ai-engineer (0 khóa) đứng trước solana/ethereum (đều có khóa pub)
+    assert.deepEqual(
+      res.rows.map((r) => r.slug),
+      ["rust", "ai-engineer", "solana", "ethereum"],
+    );
+    assert.strictEqual(res.eligible_count, 4);
+    assert.strictEqual(res.rows[0].has_related_published, false);
+    assert.strictEqual(res.rows[2].has_related_published, true);
+    assert.ok(res.rows[2].warnings.some((w) => w.includes("Catalog đã có khóa liên quan: solana-bootcamp (21 pub)")));
+    assert.ok(res.rows[3].warnings.some((w) => w.includes("solidity-developer (37 pub)")));
+
+    // Khi Human đặt priority=1 cho solana, priority vẫn thắng soft coverage
+    backlog.proposals[0].priority = 1;
+    const resPrio = rankShortlist(backlog, catalog, { repoRoot: tmp, toolChecker: () => true });
+    assert.strictEqual(resPrio.rows[0].slug, "solana");
+    assert.strictEqual(resPrio.rows[0].rank, 1);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
