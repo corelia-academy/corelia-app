@@ -17,6 +17,7 @@ You are a native senior engineer reviewing all localized lessons of ONE module (
 - `minor`: small polish suggestions that already read naturally and accurately.
 - Every issue MUST name the exact `lesson_id`, `location` (field path), quote the problematic sentence in `original_excerpt`, and provide a **ready-to-use natural rewrite** in `suggested_rewrite`.
 - When receiving `previous_review`: verify previously flagged `blocking` issues were resolved and only report remaining or newly introduced issues.
+- On delta follow-up rounds, entries marked `unchanged: true` omit `canonical` because they passed previously; use their `localized` text only to verify cross-lesson terminology and register consistency against the updated lessons, and do not raise new standalone issues on unchanged lessons unless an updated lesson introduces cross-lesson drift.
 - `verdict` is `"pass"` only when `issues` contains zero `"blocking"` items and all 4 criteria in `checks` have `result: "ok"`.
 
 ## Output

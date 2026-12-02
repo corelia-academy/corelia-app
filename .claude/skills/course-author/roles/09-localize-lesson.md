@@ -20,6 +20,9 @@ You are a senior software engineer and native writer of the target locale. Rewri
    - Replace every `"Part X, Lesson N"` reference with the target locale format from `references/locales/<locale>.md` (`"Part X, Bài N"`, `"Part X, レッスン N"`, `"Part X, 레슨 N"`, `"Part X, 课时 N"`, `"Part X, 單元 N"`, `"Part X, Lección N"`).
    - Zero internal IDs (`L1-1`, `M1`, `S01`), zero leaked English function words (`and`, `the`, `but`, `from`, `only`, ...) outside backticks/code/proper nouns.
    - For `zh-TW`: transcreate directly from English using Taiwan IT terms; zero Mainland terms or simplified characters.
+4. **Voice & Clarity:**
+   - Write like a senior engineer explaining directly to a capable peer (grounded, zero hype/cheerleading); explain the *why* before the *how*, open each section with the main takeaway, and define terms cleanly on first course mention.
+   - Zero internal process/grader leaks (`verbatim`, `"research doc"`, `"does not compile in browser"`, raw `## Mental Model` headings, or `"Worked example:"` prefixes).
 
 ## Output
 

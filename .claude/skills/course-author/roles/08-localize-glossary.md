@@ -17,6 +17,9 @@ You are a native-level technical educator in the target locale. Given a canonica
    - Re-express all part/lesson cross-references using the target locale's format from `references/locales/<locale>.md` (never leave `"Part X, Lesson N"` in non-`en` locales).
    - If canonical `final_assignment.json` exists, populate `final_assignment_title`, `final_assignment_description`, and `final_assignment_instructions` (non-empty). Otherwise set all three to `null`.
    - Never leak internal IDs (`L1-1`, `M1`, `S01`).
+4. **Voice & Clarity:**
+   - Grounded, direct engineering prose (zero hype/cheerleading/fabricated claims); zero internal process/research/grader leaks (`verbatim`, `"source does not mention"`, raw scaffolding headings).
+   - Keep complete grammatical sentences with explicit logical connectors.
 
 ## Output
 

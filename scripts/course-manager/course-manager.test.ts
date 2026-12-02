@@ -8113,3 +8113,306 @@ test("multilingual schemas, profile keys, resolveTargetLocales, and runLocalizeC
     fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }
 });
+
+test("localize token optimizations: profile default_child inheritance, prompt projection, compact JSON, and delta round-2 review", async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "cm-loc-opt-"));
+  try {
+    // 1. localize step inherits default_child (e.g. agy:gemini-4-hydrogen:medium) when unpinned in steps
+    const customGlobal = {
+      default_child: { provider: "agy", model: "gemini-4-hydrogen", effort: "high" },
+    };
+    fs.mkdirSync(path.join(tmp, ".course-runs", "opt-demo", "lessons"), { recursive: true });
+    fs.writeFileSync(path.join(tmp, ".course-runs", "agent-profile.json"), JSON.stringify(customGlobal, null, 2));
+    const loaded = loadProfile(tmp, "opt-demo").profile;
+    assert.deepEqual(resolveStepTarget(loaded, "localize"), {
+      provider: "agy",
+      model: "gemini-4-hydrogen",
+      effort: "medium",
+    });
+
+    const slug = "opt-demo";
+    const cDir = path.join(tmp, ".course-runs", slug);
+    fs.writeFileSync(
+      path.join(cDir, "brief.json"),
+      JSON.stringify({
+        slug,
+        title: "Compact Prompt Course",
+        topic: "API tokens",
+        audience: "Developers",
+        level: "beginner",
+        language: "en",
+        mental_models: ["Tokens measure work"],
+        promise: "Cut token overhead safely",
+        final_product: "Optimized CLI pipeline",
+        goals: ["Trim prompt noise"],
+        prerequisites: ["TypeScript basics"],
+        research_notes: "INTERNAL_RESEARCH_ONLY",
+      }),
+    );
+    fs.writeFileSync(
+      path.join(cDir, "curriculum.json"),
+      JSON.stringify({
+        outcomes: [{ outcome_id: "O1", text: "Understand token cost", check_lesson_ids: ["L1-2"] }],
+        no_video_reason: "INTERNAL_NO_VIDEO",
+        modules: [
+          {
+            module_id: "M1",
+            title: "Token Basics",
+            description: "Measure and trim prompts",
+            model_refs: ["Tokens measure work"],
+            lessons: [
+              {
+                lesson_id: "L1-1",
+                title: "Strip metadata",
+                type: "code_exercise",
+                target_minutes: 10,
+                source_ids: ["S99"],
+              },
+              {
+                lesson_id: "L1-2",
+                title: "Keep code context",
+                type: "article",
+                target_minutes: 8,
+                source_ids: ["S98"],
+              },
+            ],
+          },
+        ],
+      }),
+    );
+    fs.writeFileSync(
+      path.join(cDir, "final_assignment.json"),
+      JSON.stringify({
+        title: "Final Task",
+        description: "Submit analysis",
+        instructions: "Write summary",
+        fields: [{ id: "repo_url", label: "URL", type: "url", required: true }],
+      }),
+    );
+    fs.writeFileSync(
+      path.join(cDir, "lessons", "L1-1.json"),
+      JSON.stringify({
+        lesson_id: "L1-1",
+        title: "Strip metadata",
+        short_description: "Learn what gets trimmed.",
+        summary: "Trim metadata safely.",
+        duration_seconds: 600,
+        suggested_videos: ["vid_internal_1"],
+        verification_plan: [{ id: "vp-1", kind: "static", action: "INTERNAL_VERIFY", expected: "OK", not_run_reason: null }],
+        resources: [],
+        article: null,
+        video: null,
+        quiz: null,
+        code: {
+          mode: "fill",
+          language: "typescript",
+          file_path: "index.ts",
+          starter_source: "export const STARTER_SENTINEL = 1;",
+          reference_solution: "export const REF_SOLUTION_SENTINEL = 2;",
+          instructions: "Keep starter logic intact:\n\n```ts\nconst ok = true;\n```",
+          hints: ["Preserve variable"],
+          blanks: [{ id: "b1", accepted_answers: ["return 1;"], feedback: "Check return" }],
+          tests: [],
+        },
+        practice: null,
+      }),
+    );
+    fs.writeFileSync(
+      path.join(cDir, "lessons", "L1-2.json"),
+      JSON.stringify({
+        lesson_id: "L1-2",
+        title: "Keep code context",
+        short_description: "Clean article lesson.",
+        summary: "Articles strip diagram layout coordinates only.",
+        duration_seconds: 480,
+        verification_plan: [{ id: "vp-2", kind: "static", action: "INTERNAL_VERIFY_ART", expected: "OK", not_run_reason: null }],
+        resources: [],
+        article: {
+          description_markdown: "Read flow:\n\n```ts\nconst step = 2;\n```\n\n![Flow](diagram:d1)",
+          diagrams: [
+            {
+              id: "d1",
+              alt: "Simple flow",
+              nodes: [
+                { id: "n1", label: "Client", row: 0, col: 0, shape: "box" },
+                { id: "n2", label: "API", row: 0, col: 1, shape: "box" },
+              ],
+              edges: [{ from: "n1", to: "n2", label: "POST", style: "solid", crossed: false }],
+            },
+          ],
+        },
+        video: null,
+        quiz: null,
+        code: null,
+        practice: null,
+      }),
+    );
+
+    // 2. Glossary bundle projects curriculum & brief cleanly without full writing.md
+    const gBundle = buildLocalizeGlossaryBundle(tmp, slug, "vi");
+    assert.doesNotMatch(gBundle.prompt, /INTERNAL_RESEARCH_ONLY|INTERNAL_NO_VIDEO|S99|model_refs|repo_url/);
+    assert.doesNotMatch(gBundle.prompt, /# Writing & Formatting Standards/);
+    assert.match(gBundle.prompt, /Understand token cost/);
+    assert.match(gBundle.prompt, /Strip metadata/);
+    assert.match(gBundle.prompt, /Cut token overhead safely/);
+    assert.match(gBundle.prompt, /Optimized CLI pipeline/);
+    assert.match(gBundle.prompt, /Trim prompt noise/);
+    assert.match(gBundle.prompt, /TypeScript basics/);
+
+    // 3. Lesson bundle strips internal verification_plan & diagram geometry, keeps starter + ref solution
+    const l1Bundle = buildLocalizeLessonBundle(tmp, slug, "L1-1", "vi");
+    assert.doesNotMatch(l1Bundle.prompt, /INTERNAL_VERIFY|vid_internal_1|# Writing & Formatting Standards/);
+    assert.match(l1Bundle.prompt, /STARTER_SENTINEL/);
+    assert.match(l1Bundle.prompt, /REF_SOLUTION_SENTINEL/);
+    const l2Bundle = buildLocalizeLessonBundle(tmp, slug, "L1-2", "vi");
+    assert.doesNotMatch(l2Bundle.prompt, /INTERNAL_VERIFY_ART|"row":0|"col":0|"shape":"box"/);
+
+    // 4. Delta review in runLocalizeCourse: round 1 flags ONLY L1-1; round 2 sends full L1-1 and condenses L1-2
+    const reviewPrompts: string[] = [];
+    let revRound = 0;
+    const optOut = await runLocalizeCourse(tmp, slug, {
+      locales: ["vi"],
+      maxReviewRounds: 2,
+      executor: async (_p, stepKey, _cwd, prompt, _t, hooks) => {
+        const sk = hooks?.schemaKey ?? stepKey;
+        if (sk === "localize-glossary") {
+          return {
+            provider: "mock",
+            model: "mock",
+            raw_output: "{}",
+            tokens: 5,
+            duration_ms: 2,
+            parsed_json: {
+              glossary: { locale: "vi", terms: [{ en: "token", localized: "token", keep_en: true, note: "giữ" }] },
+              course: {
+                title: "Tối ưu token",
+                short_description: "Tìm hiểu cách đo token.",
+                description: "Giảm chi phí prompt an toàn.",
+                learning_outcomes: ["Hiểu chi phí token"],
+                final_assignment_title: "Bài cuối khóa",
+                final_assignment_description: "Nộp bản tóm tắt",
+                final_assignment_instructions: "Viết phân tích ngắn",
+              },
+              sections: [{ module_id: "M1", title: "Cơ bản token", description: "Đo và rút gọn prompt" }],
+            },
+          };
+        }
+        if (sk === "localize-lesson") {
+          const isL1 = prompt.includes("`L1-1`");
+          if (isL1) {
+            const isFix = prompt.includes("Style Review Issues to Resolve");
+            return {
+              provider: "mock",
+              model: "mock",
+              raw_output: "{}",
+              tokens: 5,
+              duration_ms: 2,
+              parsed_json: {
+                lesson_id: "L1-1",
+                locale: "vi",
+                title: "Lược bỏ metadata",
+                short_description: "Xem phần bị cắt.",
+                summary: "Cắt metadata an toàn.",
+                resources: [],
+                article: null,
+                video: null,
+                quiz: null,
+                code: {
+                  instructions: isFix
+                    ? "Giữ nguyên biến khởi tạo:\n\n```ts\nconst ok = true;\n```"
+                    : "Giữ logic khởi tạo:\n\n```ts\nconst ok = true;\n```",
+                  hints: ["Giữ nguyên tên biến"],
+                  blanks: [{ id: "b1", feedback: "Kiểm tra giá trị trả về" }],
+                  tests: [],
+                },
+                practice: null,
+              },
+            };
+          }
+          return {
+            provider: "mock",
+            model: "mock",
+            raw_output: "{}",
+            tokens: 5,
+            duration_ms: 2,
+            parsed_json: {
+              lesson_id: "L1-2",
+              locale: "vi",
+              title: "Giữ ngữ cảnh code",
+              short_description: "Bài đọc chuẩn.",
+              summary: "Sơ đồ chỉ bỏ tọa độ bố cục.",
+              resources: [],
+              article: {
+                description_markdown: "Đọc luồng xử lý:\n\n```ts\nconst step = 2;\n```\n\n![Luồng](diagram:d1)",
+                diagrams: [
+                  {
+                    id: "d1",
+                    alt: "Luồng đơn giản",
+                    nodes: [
+                      { id: "n1", label: "Client" },
+                      { id: "n2", label: "API" },
+                    ],
+                    edges: [{ from: "n1", to: "n2", label: "POST" }],
+                  },
+                ],
+              },
+              video: null,
+              quiz: null,
+              code: null,
+              practice: null,
+            },
+          };
+        }
+        reviewPrompts.push(prompt);
+        revRound += 1;
+        const passNow = revRound >= 2;
+        return {
+          provider: "mock",
+          model: "mock",
+          raw_output: "{}",
+          tokens: 5,
+          duration_ms: 2,
+          parsed_json: {
+            locale: "vi",
+            module_id: "M1",
+            verdict: passNow ? "pass" : "needs_fix",
+            checks: [
+              { criterion: "native_phrasing", result: passNow ? "ok" : "issue", basis: "check" },
+              { criterion: "register_and_glossary", result: "ok", basis: "ok" },
+              { criterion: "technical_accuracy", result: "ok", basis: "ok" },
+              { criterion: "pedagogical_clarity", result: "ok", basis: "ok" },
+            ],
+            issues: passNow
+              ? []
+              : [
+                  {
+                    lesson_id: "L1-1",
+                    location: "code.instructions",
+                    criterion: "native_phrasing",
+                    severity: "blocking",
+                    problem: "Chỉnh cụm đầu",
+                    original_excerpt: "Giữ logic khởi tạo:",
+                    suggested_rewrite: "Giữ nguyên biến khởi tạo:",
+                  },
+                ],
+          },
+        };
+      },
+    });
+    assert.equal(optOut.results[0].modules_reviewed[0].verdict, "pass");
+    assert.equal(reviewPrompts.length, 2);
+    // Round 1: strips reference_solution & verification_plan, keeps starter_source and full L1-2
+    assert.doesNotMatch(reviewPrompts[0], /REF_SOLUTION_SENTINEL|INTERNAL_VERIFY/);
+    assert.match(reviewPrompts[0], /STARTER_SENTINEL/);
+    assert.match(reviewPrompts[0], /const step = 2;/);
+    // Round 2: delta prompt focuses on L1-1, drops canonical for L1-2 while keeping L1-2 localized consistency context
+    assert.match(reviewPrompts[1], /Delta re-review module `M1`.*focusing on updated lessons \[L1-1\]/);
+    assert.match(reviewPrompts[1], /"lesson_id":"L1-1","canonical":/);
+    assert.match(reviewPrompts[1], /"lesson_id":"L1-2","unchanged":true,"localized":/);
+    assert.doesNotMatch(reviewPrompts[1], /"lesson_id":"L1-2","canonical":/);
+    assert.doesNotMatch(reviewPrompts[1], /Articles strip diagram layout coordinates only/);
+    assert.match(reviewPrompts[1], /Bài đọc chuẩn/);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+  }
+});

@@ -23,7 +23,7 @@ export function defaultAgentProfile(): AgentProfile {
       "lesson:practice": { effort: "high" },
       "lesson-review": { provider: "claude", model: "sonnet", effort: "medium" },
       "course-review": { provider: "claude", model: "sonnet", effort: "medium" },
-      localize: { provider: "claude", model: "haiku", effort: "high" },
+      localize: { effort: "medium" },
       "localize-review": { provider: "claude", model: "sonnet", effort: "medium" },
     },
     fallback: {

@@ -381,6 +381,147 @@ async function executeLoggedLocalizeAttempt(
   }
 }
 
+function compactJsonText(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return "";
+  try {
+    return JSON.stringify(JSON.parse(trimmed));
+  } catch {
+    return trimmed;
+  }
+}
+
+function projectBriefForGlossary(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return "{}";
+  try {
+    const obj = JSON.parse(trimmed) as Record<string, unknown>;
+    const projected: Record<string, unknown> = {};
+    for (const k of [
+      "slug",
+      "title",
+      "topic",
+      "audience",
+      "level",
+      "language",
+      "mental_models",
+      "promise",
+      "final_product",
+      "goals",
+      "prerequisites",
+    ]) {
+      if (obj[k] !== undefined) projected[k] = obj[k];
+    }
+    return JSON.stringify(projected);
+  } catch {
+    return trimmed;
+  }
+}
+
+function projectCurriculumForGlossary(curriculum: CurriculumData): string {
+  const outcomes = (Array.isArray(curriculum.outcomes) ? curriculum.outcomes : []).map((o) => {
+    if (typeof o === "string") return o;
+    if (o && typeof o === "object") {
+      const rec = o as Record<string, unknown>;
+      return typeof rec.text === "string" ? rec.text : rec;
+    }
+    return o;
+  });
+  const modules = (Array.isArray(curriculum.modules) ? curriculum.modules : []).map((m) => ({
+    module_id: m.module_id,
+    title: m.title,
+    description: m.description,
+    lessons: (m.lessons ?? []).map((l) => ({
+      lesson_id: l.lesson_id,
+      title: l.title,
+      type: l.type,
+    })),
+  }));
+  return JSON.stringify({ outcomes, modules });
+}
+
+function projectFinalAssignmentForGlossary(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return "";
+  try {
+    const obj = JSON.parse(trimmed) as Record<string, unknown>;
+    return JSON.stringify({
+      title: obj.title ?? "",
+      description: obj.description ?? "",
+      instructions: obj.instructions ?? "",
+    });
+  } catch {
+    return trimmed;
+  }
+}
+
+function compactCanonicalLessonText(raw: string, mode: "translate" | "review"): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return "{}";
+  try {
+    const parsed = JSON.parse(trimmed) as Record<string, unknown>;
+    return JSON.stringify(projectCanonicalLessonForLocalize(parsed, mode));
+  } catch {
+    return trimmed;
+  }
+}
+
+export function projectCanonicalLessonForLocalize(
+  lesson: Record<string, unknown>,
+  mode: "translate" | "review",
+): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(lesson)) {
+    if (k === "verification_plan" || k === "suggested_videos" || k === "duration_seconds") {
+      continue;
+    }
+    if (k === "article" && v && typeof v === "object" && !Array.isArray(v)) {
+      const art = v as Record<string, unknown>;
+      const diagrams = Array.isArray(art.diagrams)
+        ? art.diagrams.map((d) => {
+            if (!d || typeof d !== "object") return d;
+            const diag = d as Record<string, unknown>;
+            return {
+              id: diag.id,
+              alt: diag.alt,
+              nodes: Array.isArray(diag.nodes)
+                ? diag.nodes.map((n) => {
+                    if (!n || typeof n !== "object") return n;
+                    const node = n as Record<string, unknown>;
+                    return { id: node.id, label: node.label };
+                  })
+                : diag.nodes,
+              edges: Array.isArray(diag.edges)
+                ? diag.edges.map((e) => {
+                    if (!e || typeof e !== "object") return e;
+                    const edge = e as Record<string, unknown>;
+                    return { from: edge.from, to: edge.to, label: edge.label };
+                  })
+                : diag.edges,
+            };
+          })
+        : art.diagrams;
+      out[k] = { ...art, diagrams };
+      continue;
+    }
+    if (k === "video" && v && typeof v === "object" && !Array.isArray(v)) {
+      const vid = { ...(v as Record<string, unknown>) };
+      delete vid.caption_evidence;
+      delete vid.visual_evidence;
+      out[k] = vid;
+      continue;
+    }
+    if (k === "code" && v && typeof v === "object" && !Array.isArray(v) && mode === "review") {
+      const codeObj = { ...(v as Record<string, unknown>) };
+      delete codeObj.reference_solution;
+      out[k] = codeObj;
+      continue;
+    }
+    out[k] = v;
+  }
+  return out;
+}
+
 export function buildLocalizeGlossaryBundle(
   repoRoot: string,
   slug: string,
@@ -393,31 +534,29 @@ export function buildLocalizeGlossaryBundle(
   const skillDir = path.join(repoRoot, ".claude", "skills", "course-author");
 
   const role = readOptional(path.join(skillDir, "roles", "08-localize-glossary.md"));
-  const writing = readOptional(path.join(skillDir, "references", "writing.md"));
   const styleGuide = readLocaleStyleGuide(skillDir, normLoc);
   const briefRaw = readOptional(path.join(courseDir, "brief.json"));
   const currRaw = readOptional(path.join(courseDir, "curriculum.json"));
   const finalRaw = readOptional(path.join(courseDir, "final_assignment.json"));
-  const curriculum = currRaw ? JSON.parse(currRaw) : {};
+  const curriculum = (currRaw ? JSON.parse(currRaw) : {}) as CurriculumData;
   const targetLabels = computeLabels(curriculum, { locale: normLoc });
 
   const parts: string[] = [
     `Target locale: \`${normLoc}\`. Produce \`glossary\` + \`course\` + \`sections\` directly from the canonical source below.\n\n`,
     role,
-    "\n\n# Shared Writing Standard\n",
-    writing,
     "\n\n# Target Locale Style Guide\n",
     styleGuide,
     `\n\n# Target Locale Part/Lesson Labels (${normLoc})\n\`\`\`json\n`,
-    JSON.stringify(targetLabels, null, 2),
+    JSON.stringify(targetLabels),
     "\n```\n\n# Canonical brief.json\n```json\n",
-    briefRaw.trim(),
+    projectBriefForGlossary(briefRaw),
     "\n```\n\n# Canonical curriculum.json\n```json\n",
-    currRaw.trim(),
+    projectCurriculumForGlossary(curriculum),
     "\n```\n",
   ];
-  if (finalRaw.trim()) {
-    parts.push("\n# Canonical final_assignment.json\n```json\n", finalRaw.trim(), "\n```\n");
+  const finalCompact = projectFinalAssignmentForGlossary(finalRaw);
+  if (finalCompact) {
+    parts.push("\n# Canonical final_assignment.json\n```json\n", finalCompact, "\n```\n");
   }
   if (extraErrors.length > 0) {
     parts.push("\n# Previous Validation Errors (FIX ALL)\n");
@@ -439,7 +578,6 @@ export function buildLocalizeLessonBundle(
   const skillDir = path.join(repoRoot, ".claude", "skills", "course-author");
 
   const role = readOptional(path.join(skillDir, "roles", "09-localize-lesson.md"));
-  const writing = readOptional(path.join(skillDir, "references", "writing.md"));
   const styleGuide = readLocaleStyleGuide(skillDir, normLoc);
   const glossaryRaw = readOptional(path.join(courseDir, "locales", normLoc, "glossary.json"));
   const curriculum = readJsonRequired<Record<string, unknown>>(path.join(courseDir, "curriculum.json"));
@@ -452,16 +590,14 @@ export function buildLocalizeLessonBundle(
   const parts: string[] = [
     `Target locale: \`${normLoc}\`. Transcreate lesson \`${lessonId}\` directly from canonical source.\n\n`,
     role,
-    "\n\n# Shared Writing Standard\n",
-    writing,
     "\n\n# Target Locale Style Guide\n",
     styleGuide,
     `\n\n# Course Glossary (${normLoc})\n\`\`\`json\n`,
-    glossaryRaw.trim() || "{}",
+    compactJsonText(glossaryRaw) || "{}",
     `\n\`\`\`\n\n# Target Locale Labels (${normLoc})\n\`\`\`json\n`,
-    JSON.stringify(targetLabels, null, 2),
+    JSON.stringify(targetLabels),
     `\n\`\`\`\n\n# Canonical Lesson (${lessonId})\n\`\`\`json\n`,
-    canonLessonRaw.trim(),
+    compactCanonicalLessonText(canonLessonRaw, "translate"),
     "\n```\n",
   ];
   if (extraErrors.length > 0) {
@@ -477,6 +613,7 @@ export function buildLocalizeModuleReviewBundle(
   moduleId: string,
   targetLocale: string,
   previousReviewRaw = "",
+  focusLessonIds?: ReadonlySet<string>,
 ): LocalizeBundle {
   const normLoc = normalizeContentLocale(targetLocale, "");
   if (!normLoc) throw new Error(`Locale không hợp lệ: ${targetLocale}`);
@@ -486,36 +623,54 @@ export function buildLocalizeModuleReviewBundle(
   const role = readOptional(path.join(skillDir, "roles", "10-localize-review.md"));
   const styleGuide = readLocaleStyleGuide(skillDir, normLoc);
   const glossaryRaw = readOptional(path.join(courseDir, "locales", normLoc, "glossary.json"));
-  const curriculum = readJsonRequired<{ modules?: Array<{ module_id: string; title: string; lessons?: Array<{ lesson_id: string }> }> }>(
-    path.join(courseDir, "curriculum.json"),
-  );
+  const curriculum = readJsonRequired<{
+    modules?: Array<{ module_id: string; title: string; lessons?: Array<{ lesson_id: string; title?: string }> }>;
+  }>(path.join(courseDir, "curriculum.json"));
   const mod = (curriculum.modules ?? []).find((m) => m.module_id === moduleId);
   if (!mod) throw new Error(`Không tìm thấy module '${moduleId}' trong curriculum.json`);
 
+  const focusActive = Boolean(focusLessonIds && focusLessonIds.size > 0);
   const pairs = (mod.lessons ?? [])
-    .map((l) => l.lesson_id)
-    .filter(Boolean)
-    .map((lid) => ({
-      lesson_id: lid,
-      canonical: JSON.parse(readOptional(path.join(courseDir, "lessons", `${lid}.json`)) || "{}"),
-      localized: JSON.parse(
-        readOptional(path.join(courseDir, "locales", normLoc, "lessons", `${lid}.json`)) || "{}",
-      ),
-    }));
+    .filter((l): l is { lesson_id: string; title?: string } => Boolean(l.lesson_id))
+    .map((l) => {
+      const locParsed = JSON.parse(
+        readOptional(path.join(courseDir, "locales", normLoc, "lessons", `${l.lesson_id}.json`)) || "{}",
+      ) as Record<string, unknown>;
+      if (focusActive && !focusLessonIds!.has(l.lesson_id)) {
+        return {
+          lesson_id: l.lesson_id,
+          unchanged: true,
+          localized: locParsed,
+        };
+      }
+      const canonParsed = JSON.parse(
+        readOptional(path.join(courseDir, "lessons", `${l.lesson_id}.json`)) || "{}",
+      ) as Record<string, unknown>;
+      return {
+        lesson_id: l.lesson_id,
+        canonical: projectCanonicalLessonForLocalize(canonParsed, "review"),
+        localized: locParsed,
+      };
+    });
+
+  const introLine = focusActive
+    ? `Delta re-review module \`${moduleId}\` (${mod.title}) in locale \`${normLoc}\` focusing on updated lessons [${Array.from(focusLessonIds!).join(", ")}]; treat \`unchanged: true\` entries as consistency context only.\n\n`
+    : `Review all localized lessons of module \`${moduleId}\` (${mod.title}) in locale \`${normLoc}\`.\n\n`;
 
   const parts: string[] = [
-    `Review all localized lessons of module \`${moduleId}\` (${mod.title}) in locale \`${normLoc}\`.\n\n`,
+    introLine,
     role,
     "\n\n# Target Locale Style Guide\n",
     styleGuide,
     `\n\n# Course Glossary (${normLoc})\n\`\`\`json\n`,
-    glossaryRaw.trim() || "{}",
+    compactJsonText(glossaryRaw) || "{}",
     `\n\`\`\`\n\n# Module ${moduleId} Canonical vs Localized Lessons (${normLoc})\n\`\`\`json\n`,
-    JSON.stringify(pairs, null, 2),
+    JSON.stringify(pairs),
     "\n```\n",
   ];
-  if (previousReviewRaw.trim()) {
-    parts.push("\n# Previous Module Review\n```json\n", previousReviewRaw.trim(), "\n```\n");
+  const prevCompact = compactJsonText(previousReviewRaw);
+  if (prevCompact) {
+    parts.push("\n# Previous Module Review\n```json\n", prevCompact, "\n```\n");
   }
   return writeCacheBundle(courseDir, `localize.${normLoc}.review.${moduleId}.md`, parts.join(""));
 }
@@ -545,9 +700,9 @@ export function buildLocalizeLessonFixBundle(
     "\n\n# Target Locale Style Guide\n",
     styleGuide,
     `\n\n# Course Glossary (${normLoc})\n\`\`\`json\n`,
-    glossaryRaw.trim() || "{}",
+    compactJsonText(glossaryRaw) || "{}",
     "\n```\n\n# Style Review Issues to Resolve\n```json\n",
-    JSON.stringify(reviewIssues, null, 2),
+    JSON.stringify(reviewIssues),
     "\n```\n",
   ];
   if (lintErrors.length > 0) {
@@ -556,9 +711,9 @@ export function buildLocalizeLessonFixBundle(
   }
   parts.push(
     `\n# Canonical Lesson (${lessonId})\n\`\`\`json\n`,
-    canonRaw.trim(),
+    compactCanonicalLessonText(canonRaw, "translate"),
     `\n\`\`\`\n\n# Current Localized Lesson (${normLoc})\n\`\`\`json\n`,
-    currentLocRaw.trim(),
+    compactJsonText(currentLocRaw) || "{}",
     "\n```\n",
   );
   return writeCacheBundle(courseDir, `localize.${normLoc}.${lessonId}.fix.md`, parts.join(""));
@@ -876,6 +1031,7 @@ export async function runLocalizeCourse(
       // 3. Module-level native style review & targeted fixes
       if (options.skipReview || !(mod.lessons ?? []).length) continue;
       let prevReviewRaw = "";
+      let reviewFocusIds: Set<string> | undefined;
       let finalVerdict = "pass";
       let rounds = 0;
       const fixedSet = new Set<string>();
@@ -889,6 +1045,7 @@ export async function runLocalizeCourse(
           moduleId,
           loc,
           prevReviewRaw,
+          reviewFocusIds,
         );
         const revRes = await executeLoggedLocalizeAttempt({
           courseDir,
@@ -1019,6 +1176,7 @@ export async function runLocalizeCourse(
             unresolvedFixErrors.set(lid, [...fixErrors]);
           }
         }
+        reviewFocusIds = new Set(issuesByLesson.keys());
       }
 
       for (const errList of unresolvedFixErrors.values()) {
