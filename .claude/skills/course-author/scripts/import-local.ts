@@ -45,6 +45,14 @@ import { acquireLock, lockDir } from "../../course-planner/scripts/lock.mjs";
 
 const rawArgs = Deno.args.filter((a) => !a.startsWith("--"));
 const isDryRun = Deno.args.includes("--dry-run");
+const hasNoLocalesFlag = Deno.args.includes("--no-locales");
+if (Deno.args.includes("--locales")) {
+  throw new Error("Dùng --locales=<vi,ja,...> (hoặc --no-locales) thay vì --locales tách rời.");
+}
+const localesFlagArg = Deno.args.find((a) => a.startsWith("--locales="));
+if (hasNoLocalesFlag && localesFlagArg !== undefined) {
+  throw new Error("Không thể dùng đồng thời --no-locales và --locales=...");
+}
 const targetDir = rawArgs[0] ? path.resolve(rawArgs[0]) : Deno.cwd();
 const scriptDir = path.dirname(path.fromFileUrl(import.meta.url));
 const repoRoot = path.resolve(scriptDir, "..", "..", "..", "..");
@@ -380,22 +388,78 @@ function buildPracticeMarkdownAndCopy(
 
 const primaryLocale = normalizeContentLocale(brief?.language, "vi");
 
+let explicitCliLocales: string[] | null = null;
+if (localesFlagArg !== undefined) {
+  const rawList = localesFlagArg
+    .slice("--locales=".length)
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (rawList.length === 0) {
+    throw new Error("Cờ --locales= không được rỗng (dùng --no-locales để bỏ qua bản dịch).");
+  }
+  const parsed: string[] = [];
+  for (const item of rawList) {
+    const norm = normalizeContentLocale(item, "");
+    if (!norm || !SUPPORTED_LOCALES.includes(norm)) {
+      throw new Error(`Locale không hợp lệ trong --locales=: '${item}'. Hỗ trợ: ${SUPPORTED_LOCALES.join(", ")}`);
+    }
+    if (norm !== primaryLocale && !parsed.includes(norm)) {
+      parsed.push(norm);
+    }
+  }
+  if (parsed.length === 0) {
+    throw new Error(`--locales= chỉ chứa ngôn ngữ chính '${primaryLocale}', không có locale dịch đích.`);
+  }
+  explicitCliLocales = parsed.sort();
+}
+
+let configuredBriefTargets: Set<string> | null = null;
+if (brief?.target_locales !== undefined && brief?.target_locales !== null) {
+  if (!Array.isArray(brief.target_locales)) {
+    throw new Error("brief.target_locales phải là mảng mã ngôn ngữ hoặc null.");
+  }
+  configuredBriefTargets = new Set<string>();
+  for (const item of brief.target_locales) {
+    const raw = typeof item === "string" ? item.trim() : "";
+    const norm = raw ? normalizeContentLocale(raw, "") : "";
+    if (!norm || !SUPPORTED_LOCALES.includes(norm)) {
+      throw new Error(`Locale không hợp lệ trong brief.target_locales: '${String(item)}'.`);
+    }
+    if (norm !== primaryLocale) configuredBriefTargets.add(norm);
+  }
+}
+
 // Discover target localized directories under locales/<locale>/ containing course.json
 const discoveredTargetLocales: string[] = [];
 const localesRootDir = path.join(targetDir, "locales");
-try {
-  for await (const entry of Deno.readDir(localesRootDir)) {
-    if (!entry.isDirectory) continue;
-    if (!SUPPORTED_LOCALES.includes(entry.name) || entry.name === primaryLocale) continue;
+if (!hasNoLocalesFlag) {
+  if (explicitCliLocales !== null) {
+    for (const loc of explicitCliLocales) {
+      try {
+        await Deno.stat(path.join(localesRootDir, loc, "course.json"));
+      } catch {
+        throw new Error(`Thiếu locales/${loc}/course.json theo yêu cầu --locales=.`);
+      }
+      discoveredTargetLocales.push(loc);
+    }
+  } else {
     try {
-      await Deno.stat(path.join(localesRootDir, entry.name, "course.json"));
-      discoveredTargetLocales.push(entry.name);
+      for await (const entry of Deno.readDir(localesRootDir)) {
+        if (!entry.isDirectory) continue;
+        if (!SUPPORTED_LOCALES.includes(entry.name) || entry.name === primaryLocale) continue;
+        if (configuredBriefTargets !== null && !configuredBriefTargets.has(entry.name)) continue;
+        try {
+          await Deno.stat(path.join(localesRootDir, entry.name, "course.json"));
+          discoveredTargetLocales.push(entry.name);
+        } catch {
+          // ignore incomplete locale directory
+        }
+      }
     } catch {
-      // ignore incomplete locale directory
+      // no locales/ directory — single-locale course
     }
   }
-} catch {
-  // no locales/ directory — single-locale course
 }
 discoveredTargetLocales.sort();
 const supportedLocales = [primaryLocale, ...discoveredTargetLocales];

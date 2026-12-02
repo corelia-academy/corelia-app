@@ -49,6 +49,14 @@
         "audience": { "type": ["string", "null"] },
         "level": { "type": ["string", "null"] },
         "language": { "type": ["string", "null"] },
+        "target_locales": {
+          "type": ["array", "null"],
+          "items": {
+            "type": "string",
+            "enum": ["en", "zh-CN", "ko", "es", "zh-TW", "vi", "ja"]
+          },
+          "uniqueItems": true
+        },
         "code_language": { "type": ["string", "null"] },
         "mental_models": {
           "type": ["array", "null"],

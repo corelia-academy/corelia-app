@@ -183,6 +183,44 @@ function saveLocaleHashes(courseDir: string, locale: string, cache: LocaleHashCa
   fs.writeFileSync(p, `${JSON.stringify(cache, null, 2)}\n`, "utf8");
 }
 
+export interface CourseLanguagesState {
+  slug: string;
+  primary_locale: string;
+  configured_target_locales: string[] | null;
+  effective_target_locales: string[];
+}
+
+export interface UpdateCourseLanguagesOptions {
+  primary?: string;
+  targets?: "all" | "none" | readonly string[];
+  reviewVi?: boolean;
+}
+
+function normalizeValidatedLocaleList(
+  primaryLocale: string,
+  entries: readonly unknown[],
+  fieldLabel: string,
+): string[] {
+  const normPrimary = normalizeContentLocale(primaryLocale, "en");
+  const out: string[] = [];
+  for (const raw of entries) {
+    if (typeof raw !== "string" || !raw.trim()) {
+      throw new Error(`Locale không hợp lệ trong ${fieldLabel}: '${String(raw)}'`);
+    }
+    const trimmed = raw.trim();
+    const norm = normalizeContentLocale(trimmed, "");
+    if (!norm || !(SUPPORTED_CONTENT_LOCALES as readonly string[]).includes(norm)) {
+      throw new Error(
+        `Locale không hợp lệ trong ${fieldLabel}: '${trimmed}'. Hỗ trợ: ${SUPPORTED_CONTENT_LOCALES.join(", ")}`,
+      );
+    }
+    if (norm !== normPrimary && !out.includes(norm)) {
+      out.push(norm);
+    }
+  }
+  return out;
+}
+
 export function resolveTargetLocales(
   primaryLocale: string,
   requested?: readonly string[],
@@ -211,6 +249,160 @@ export function resolveTargetLocales(
     );
   }
   return out;
+}
+
+export function resolveCourseTargetLocales(
+  primaryLocale: string,
+  briefRecord: Record<string, unknown>,
+  cliLocales?: readonly string[],
+): string[] {
+  if (cliLocales !== undefined) {
+    return resolveTargetLocales(primaryLocale, cliLocales);
+  }
+  const configured = briefRecord.target_locales;
+  if (configured === undefined || configured === null) {
+    return resolveTargetLocales(primaryLocale);
+  }
+  if (!Array.isArray(configured)) {
+    throw new Error("brief.target_locales phải là mảng mã ngôn ngữ hoặc null.");
+  }
+  return normalizeValidatedLocaleList(primaryLocale, configured, "brief.target_locales");
+}
+
+function readValidatedBriefObject(briefPath: string): {
+  briefRaw: string;
+  briefRecord: Record<string, unknown>;
+  primaryLocale: string;
+} {
+  if (!fs.existsSync(briefPath)) {
+    throw new Error(`Không tìm thấy file bắt buộc: ${briefPath}`);
+  }
+  const briefRaw = fs.readFileSync(briefPath, "utf8");
+  let briefParsed: unknown;
+  try {
+    briefParsed = JSON.parse(briefRaw);
+  } catch (err) {
+    throw new Error(
+      `brief.json không hợp lệ: ${err instanceof Error ? err.message : String(err)}`,
+    );
+  }
+  if (!briefParsed || typeof briefParsed !== "object" || Array.isArray(briefParsed)) {
+    throw new Error("brief.json phải là JSON object");
+  }
+  const briefRecord = briefParsed as Record<string, unknown>;
+  const primaryLocale = normalizeContentLocale(
+    typeof briefRecord.language === "string" ? briefRecord.language : undefined,
+    "vi",
+  );
+  return { briefRaw, briefRecord, primaryLocale };
+}
+
+function hasAuthoredCourseContent(courseDir: string): boolean {
+  if (
+    fs.existsSync(path.join(courseDir, "curriculum.json")) ||
+    fs.existsSync(path.join(courseDir, "final_assignment.json"))
+  ) {
+    return true;
+  }
+  const lessonsDir = path.join(courseDir, "lessons");
+  if (fs.existsSync(lessonsDir)) {
+    return fs.readdirSync(lessonsDir).some((name) => name.endsWith(".json"));
+  }
+  return false;
+}
+
+export function updateCourseLanguages(
+  repoRoot: string,
+  slug: string,
+  options: UpdateCourseLanguagesOptions = {},
+): CourseLanguagesState {
+  if (options.reviewVi && (options.primary !== undefined || options.targets !== undefined)) {
+    throw new Error("Không dùng đồng thời --review-vi với --primary hoặc --targets.");
+  }
+  const courseDir = path.join(repoRoot, ".course-runs", slug);
+  const briefPath = path.join(courseDir, "brief.json");
+  const { briefRecord, primaryLocale } = readValidatedBriefObject(briefPath);
+  const hasMutation =
+    Boolean(options.reviewVi) || options.primary !== undefined || options.targets !== undefined;
+
+  let nextPrimary = primaryLocale;
+  if (options.reviewVi) {
+    nextPrimary = "vi";
+  } else if (options.primary !== undefined) {
+    const trimmed = options.primary.trim();
+    const norm = normalizeContentLocale(trimmed, "");
+    if (!trimmed || !norm || !(SUPPORTED_CONTENT_LOCALES as readonly string[]).includes(norm)) {
+      throw new Error(
+        `Locale chính không hợp lệ: '${options.primary}'. Hỗ trợ: ${SUPPORTED_CONTENT_LOCALES.join(", ")}`,
+      );
+    }
+    nextPrimary = norm;
+  }
+
+  if (nextPrimary !== primaryLocale && hasAuthoredCourseContent(courseDir)) {
+    throw new Error(
+      `Không thể đổi ngôn ngữ gốc từ '${primaryLocale}' sang '${nextPrimary}' vì khóa đã có nội dung soạn sẵn (curriculum.json / final_assignment.json / lessons/*.json). Chỉ đổi --primary / --review-vi ở Bước 1 trước khi soạn nội dung; hãy dùng --targets để bật/tắt ngôn ngữ dịch.`,
+    );
+  }
+
+  if (options.reviewVi) {
+    briefRecord.language = "vi";
+    briefRecord.target_locales = [];
+  } else {
+    if (options.primary !== undefined) {
+      briefRecord.language = nextPrimary;
+    }
+    if (options.targets === "all") {
+      delete briefRecord.target_locales;
+    } else if (options.targets === "none") {
+      briefRecord.target_locales = [];
+    } else if (Array.isArray(options.targets)) {
+      const resolvedTargets = normalizeValidatedLocaleList(
+        nextPrimary,
+        options.targets,
+        "--targets",
+      );
+      if (resolvedTargets.length === 0) {
+        throw new Error(
+          `Danh sách --targets không chứa locale đích nào khác primary='${nextPrimary}' (dùng --targets none để tắt dịch).`,
+        );
+      }
+      briefRecord.target_locales = resolvedTargets;
+    } else if (options.primary !== undefined && Array.isArray(briefRecord.target_locales)) {
+      const prevTargets = normalizeValidatedLocaleList(
+        primaryLocale,
+        briefRecord.target_locales,
+        "brief.target_locales",
+      );
+      const nextTargets = normalizeValidatedLocaleList(
+        nextPrimary,
+        briefRecord.target_locales,
+        "brief.target_locales",
+      );
+      if (prevTargets.length > 0 && nextTargets.length === 0) {
+        throw new Error(
+          `Đổi --primary sang '${nextPrimary}' sẽ làm rỗng brief.target_locales hiện tại ([${prevTargets.join(", ")}]). Hãy truyền kèm --targets <locales|all|none> để xác nhận rõ.`,
+        );
+      }
+      briefRecord.target_locales = nextTargets;
+    }
+  }
+
+  const configured = Array.isArray(briefRecord.target_locales)
+    ? resolveCourseTargetLocales(nextPrimary, briefRecord)
+    : null;
+  const effective = resolveCourseTargetLocales(nextPrimary, briefRecord);
+
+  if (hasMutation) {
+    fs.writeFileSync(briefPath, `${JSON.stringify(briefRecord, null, 2)}\n`, "utf8");
+  }
+
+  return {
+    slug,
+    primary_locale: nextPrimary,
+    configured_target_locales: configured,
+    effective_target_locales: effective,
+  };
 }
 
 export function validateLocalizeReviewOutput(
@@ -729,32 +921,22 @@ export async function runLocalizeCourse(
   const currPath = path.join(courseDir, "curriculum.json");
   const finalPath = path.join(courseDir, "final_assignment.json");
 
-  if (!fs.existsSync(briefPath)) {
-    throw new Error(`Không tìm thấy file bắt buộc: ${briefPath}`);
-  }
-  const briefRaw = fs.readFileSync(briefPath, "utf8");
-  let briefParsed: unknown;
-  try {
-    briefParsed = JSON.parse(briefRaw);
-  } catch (err) {
-    throw new Error(
-      `brief.json không hợp lệ: ${err instanceof Error ? err.message : String(err)}`,
-    );
-  }
-  if (!briefParsed || typeof briefParsed !== "object" || Array.isArray(briefParsed)) {
-    throw new Error("brief.json phải là JSON object");
-  }
-  const briefRecord = briefParsed as Record<string, unknown>;
+  const { briefRaw, briefRecord, primaryLocale } = readValidatedBriefObject(briefPath);
   const currRaw = readOptional(currPath);
   const curriculum = readJsonRequired<CurriculumData>(currPath);
   const finalRaw = fs.existsSync(finalPath) ? readOptional(finalPath) : "";
   const finalAssignment: unknown = finalRaw ? JSON.parse(finalRaw) : null;
 
-  const primaryLocale = normalizeContentLocale(
-    typeof briefRecord.language === "string" ? briefRecord.language : undefined,
-    "vi",
-  );
-  const targetLocales = resolveTargetLocales(primaryLocale, options.locales);
+  const targetLocales = resolveCourseTargetLocales(primaryLocale, briefRecord, options.locales);
+  if (targetLocales.length === 0) {
+    return {
+      slug,
+      primary_locale: primaryLocale,
+      target_locales: [],
+      dry_run: Boolean(options.dryRun),
+      results: [],
+    };
+  }
   const modules = Array.isArray(curriculum.modules) ? curriculum.modules : [];
   const selectedModules = options.moduleId
     ? modules.filter((m) => m.module_id === options.moduleId)

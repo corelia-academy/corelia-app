@@ -39,8 +39,10 @@ import {
   buildLocalizeGlossaryBundle,
   buildLocalizeLessonBundle,
   buildLocalizeModuleReviewBundle,
+  resolveCourseTargetLocales,
   resolveTargetLocales,
   runLocalizeCourse,
+  updateCourseLanguages,
   validateLocalizeReviewOutput,
 } from "./localize.ts";
 import {
@@ -8412,6 +8414,156 @@ test("localize token optimizations: profile default_child inheritance, prompt pr
     assert.doesNotMatch(reviewPrompts[1], /"lesson_id":"L1-2","canonical":/);
     assert.doesNotMatch(reviewPrompts[1], /Articles strip diagram layout coordinates only/);
     assert.match(reviewPrompts[1], /Bài đọc chuẩn/);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+  }
+});
+
+test("course language toggling: brief.target_locales schema, resolveCourseTargetLocales, and cm languages CLI", async () => {
+  // 1. brief schema validation for target_locales
+  const baseBrief = { metadata: { slug: "lang-demo", title: "Demo" }, brief: { status: "ready", slug: "lang-demo", title: "Demo", language: "en" } };
+  assert.equal(validateStepSchema("brief", baseBrief).ok, true);
+  assert.equal(validateStepSchema("brief", { ...baseBrief, brief: { ...baseBrief.brief, target_locales: [] } }).ok, true);
+  assert.equal(validateStepSchema("brief", { ...baseBrief, brief: { ...baseBrief.brief, target_locales: ["vi", "ja"] } }).ok, true);
+  assert.equal(validateStepSchema("brief", { ...baseBrief, brief: { ...baseBrief.brief, target_locales: null } }).ok, true);
+  assert.equal(validateStepSchema("brief", { ...baseBrief, brief: { ...baseBrief.brief, target_locales: ["fr"] } }).ok, false);
+
+  // 2. resolveCourseTargetLocales resolution & CLI override
+  assert.deepEqual(resolveCourseTargetLocales("en", {}), ["zh-CN", "ko", "es", "zh-TW", "vi", "ja"]);
+  assert.deepEqual(resolveCourseTargetLocales("en", { target_locales: null }), ["zh-CN", "ko", "es", "zh-TW", "vi", "ja"]);
+  assert.deepEqual(resolveCourseTargetLocales("en", { target_locales: [] }), []);
+  assert.deepEqual(resolveCourseTargetLocales("en", { target_locales: ["vi", "en"] }), ["vi"]);
+  assert.deepEqual(resolveCourseTargetLocales("en", { target_locales: [] }, ["ja"]), ["ja"]);
+  assert.throws(() => resolveCourseTargetLocales("en", { target_locales: ["bad-loc"] }), /Locale không hợp lệ/);
+
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "cm-lang-toggle-"));
+  try {
+    const slug = "lang-toggle-demo";
+    const cDir = path.join(tmp, ".course-runs", slug);
+    fs.mkdirSync(cDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(cDir, "brief.json"),
+      JSON.stringify({ slug, title: "Lang Toggle Demo", language: "en" }, null, 2),
+    );
+
+    // Pre-content phase (only brief.json exists): --review-vi and --primary are allowed
+    const cliPath = path.join(REPO_ROOT, "scripts/course-manager/cli.ts");
+    const reviewViCli = spawnSync("node", [cliPath, "--repo", tmp, "--json", "languages", slug, "--review-vi"], { encoding: "utf8" });
+    assert.equal(reviewViCli.status, 0, reviewViCli.stderr);
+    const reviewViState = JSON.parse(reviewViCli.stdout) as {
+      primary_locale: string;
+      configured_target_locales: string[] | null;
+      effective_target_locales: string[];
+    };
+    assert.equal(reviewViState.primary_locale, "vi");
+    assert.deepEqual(reviewViState.configured_target_locales, []);
+    assert.deepEqual(reviewViState.effective_target_locales, []);
+
+    // Switching primary to the only configured target locale without --targets must fail closed
+    updateCourseLanguages(tmp, slug, { primary: "en", targets: ["vi"] });
+    assert.throws(
+      () => updateCourseLanguages(tmp, slug, { primary: "vi" }),
+      /làm rỗng brief\.target_locales/,
+    );
+
+    // Explicitly switch primary and restore review-vi before authoring content
+    const backToEn = updateCourseLanguages(tmp, slug, { primary: "en", targets: ["vi", "ja"] });
+    assert.equal(backToEn.primary_locale, "en");
+    assert.deepEqual(backToEn.configured_target_locales, ["vi", "ja"]);
+    const restoredVi = updateCourseLanguages(tmp, slug, { reviewVi: true });
+    assert.equal(restoredVi.primary_locale, "vi");
+    assert.deepEqual(restoredVi.configured_target_locales, []);
+
+    // Post-content phase: create curriculum.json and lessons/L1-1.json
+    fs.mkdirSync(path.join(cDir, "lessons"), { recursive: true });
+    fs.writeFileSync(
+      path.join(cDir, "curriculum.json"),
+      JSON.stringify({
+        outcomes: [{ outcome_id: "O1", text: "Test" }],
+        modules: [{ module_id: "M1", title: "Basics", description: "Intro", lessons: [{ lesson_id: "L1-1", title: "Intro", type: "article" }] }],
+      }),
+    );
+    fs.writeFileSync(
+      path.join(cDir, "lessons", "L1-1.json"),
+      JSON.stringify({
+        lesson_id: "L1-1",
+        title: "Intro",
+        short_description: "Short.",
+        summary: "Summary.",
+        resources: [],
+        article: { description_markdown: "Simple prose.", diagrams: [] },
+        video: null,
+        quiz: null,
+        code: null,
+        practice: null,
+      }),
+    );
+
+    let calledCount = 0;
+    const disabledRun = await runLocalizeCourse(tmp, slug, {
+      executor: async () => {
+        calledCount += 1;
+        throw new Error("Should not call provider when target_locales=[]");
+      },
+    });
+    assert.equal(calledCount, 0);
+    assert.deepEqual(disabledRun.target_locales, []);
+    assert.deepEqual(disabledRun.results, []);
+
+    const dryEmptyCli = spawnSync("node", [cliPath, "--repo", tmp, "localize", slug, "--dry-run"], { encoding: "utf8" });
+    assert.equal(dryEmptyCli.status, 0, dryEmptyCli.stderr);
+    assert.match(dryEmptyCli.stdout, /không có locale đích nào để dịch DRY-RUN/);
+
+    // Changing primary after content exists is blocked and leaves brief.json unchanged
+    assert.throws(
+      () => updateCourseLanguages(tmp, slug, { primary: "en" }),
+      /đã có nội dung soạn sẵn/,
+    );
+    const briefAfterBlockedPrimary = JSON.parse(fs.readFileSync(path.join(cDir, "brief.json"), "utf8")) as { language: string };
+    assert.equal(briefAfterBlockedPrimary.language, "vi");
+
+    // Adjusting --targets anytime still succeeds after content exists
+    const selective = updateCourseLanguages(tmp, slug, { targets: ["en", "ja"] });
+    assert.equal(selective.primary_locale, "vi");
+    assert.deepEqual(selective.configured_target_locales, ["en", "ja"]);
+    assert.deepEqual(selective.effective_target_locales, ["en", "ja"]);
+
+    const dryOnlyEnJa = await runLocalizeCourse(tmp, slug, { dryRun: true });
+    assert.deepEqual(dryOnlyEnJa.target_locales, ["en", "ja"]);
+
+    const resetAll = updateCourseLanguages(tmp, slug, { targets: "all" });
+    assert.equal(resetAll.configured_target_locales, null);
+    assert.deepEqual(resetAll.effective_target_locales, ["en", "zh-CN", "ko", "es", "zh-TW", "ja"]);
+
+    const setNone = updateCourseLanguages(tmp, slug, { targets: "none" });
+    assert.deepEqual(setNone.configured_target_locales, []);
+    assert.deepEqual(setNone.effective_target_locales, []);
+
+    // Running --review-vi on an already-"vi" authored course remains allowed (mutates target_locales only)
+    const idempotentVi = updateCourseLanguages(tmp, slug, { reviewVi: true });
+    assert.equal(idempotentVi.primary_locale, "vi");
+    assert.deepEqual(idempotentVi.configured_target_locales, []);
+
+    // Running --review-vi on an already-authored "en" course must fail closed
+    const enSlug = "en-authored-demo";
+    const enDir = path.join(tmp, ".course-runs", enSlug);
+    fs.mkdirSync(path.join(enDir, "lessons"), { recursive: true });
+    fs.writeFileSync(path.join(enDir, "brief.json"), JSON.stringify({ slug: enSlug, title: "En Authored", language: "en" }, null, 2));
+    fs.writeFileSync(path.join(enDir, "lessons", "L1-1.json"), JSON.stringify({ lesson_id: "L1-1" }));
+    const blockedReviewVi = spawnSync("node", [cliPath, "--repo", tmp, "languages", enSlug, "--review-vi"], { encoding: "utf8" });
+    assert.notEqual(blockedReviewVi.status, 0);
+    assert.match(blockedReviewVi.stderr, /đã có nội dung soạn sẵn/);
+
+    // Invalid CLI flags rejected before mutating brief
+    for (const badArgs of [
+      ["--repo", tmp, "languages", slug, "--review-vi", "--primary", "en"],
+      ["--repo", tmp, "languages", slug, "--targets="],
+      ["--repo", tmp, "languages", slug, "--primary", "fr"],
+      ["--repo", tmp, "languages", slug, "--badflag"],
+    ]) {
+      const bad = spawnSync("node", [cliPath, ...badArgs], { encoding: "utf8" });
+      assert.notEqual(bad.status, 0, `Expected failure for: ${badArgs.join(" ")}`);
+    }
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }

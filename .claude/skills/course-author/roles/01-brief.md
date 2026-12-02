@@ -17,7 +17,11 @@ Không tính điểm tổng, không xếp hạng giữa các khóa.
 
 ## Brief
 
-- `language`: mã ngôn ngữ canonical của khóa học (`"en"` mặc định cho khóa mới theo chuẩn đa ngôn ngữ; hỗ trợ `"vi"`, `"en"`, ...). Khi khóa phục vụ đa ngôn ngữ, viết bản gốc bằng `"en"` để pha `localize` tỏa ra 6 locale còn lại (`vi`, `ja`, `ko`, `zh-CN`, `zh-TW`, `es`).
+- `language`: mã ngôn ngữ canonical của khóa học (`"en"` mặc định cho khóa chuẩn phát hành; `"vi"` khi soạn khóa review nội dung hoặc thử nghiệm).
+- `target_locales` *(tùy chọn)*: mảng các locale cần dịch khi chạy `cm localize` (`["en","zh-CN","ko","es","zh-TW","vi","ja"]`, không gồm `language`):
+  - **Bỏ trống hoặc `null` (mặc định sản xuất):** giữ nguyên chuẩn hiện tại — soạn gốc `"en"`, sau đó `cm localize` tự dịch đủ 6 ngôn ngữ còn lại.
+  - **`[]` (tắt dịch hoàn toàn) hoặc danh sách con (vd `["vi"]`):** chỉ dịch đúng các locale liệt kê (không gọi LLM cho các tiếng còn lại). Có thể ghi đè `target_locales` bất cứ lúc nào bằng `pnpm cm languages <slug> --targets ...` hoặc cờ `--locales` khi gọi `cm localize` (riêng đổi `language` qua `--primary` / `--review-vi` chỉ hợp lệ ở Bước 1 trước khi soạn nội dung).
+  - **Chế độ phát triển / tạo khóa review nội dung:** CHỈ khi yêu cầu đầu vào hoặc handoff nêu rõ đang thử nghiệm pipeline, giai đoạn phát triển, hoặc tạo khóa để đánh giá/review nội dung tiếng Việt (không phải bản phát hành đa ngôn ngữ mặc định), chủ động đặt `"language": "vi"` và `"target_locales": []` để viết và đọc thẳng bằng tiếng Việt, tiết kiệm tối đa token. Nếu yêu cầu không nêu, luôn giữ mặc định `"language": "en"` và bỏ qua `target_locales`.
 - `title_en`: tiêu đề tiếng Anh chuẩn. Khi có `handoff.json`, `brief.slug` BẮT BUỘC bằng `handoff.slug` và author làm việc trong đúng thư mục `.course-runs/<handoff.slug>/`. Khi không có handoff: `title_en` dùng làm căn cứ sinh slug.
 - `slug`: khi có `handoff.json`, lấy nguyên văn từ `handoff.slug`; khi không có handoff, sinh từ `title_en`, chữ thường, nối bằng `-`.
 - `title`: tiêu đề hiển thị ở ngôn ngữ canonical `brief.language` (khi `language === "en"`, `title` khớp chuẩn `title_en`).

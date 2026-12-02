@@ -605,3 +605,126 @@ test("import-local preserves verified legacy caption_evidence without language f
     assert.match(run.stdout, /"subtitle_locales":\s*\["en"\]/);
   });
 });
+
+test("import-local filters target locales via brief.target_locales, --no-locales, and --locales=", () => {
+  withTempDir((dir) => {
+    fs.mkdirSync(path.join(dir, "lessons"), { recursive: true });
+    fs.mkdirSync(path.join(dir, "locales", "vi", "lessons"), { recursive: true });
+    fs.mkdirSync(path.join(dir, "locales", "ja", "lessons"), { recursive: true });
+
+    const writeFixtures = (targetLocales) => {
+      const brief = {
+        slug: "import-filter-demo",
+        language: "en",
+        ...(targetLocales !== undefined ? { target_locales: targetLocales } : {}),
+        title: "Import Filter Demo",
+        topic: "Test locale filtering",
+        audience: "Developers",
+        level: "beginner",
+      };
+      fs.writeFileSync(path.join(dir, "brief.json"), JSON.stringify(brief));
+    };
+
+    writeFixtures([]);
+    fs.writeFileSync(
+      path.join(dir, "curriculum.json"),
+      JSON.stringify({
+        outcomes: [{ outcome_id: "O1", text: "Understand filtering" }],
+        modules: [{ module_id: "M1", title: "Basics", description: "Intro", lessons: [{ lesson_id: "L1-1", title: "Intro", type: "article" }] }],
+      }),
+    );
+    fs.writeFileSync(
+      path.join(dir, "final_assignment.json"),
+      JSON.stringify({ title: "Final", description: "Desc", instructions: "Inst", fields: [{ id: "n", label: "Notes", type: "textarea", required: true }] }),
+    );
+    fs.writeFileSync(
+      path.join(dir, "lessons", "L1-1.json"),
+      JSON.stringify({
+        lesson_id: "L1-1",
+        title: "Intro",
+        short_description: "Learn filtering.",
+        summary: "Filter cleanly.",
+        resources: [],
+        article: { description_markdown: "## Filtering\n\nUnderstand how locale filters behave during import.", diagrams: [] },
+        video: null,
+        quiz: null,
+        code: null,
+        practice: null,
+      }),
+    );
+    for (const loc of ["vi", "ja"]) {
+      fs.writeFileSync(
+        path.join(dir, "locales", loc, "course.json"),
+        JSON.stringify({
+          locale: loc,
+          course: {
+            title: loc === "vi" ? "Lọc ngôn ngữ" : "ロケール絞り込み",
+            short_description: loc === "vi" ? "Kiểm tra lọc ngôn ngữ." : "ロケールの絞り込みを確認します。",
+            description: loc === "vi" ? "Hướng dẫn chọn lọc ngôn ngữ khi nhập." : "インポート時のロケール選択を確認します。",
+            learning_outcomes: [loc === "vi" ? "Hiểu lọc" : "仕組みを理解する"],
+            final_assignment_title: loc === "vi" ? "Cuối khóa" : "最終課題",
+            final_assignment_description: loc === "vi" ? "Mô tả" : "課題の説明です。",
+            final_assignment_instructions: loc === "vi" ? "Hướng dẫn" : "手順に沿って提出してください。",
+          },
+          sections: [{ module_id: "M1", title: loc === "vi" ? "Cơ bản" : "基礎", description: loc === "vi" ? "Mở đầu" : "導入モジュールです。" }],
+        }),
+      );
+      fs.writeFileSync(
+        path.join(dir, "locales", loc, "lessons", "L1-1.json"),
+        JSON.stringify({
+          lesson_id: "L1-1",
+          locale: loc,
+          title: loc === "vi" ? "Giới thiệu" : "概要",
+          short_description: loc === "vi" ? "Học cách lọc." : "動作を確認します。",
+          summary: loc === "vi" ? "Lọc gọn gàng." : "必要な言語のみを取り込みます。",
+          resources: [],
+          article: {
+            description_markdown: loc === "vi" ? "## Lọc ngôn ngữ\n\nHiểu cơ chế chọn đúng ngôn ngữ khi nhập." : "## ロケール選択\n\nインポート時に対象言語のみを選択する仕組みを確認します。",
+            diagrams: [],
+          },
+          video: null,
+          quiz: null,
+          code: null,
+          practice: null,
+        }),
+      );
+    }
+
+    const importScript = path.join(REPO_ROOT, ".claude/skills/course-author/scripts/import-local.ts");
+    const runImp = (extraArgs) =>
+      spawnSync("deno", ["run", "-A", "--no-config", importScript, dir, "--dry-run", ...extraArgs], {
+        encoding: "utf8",
+        cwd: REPO_ROOT,
+      });
+
+    // 1. brief.target_locales = [] -> skips vi and ja folders
+    const rEmpty = runImp([]);
+    assert.equal(rEmpty.status, 0, rEmpty.stdout + rEmpty.stderr);
+    assert.match(rEmpty.stdout, /"imported_locales":\s*\[\]/);
+    assert.match(rEmpty.stdout, /"supported_locales":\s*\[\s*"en"\s*\]/);
+
+    // 1b. brief.target_locales = ["vi"] -> imports vi and skips ja folder
+    writeFixtures(["vi"]);
+    const rSubset = runImp([]);
+    assert.equal(rSubset.status, 0, rSubset.stdout + rSubset.stderr);
+    assert.match(rSubset.stdout, /"imported_locales":\s*\[\s*"vi"\s*\]/);
+    assert.match(rSubset.stdout, /"supported_locales":\s*\[\s*"en",\s*"vi"\s*\]/);
+
+    // 2. --locales=vi overrides brief.target_locales=[] and imports only vi
+    writeFixtures([]);
+    const rVi = runImp(["--locales=vi"]);
+    assert.equal(rVi.status, 0, rVi.stdout + rVi.stderr);
+    assert.match(rVi.stdout, /"imported_locales":\s*\[\s*"vi"\s*\]/);
+
+    // 3. brief omitted + --no-locales -> still imports canonical only
+    writeFixtures(undefined);
+    const rNoLoc = runImp(["--no-locales"]);
+    assert.equal(rNoLoc.status, 0, rNoLoc.stdout + rNoLoc.stderr);
+    assert.match(rNoLoc.stdout, /"imported_locales":\s*\[\]/);
+
+    // 4. Fail closed on missing requested locale dir, empty --locales=, or conflicting --no-locales
+    assert.notEqual(runImp(["--locales=es"]).status, 0);
+    assert.notEqual(runImp(["--locales="]).status, 0);
+    assert.notEqual(runImp(["--no-locales", "--locales=vi"]).status, 0);
+  });
+});

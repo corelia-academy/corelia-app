@@ -20,6 +20,12 @@ Nếu có file `.course-runs/<slug>/handoff.json`: lấy `slug` (chính là tên
 
 Khi không có `handoff.json`: thiếu tên khóa hoặc đối tượng thì hỏi user, không tự đoán.
 
+## Ngôn ngữ khóa học (mặc định vs bật/tắt theo khóa)
+
+- **Mặc định sản xuất (không đổi):** soạn bản gốc `"en"` (`brief.language = "en"`, bỏ trống `brief.target_locales`) để `pnpm cm localize <slug>` tỏa ra đủ 6 locale còn lại.
+- **Chế độ phát triển / tạo khóa review nội dung:** khi user hoặc handoff cho biết đang phát triển, chạy thử hoặc tạo khóa để đánh giá chất lượng nội dung trực tiếp bằng tiếng Việt, coordinator/brief chủ động đặt `brief.language = "vi"` và `brief.target_locales = []` (hoặc dùng `pnpm cm languages <slug> --review-vi` ở Bước 1 trước khi soạn nội dung) để không chạy dịch đa ngôn ngữ.
+- **Tùy chỉnh ngôn ngữ:** `--targets <vi,ja|all|none>` (qua `pnpm cm languages <slug>`) và cờ import `import-local.ts --locales=...` / `--no-locales` có thể bật/tắt bất cứ lúc nào. Riêng đổi ngôn ngữ gốc `brief.language` (`--primary <loc>` / `--review-vi`) chỉ hợp lệ ở Bước 1 trước khi khóa có `curriculum.json`, `final_assignment.json` hoặc `lessons/*.json`.
+
 ## Thư mục làm việc
 
 Mỗi khóa một thư mục `.course-runs/<slug>/` ở gốc repo. Không commit thư mục này.

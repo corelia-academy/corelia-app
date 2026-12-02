@@ -5,7 +5,7 @@ import {
   normalizeMaxCycles,
 } from "../../.claude/skills/course-author/scripts/course-status-lib.mjs";
 import { buildPromptBundle, parseCourseStepKind } from "./context.ts";
-import { runLocalizeCourse } from "./localize.ts";
+import { runLocalizeCourse, updateCourseLanguages } from "./localize.ts";
 import { lintLocalizedCourse } from "../../.claude/skills/course-author/scripts/localize-lint.mjs";
 import { runCourse, runCourseStep, runLesson } from "./orchestrator.ts";
 import {
@@ -137,6 +137,7 @@ Lệnh:
   run-step <slug> <step> [--dry-run]     Chạy Bước 1(brief), 2(research), 3(curriculum), 4(curriculum-review), 7(course-review)
   run-lesson <slug> <id> [--notes ...]   Chạy vòng Write -> Verify -> Review -> Patch (hoặc patch theo --notes)
   run-course <slug> [--limit N]          Chạy lần lượt các bài chưa đạt trong khóa
+  languages <slug> [--primary L] [--targets ..] [--review-vi] Xem / bật-tắt ngôn ngữ khóa học
   localize <slug> [--locales vi,ja,...]  Bản địa hóa khóa sang các locale + review văn phong theo module
   localize-lint <slug> [locale]          Kiểm định cấu trúc & văn phong bản địa hóa (0 token)
   phase-done <slug>                      Kiểm 3 gate của phase hiện tại và đánh dấu xong trong backlog
@@ -532,6 +533,10 @@ async function main(): Promise<void> {
     }
     if (json) {
       console.log(JSON.stringify(out, null, 2));
+    } else if (out.target_locales.length === 0) {
+      console.log(
+        `=== LOCALIZE ${out.slug} (primary=${out.primary_locale}, không có locale đích nào để dịch${out.dry_run ? " DRY-RUN" : ""}) ===`,
+      );
     } else {
       console.log(
         `=== LOCALIZE ${out.slug} (primary=${out.primary_locale} -> [${out.target_locales.join(", ")}]${out.dry_run ? " DRY-RUN" : ""}) ===`,
@@ -547,6 +552,73 @@ async function main(): Promise<void> {
     }
     if (!out.dry_run && failedModules.length > 0) {
       process.exitCode = 1;
+    }
+    return;
+  }
+
+  if (cmd === "languages") {
+    let primary: string | undefined;
+    let targets: "all" | "none" | string[] | undefined;
+    let reviewVi = false;
+    const positionals: string[] = [];
+
+    const parseTargetsVal = (raw: string): "all" | "none" | string[] => {
+      const trimmed = raw.trim();
+      if (!trimmed) throw new Error("Giá trị --targets không được rỗng (dùng all, none hoặc vi,ja,...)");
+      const lower = trimmed.toLowerCase();
+      if (lower === "all" || lower === "none") return lower;
+      const list = trimmed.split(",").map((s) => s.trim()).filter(Boolean);
+      if (list.length === 0) throw new Error("Danh sách --targets không hợp lệ");
+      return list;
+    };
+
+    for (let i = 0; i < subArgs.length; i++) {
+      const a = subArgs[i];
+      if (a === "--primary") {
+        if (i + 1 >= subArgs.length || subArgs[i + 1].startsWith("-")) {
+          throw new Error("Thiếu mã locale sau cờ --primary");
+        }
+        primary = subArgs[++i];
+      } else if (a.startsWith("--primary=")) {
+        primary = a.slice("--primary=".length);
+        if (!primary.trim()) throw new Error("Giá trị --primary= không được rỗng");
+      } else if (a === "--targets") {
+        if (i + 1 >= subArgs.length || subArgs[i + 1].startsWith("-")) {
+          throw new Error("Thiếu giá trị sau cờ --targets (all, none hoặc vi,ja,...)");
+        }
+        targets = parseTargetsVal(subArgs[++i]);
+      } else if (a.startsWith("--targets=")) {
+        targets = parseTargetsVal(a.slice("--targets=".length));
+      } else if (a === "--review-vi") {
+        reviewVi = true;
+      } else if (a.startsWith("-")) {
+        throw new Error(
+          `Cờ không hợp lệ cho lệnh languages: '${a}'. Chỉ hỗ trợ --primary, --targets, --review-vi`,
+        );
+      } else {
+        positionals.push(a);
+      }
+    }
+
+    if (positionals.length !== 1) {
+      throw new Error(
+        "Dùng: languages <slug> [--primary <loc>] [--targets <vi,ja|all|none>] [--review-vi]",
+      );
+    }
+    const [slug] = positionals;
+    const state = updateCourseLanguages(repoRoot, slug, { primary, targets, reviewVi });
+    if (json) {
+      console.log(JSON.stringify(state, null, 2));
+    } else {
+      const cfgLabel =
+        state.configured_target_locales === null
+          ? "all (mặc định 6 locale)"
+          : state.configured_target_locales.length === 0
+            ? "none ([])"
+            : state.configured_target_locales.join(",");
+      console.log(
+        `=== LANGUAGES ${state.slug} primary=${state.primary_locale} configured=${cfgLabel} effective=[${state.effective_target_locales.join(", ")}] ===`,
+      );
     }
     return;
   }
