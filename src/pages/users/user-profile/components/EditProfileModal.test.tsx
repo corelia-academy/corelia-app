@@ -187,6 +187,17 @@ describe("edit profile modal", () => {
     expect(linkField("userProfile.edit.linkLinkedin").getAttribute("aria-describedby")).toBeNull();
   });
 
+  it("flags duplicate links when URLs differ only by scheme/host case, default port, or trailing slash", async () => {
+    await renderModal();
+    await setValue(linkField("userProfile.edit.linkGithub"), "https://github.com/corelia");
+    await setValue(linkField("userProfile.edit.linkLinkedin"), "HTTPS://GITHUB.com:443/corelia/");
+
+    const badges = [...modal("slot").querySelectorAll('[data-slot="badge"]')];
+    expect(badges.map((el) => el.textContent)).toEqual(["#1", "userProfile.edit.duplicateLink"]);
+    expect(linkField("userProfile.edit.linkGithub").getAttribute("aria-describedby")).toBeNull();
+    expect(linkField("userProfile.edit.linkLinkedin").getAttribute("aria-describedby")).toBe("profile-duplicate-link-link-1");
+  });
+
   it("prioritizes instructor_bio and instructor_website for instructors and syncs both pairs on save", async () => {
     authState.profile = {
       ...defaultProfile(),

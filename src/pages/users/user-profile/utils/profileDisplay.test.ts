@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { findDuplicateLinkSlots, readableProfileMarkdown } from "./profileDisplay";
+import {
+  findDuplicateLinkSlots,
+  normalizeProfileUrlKey,
+  readableProfileMarkdown,
+} from "./profileDisplay";
 
 describe("readableProfileMarkdown", () => {
   it("preserves line breaks and tabs while stripping hidden control characters", () => {
@@ -11,6 +15,31 @@ describe("readableProfileMarkdown", () => {
     expect(readableProfileMarkdown(null)).toBeNull();
     expect(readableProfileMarkdown("   \n\t  ")).toBeNull();
     expect(readableProfileMarkdown("--- *** !!!")).toBeNull();
+  });
+});
+
+describe("normalizeProfileUrlKey", () => {
+  it("canonicalizes scheme/host case, default ports, dot-segments, and trailing slashes", () => {
+    expect(normalizeProfileUrlKey("  HTTPS://GITHUB.COM:443/corelia/  ")).toBe("https://github.com/corelia");
+    expect(normalizeProfileUrlKey("HTTP://Example.COM:80/a/./b/../c///")).toBe("http://example.com/a/c");
+    expect(normalizeProfileUrlKey("https://corelia.academy/")).toBe("https://corelia.academy");
+  });
+
+  it("preserves non-default ports, protocol distinction, and case-sensitive paths, queries, and hashes", () => {
+    expect(normalizeProfileUrlKey("https://example.com:8443/Team/Corelia?Tab=Bio#Top"))
+      .toBe("https://example.com:8443/Team/Corelia?Tab=Bio#Top");
+    expect(normalizeProfileUrlKey("https://youtu.be/AbC")).not.toBe(
+      normalizeProfileUrlKey("https://youtu.be/abc"),
+    );
+    expect(normalizeProfileUrlKey("http://corelia.academy")).not.toBe(
+      normalizeProfileUrlKey("https://corelia.academy"),
+    );
+  });
+
+  it("falls back to trimmed raw text for incomplete or non-http URLs", () => {
+    expect(normalizeProfileUrlKey("   ")).toBe("");
+    expect(normalizeProfileUrlKey("  github.com/corelia  ")).toBe("github.com/corelia");
+    expect(normalizeProfileUrlKey(" mailto:hi@corelia.academy ")).toBe("mailto:hi@corelia.academy");
   });
 });
 
@@ -29,6 +58,24 @@ describe("findDuplicateLinkSlots", () => {
     expect(result.get("website")).toEqual({ slotNumber: 3, duplicateOf: 1 });
     expect(result.get("link-2")).toEqual({ slotNumber: 4, duplicateOf: 1 });
     expect(result.get("link-3")).toBeUndefined();
+  });
+
+  it("detects duplicates across scheme/host case, default port, and trailing slash without false positives on path case or query", () => {
+    const result = findDuplicateLinkSlots([
+      { id: "a", url: "https://github.com/corelia" },
+      { id: "b", url: "https://GITHUB.com/corelia" },
+      { id: "c", url: "HTTPS://GitHub.com:443/corelia/" },
+      { id: "d", url: "https://youtu.be/AbC" },
+      { id: "e", url: "https://youtu.be/abc" },
+      { id: "f", url: "https://github.com/corelia?tab=repositories" },
+    ]);
+
+    expect(result.get("a")).toEqual({ slotNumber: 1, duplicateOf: null });
+    expect(result.get("b")).toEqual({ slotNumber: 2, duplicateOf: 1 });
+    expect(result.get("c")).toEqual({ slotNumber: 3, duplicateOf: 1 });
+    expect(result.get("d")).toBeUndefined();
+    expect(result.get("e")).toBeUndefined();
+    expect(result.get("f")).toBeUndefined();
   });
 
   it("tracks multiple independent duplicate groups", () => {

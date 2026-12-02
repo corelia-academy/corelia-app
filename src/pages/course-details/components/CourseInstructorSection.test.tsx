@@ -105,6 +105,16 @@ it("falls back to profile.website when instructor_website is blank", async () =>
   expect(links).toContain("https://corelia.dev");
 });
 
+it("deduplicates instructor website against social links using canonical URL matching", async () => {
+  const { container } = await mount(undefined, undefined, {
+    ...person("owner"),
+    instructor_social_links: [{ platform: "github", url: "HTTPS://GITHUB.com:443/corelia/" }],
+    instructor_website: "https://github.com/corelia",
+  });
+  const externalLinks = [...container.querySelectorAll('a[target="_blank"]')].map((link) => link.getAttribute("href"));
+  expect(externalLinks).toEqual(["HTTPS://GITHUB.com:443/corelia/"]);
+});
+
 it("clamps instructor bio to 4 lines without rendering an inline toggle button", async () => {
   const { container } = await mount(undefined, undefined, {
     ...person("owner"),

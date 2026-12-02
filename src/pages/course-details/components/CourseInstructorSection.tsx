@@ -18,6 +18,7 @@ import type { InstructorSocialLink, InstructorSocialPlatform, PublicProfile } fr
 import type { CourseCoInstructorSnapshot } from "@/types/courses";
 import { UserAvatar } from "@/components/UserAvatar";
 import { Markdown } from "@/components/markdown/Markdown";
+import { normalizeProfileUrlKey } from "@/pages/users/user-profile/utils/profileDisplay";
 
 interface CourseInstructorSectionProps {
   profile?: PublicProfile | null;
@@ -218,7 +219,10 @@ export function CourseInstructorSection({
   const mainSocialLinks: InstructorSocialLink[] = [...(profile.instructor_social_links ?? [])];
   const mainWebsite = profile.instructor_website?.trim() || profile.website?.trim();
   if (mainWebsite) {
-    const alreadyHas = mainSocialLinks.some((l) => l.url.trim() === mainWebsite);
+    const websiteKey = normalizeProfileUrlKey(mainWebsite);
+    const alreadyHas = mainSocialLinks.some(
+      (l) => normalizeProfileUrlKey(l.url) === websiteKey,
+    );
     if (!alreadyHas) {
       mainSocialLinks.push({ platform: "website", url: mainWebsite });
     }

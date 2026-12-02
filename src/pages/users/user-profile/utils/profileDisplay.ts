@@ -64,6 +64,30 @@ export function isValidHttpUrl(value: string): boolean {
   }
 }
 
+/**
+ * Chuẩn hóa URL về khóa so sánh nhất quán (canonical URL key):
+ * - Trim khoảng trắng hai đầu.
+ * - Với `http:` / `https:`: lowercase scheme & host, lược default port (`:80`/`:443`),
+ *   chuẩn hóa dot-segments (qua WHATWG `URL`) và bỏ dấu `/` thừa ở cuối pathname.
+ * - Giữ nguyên hoa/thường của `pathname`, `search`, `hash` để không báo trùng nhầm
+ *   link rút gọn hoặc query param phân biệt hoa/thường.
+ * - Fallback giữ nguyên chuỗi đã `trim()` nếu chuỗi chưa phải HTTP(S) URL hoàn chỉnh.
+ */
+export function normalizeProfileUrlKey(value: string): string {
+  const trimmed = value.trim();
+  if (!trimmed) return "";
+  try {
+    const url = new URL(trimmed);
+    if (url.protocol !== "http:" && url.protocol !== "https:") {
+      return trimmed;
+    }
+    const pathname = url.pathname.replace(/\/+$/, "");
+    return `${url.protocol}//${url.host}${pathname}${url.search}${url.hash}`;
+  } catch {
+    return trimmed;
+  }
+}
+
 export type DuplicateLinkSlotState = {
   /** Số thứ tự hiển thị (1-based) của chính ô này trong danh sách link. */
   slotNumber: number;
@@ -71,13 +95,13 @@ export type DuplicateLinkSlotState = {
   duplicateOf: number | null;
 };
 
-/** Tìm các ô link không rỗng có cùng URL (sau khi trim) để hiển thị nhãn UX trong EditProfileModal. */
+/** Tìm các ô link không rỗng có cùng URL sau khi chuẩn hóa (canonical key) để hiển thị nhãn UX trong EditProfileModal. */
 export function findDuplicateLinkSlots(
   slots: ReadonlyArray<{ id: string; url: string }>,
 ): Map<string, DuplicateLinkSlotState> {
   const byUrl = new Map<string, Array<{ id: string; slotNumber: number }>>();
   slots.forEach((slot, index) => {
-    const key = slot.url.trim();
+    const key = normalizeProfileUrlKey(slot.url);
     if (!key) return;
     const group = byUrl.get(key) ?? [];
     group.push({ id: slot.id, slotNumber: index + 1 });
