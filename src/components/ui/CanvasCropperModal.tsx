@@ -289,7 +289,7 @@ export function CanvasCropperModal({
             {t("cropper.hint")}
           </p>
         </div>
-        <DialogFooter className="gap-2 sm:gap-0">
+        <DialogFooter>
           <Button variant="cta" hierarchy="tertiary" onClick={onCancel} disabled={loading}>
             {t("cropper.cancel")}
           </Button>

@@ -427,9 +427,7 @@
       },
       "noLessonSelected": "Chọn một bài học từ curriculum để bắt đầu.",
       "toggleCurriculum": "Bật/tắt curriculum",
-      "openCurriculum": "Mở curriculum",
-      "moveBar": "Di chuyển thanh hành động (kéo hoặc dùng phím mũi tên)",
-      "resetBar": "Đặt lại vị trí thanh"
+      "openCurriculum": "Mở curriculum"
     }
   },
   "filters": {
@@ -551,6 +549,8 @@
     "contentCheckTitle": "Các nội dung cần kiểm tra",
     "noContentIssues": "Không có nội dung cần sửa.",
     "moreActions": "Thao tác khác",
+    "noHints": "Bài này chưa có gợi ý.",
+    "outline": "Mục lục",
     "recalculateDuration": "Tính lại thời lượng",
     "previewBanner": "XEM THỬ · Không lưu tiến độ, bài nộp hoặc nháp.",
     "completed": "Đã hoàn thành",
@@ -558,12 +558,14 @@
     "markIncomplete": "Đánh dấu chưa hoàn thành",
     "markCompleteShort": "Hoàn thành",
     "markIncompleteShort": "Hoàn tác",
+    "redoShort": "Làm lại",
     "redoFromStart": "Làm lại từ đầu",
     "redoConfirm": "Làm lại bài này từ đầu? Đáp án và bản nháp trên thiết bị sẽ được xóa. Lịch sử nộp bài vẫn được giữ.",
     "resources": "Tài nguyên",
     "resourcesDrawerHint": "Các đường dẫn, repo hướng dẫn cho mỗi phần học.",
     "previous": "Bài trước",
     "next": "Bài tiếp theo",
+    "nextShort": "Tiếp theo",
     "finish": "Hoàn tất khóa học",
     "partLetter": "Part {{letter}}",
     "lessonNumber": "Bài {{number}}",

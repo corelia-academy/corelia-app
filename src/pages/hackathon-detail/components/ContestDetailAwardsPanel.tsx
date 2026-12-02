@@ -243,13 +243,13 @@ export function ContestDetailAwardsPanel({ vm }: { vm: ContestDetailViewModel })
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap gap-2 border-b border-border-subtle pb-3">
-        <Button type="button" variant="cta" hierarchy={tab === "templates" ? "primary" : "tertiary"} onClick={() => setTab("templates")}>
+        <Button type="button" variant="cta" hierarchy={tab === "templates" ? "primary" : "tertiary"} className="px-2xl" onClick={() => setTab("templates")}>
           {translate("workspace.awards.tabTemplates")}
         </Button>
-        <Button type="button" variant="cta" hierarchy={tab === "grant" ? "primary" : "tertiary"} onClick={() => setTab("grant")}>
+        <Button type="button" variant="cta" hierarchy={tab === "grant" ? "primary" : "tertiary"} className="px-2xl" onClick={() => setTab("grant")}>
           {translate("workspace.awards.tabGrant")}
         </Button>
-        <Button type="button" variant="cta" hierarchy={tab === "eligibility" ? "primary" : "tertiary"} onClick={() => setTab("eligibility")}>
+        <Button type="button" variant="cta" hierarchy={tab === "eligibility" ? "primary" : "tertiary"} className="px-2xl" onClick={() => setTab("eligibility")}>
           {translate("workspace.awards.tabEligibility")}
         </Button>
       </div>

@@ -53,6 +53,9 @@
     "manageHackathons": "해커톤 관리",
     "newHackathon": "해커톤 만들기",
     "editHackathon": "해커톤 편집",
+    "manageBlog": "블로그 관리",
+    "newBlogPost": "새 글",
+    "editBlogPost": "글 수정",
     "manageProjects": "프로젝트 관리",
     "manageJobs": "채용 관리",
     "reviewJobs": "채용 검토",
@@ -142,6 +145,8 @@
   },
   "header": {
     "publicProfile": "공개 프로필",
+    "personalProfile": "내 프로필",
+    "switchToAdmin": "관리자로 전환",
     "feedAria": "피드 열기",
     "notifications": "알림",
     "notificationsAria": "알림 열기",
@@ -154,6 +159,7 @@
     "projectInviteBody": "해커톤 프로젝트에 초대받았습니다.",
     "projectInviteProjectLabel": "프로젝트: {{title}}",
     "projectInviteHackathonLabel": "해커톤: {{title}}",
+    "projectInviteUnavailable": "이 프로젝트는 더 이상 이용할 수 없습니다.",
     "openHackathon": "해커톤 열기",
     "inviteResolved": "처리됨",
     "inviteAccepted": "프로젝트에 합류했습니다.",
@@ -204,6 +210,10 @@
     "member": "한 회원",
     "actorGroup": "{{name}} 외 {{count}}명",
     "newActivity": "새로운 활동이 있습니다",
+    "justNow": "방금",
+    "drawerSubtitle": "모든 알림",
+    "today": "오늘",
+    "yesterday": "어제",
     "social": {
       "project_liked": "{{actors}}님이 팀의 프로젝트 {{title}}을(를) 좋아합니다.",
       "project_followed": "{{actors}}님이 팀의 프로젝트 {{title}}을(를) 팔로우했습니다.",
@@ -229,15 +239,50 @@
       "overview": "개요",
       "achievements": "성과",
       "courses": "강의",
-      "contests": "해커톤"
+      "contests": "해커톤",
+      "label": "프로필 섹션",
+      "activity": "활동",
+      "projects": "프로젝트",
+      "achievementsTab": "성과"
     },
     "actions": {
+      "more": "추가 작업",
       "editProfile": "프로필 편집",
       "previewAsGuest": "방문자로 미리보기",
       "exitPreview": "미리보기 종료",
       "exitPreviewShort": "미리보기 종료",
       "viewFollowers": "팔로워 보기",
-      "viewFollowing": "이 사용자가 팔로우하는 프로필 보기"
+      "viewFollowing": "이 사용자가 팔로우하는 프로필 보기",
+      "share": "프로필 공유",
+      "shareCopied": "프로필 링크를 복사했습니다.",
+      "shareCopyFailed": "링크를 복사하지 못했습니다.",
+      "editAvatar": "아바타 편집"
+    },
+    "cover": {
+      "add": "커버 이미지 추가"
+    },
+    "edit": {
+      "linksHint": "링크는 프로필 공개 설정을 따릅니다. 설정에서 변경하세요.",
+      "linkGithub": "GitHub 링크",
+      "linkLinkedin": "LinkedIn 링크",
+      "linkOther": "기타 링크",
+      "addLink": "링크 추가",
+      "subtitle": "프로필에 표시되는 정보를 변경합니다",
+      "cancel": "취소",
+      "confirm": "확인",
+      "confirmDescription": "변경한 내용을 저장하시겠습니까?"
+    },
+    "info": {
+      "title": "정보 및 링크",
+      "links": "링크 및 첨부 파일"
+    },
+    "xpHistory": {
+      "viewAll": "모두 보기",
+      "collapse": "간단히 보기"
+    },
+    "counts": {
+      "followers": "팔로워 {{value}}명",
+      "following": "팔로잉 {{value}}명"
     },
     "labels": {
       "ocid": "OCID: {{ocid}}",
@@ -277,7 +322,11 @@
       "cta": "성과 열기",
       "privateTitle": "성과 상세 정보는 비공개입니다",
       "privateDescription": "성과 상세 정보는 이 프로필에 공개적으로 표시되지 않습니다.",
-      "openVault": "성과 보관함 열기"
+      "openVault": "성과 보관함 열기",
+      "certificatesTitle": "학습 수료증",
+      "badgesTitle": "수료 배지",
+      "completedAt": "{{date}} 완료",
+      "viewCredential": "OC 자격 증명 보기"
     },
     "courses": {
       "privateByDefault": "학생의 강의는 기본적으로 비공개입니다.",
@@ -293,6 +342,9 @@
       "updatedAt": "{{date}} 업데이트"
     },
     "projects": {
+      "saved": "저장한 프로젝트",
+      "savedEmpty": "아직 저장한 프로젝트가 없습니다.",
+      "mine": "내 프로젝트",
       "empty": "아직 공개된 프로젝트가 없습니다.",
       "viewSource": "소스 보기",
       "demo": "데모",

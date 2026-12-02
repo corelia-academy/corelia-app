@@ -103,7 +103,6 @@ export function GuestHome({
                 nativeButton={false}
                 variant="cta" hierarchy="tertiary"
                 size="small"
-                className="-mr-2"
               >
                 {t("home.sections.seeAll")}
                 <ArrowRight className="size-4" aria-hidden />

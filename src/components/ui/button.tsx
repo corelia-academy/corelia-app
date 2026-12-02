@@ -5,7 +5,7 @@ import type { ReactNode } from "react"
 import { cn } from "@/lib/utils"
 
 const buttonVariants = cva(
-  "group/button inline-flex shrink-0 cursor-pointer items-center justify-center rounded-md border border-transparent bg-clip-padding text-cta-medium font-cta whitespace-nowrap transition-colors duration-150 ease-out outline-none select-none focus-visible:ring-2 focus-visible:ring-primary/40 focus-visible:ring-offset-2 focus-visible:ring-offset-background disabled:cursor-not-allowed disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-2 aria-invalid:ring-destructive/15 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4",
+  "group/button inline-flex shrink-0 cursor-pointer items-center justify-center rounded-md border-0 border-transparent bg-clip-padding text-cta-medium font-cta whitespace-nowrap transition-colors duration-150 ease-out outline-none select-none focus-visible:ring-2 focus-visible:ring-blue-700 dark:focus-visible:ring-blue-400 disabled:cursor-not-allowed disabled:opacity-50 aria-invalid:border aria-invalid:border-destructive aria-invalid:ring-2 aria-invalid:ring-destructive/15 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4",
   {
     variants: {
       variant: {
@@ -21,7 +21,7 @@ const buttonVariants = cva(
         small:
           "h-8 gap-md rounded-md px-xl text-cta-medium [&_svg:not([class*='size-'])]:size-4",
         xsmall:
-          "h-6 gap-md rounded-md px-md text-cta-small [&_svg:not([class*='size-'])]:size-3",
+          "h-6 gap-md rounded-sm px-md text-cta-small [&_svg:not([class*='size-'])]:size-3",
       },
       hierarchy: {
         primary: "",
@@ -38,37 +38,47 @@ const buttonVariants = cva(
         variant: ["cta", "floating"],
         hierarchy: "primary",
         className:
-          "bg-button-primary text-button-primary-foreground hover:bg-button-primary-hover active:bg-button-primary-active disabled:bg-button-primary-disabled disabled:text-button-primary-disabled-foreground focus-visible:ring-button-primary/40",
+          "bg-button-primary text-button-primary-foreground hover:bg-button-primary-hover active:bg-button-primary-active disabled:bg-button-primary-disabled disabled:text-button-primary-disabled-foreground",
+      },
+      {
+        variant: "floating",
+        className: "text-white disabled:text-neutral-500",
       },
       {
         variant: "cta",
         hierarchy: "secondary",
         className:
-          "border-button-secondary-border bg-transparent text-button-secondary-foreground hover:bg-button-secondary-hover active:bg-button-secondary-active aria-expanded:bg-button-secondary-hover disabled:bg-transparent disabled:border-button-secondary-disabled-border disabled:text-button-secondary-disabled-foreground focus-visible:ring-button-secondary-foreground/40",
+          "border-[1.2px] border-button-secondary-border bg-transparent text-button-secondary-foreground hover:bg-button-secondary-hover active:bg-button-secondary-active aria-expanded:bg-button-secondary-hover disabled:bg-transparent disabled:border-button-secondary-disabled-border disabled:text-button-secondary-disabled-foreground",
       },
       {
         variant: "cta",
         hierarchy: "tertiary",
         className:
-          "bg-transparent text-button-tertiary-foreground hover:bg-button-tertiary-hover active:bg-button-tertiary-active aria-expanded:bg-button-tertiary-hover disabled:bg-transparent disabled:text-button-tertiary-disabled-foreground focus-visible:ring-button-tertiary-foreground/40",
+          "bg-transparent text-button-tertiary-foreground hover:bg-button-tertiary-hover active:bg-button-tertiary-active aria-expanded:bg-button-tertiary-hover disabled:bg-transparent disabled:text-button-tertiary-disabled-foreground",
       },
       {
         variant: "destructive",
         hierarchy: "primary",
         className:
-          "bg-button-destructive-primary text-button-destructive-primary-foreground hover:bg-button-destructive-primary-hover active:bg-button-destructive-primary-active disabled:bg-button-destructive-primary-disabled disabled:text-button-destructive-primary-disabled-foreground focus-visible:ring-button-destructive-primary/40",
+          "bg-button-destructive-primary text-button-destructive-primary-foreground hover:bg-button-destructive-primary-hover active:bg-button-destructive-primary-active disabled:bg-button-destructive-primary-disabled disabled:text-button-destructive-primary-disabled-foreground",
       },
       {
         variant: "destructive",
         hierarchy: "secondary",
         className:
-          "border-button-destructive-secondary-border bg-transparent text-button-destructive-secondary-foreground hover:bg-button-destructive-secondary-hover active:bg-button-destructive-secondary-active disabled:bg-transparent disabled:border-button-destructive-secondary-disabled-border disabled:text-button-destructive-secondary-disabled-foreground focus-visible:ring-button-destructive-secondary-foreground/40",
+          "border-[1.2px] border-button-destructive-secondary-border bg-transparent text-button-destructive-secondary-foreground hover:bg-button-destructive-secondary-hover active:bg-button-destructive-secondary-active disabled:bg-transparent disabled:border-button-destructive-secondary-disabled-border disabled:text-button-destructive-secondary-disabled-foreground",
       },
       {
         variant: "destructive",
         hierarchy: "tertiary",
         className:
-          "bg-transparent text-button-destructive-tertiary-foreground hover:bg-button-destructive-tertiary-hover active:bg-button-destructive-tertiary-active disabled:bg-transparent disabled:text-button-destructive-tertiary-disabled-foreground focus-visible:ring-button-destructive-tertiary-foreground/40",
+          "bg-transparent text-button-destructive-tertiary-foreground hover:bg-button-destructive-tertiary-hover active:bg-button-destructive-tertiary-active disabled:bg-transparent disabled:text-button-destructive-tertiary-disabled-foreground",
+      },
+      {
+        variant: ["cta", "destructive"],
+        hierarchy: "tertiary",
+        iconOnly: false,
+        className: "px-xs",
       },
       {
         variant: ["cta", "destructive", "floating"],

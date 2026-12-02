@@ -37,8 +37,8 @@ import { useAuth } from "@/stores/authStore";
 import { toast } from "sonner";
 import { useTranslation } from "react-i18next";
 import { useDynamicPageTitle } from "@/components/navigation/PageTitle";
-// TODO(figma-learn): thêm lại ArrowLeft khi bỏ comment nút quay lại
-import { ArrowCounterClockwise, DotsSixVertical, SidebarSimple } from "@phosphor-icons/react";
+import { SidebarSimple } from "@phosphor-icons/react";
+import { BackLink } from "@/components/navigation/BackLink";
 import { appPath } from "@/lib/appUrl";
 import { prefetchRouteChunk } from "@/lib/routePrefetch";
 import { useTheme } from "next-themes";
@@ -54,9 +54,9 @@ import {
   type CurriculumGroup,
 } from "./components/LessonCurriculum";
 import { LessonPlayerCard } from "./components/LessonPlayerCard";
+import { LearnFooterMenu } from "./components/LearnFooterMenu";
 import { FinalAssignmentPanel } from "./components/FinalAssignmentPanel";
 import { useEdgeTabDrag } from "./hooks/useEdgeTabDrag";
-import { useFloatingBarDrag } from "./hooks/useFloatingBarDrag";
 import { useLearnCourseLoad } from "./hooks/useLearnCourseLoad";
 import { useLearnEnrollmentAccess } from "./hooks/useLearnEnrollmentAccess";
 import { useLearnProgress } from "./hooks/useLearnProgress";
@@ -191,11 +191,11 @@ function LearnWorkspace() {
   const [curricOpen, setCurricOpen] = useState(true);
   const [footerSlot, setFooterSlot] = useState<HTMLDivElement | null>(null);
   const [askAiSlot, setAskAiSlot] = useState<HTMLDivElement | null>(null);
+  const [summarySlot, setSummarySlot] = useState<HTMLDivElement | null>(null);
   const curriculumPanelRef = useRef<ResizablePanelHandle | null>(null);
   const reopenTabRef = useRef<HTMLButtonElement | null>(null);
   const lessonScrollRef = useRef<HTMLElement>(null);
   const tabDrag = useEdgeTabDrag();
-  const barDrag = useFloatingBarDrag();
   const reopenTabAppliedRef = useRef<{ tab: HTMLButtonElement; show: boolean } | null>(null);
   // Runs after every render so a tab that mounts late (loading -> content, breakpoint change)
   // is still put in its initial state before paint.
@@ -724,24 +724,23 @@ function LearnWorkspace() {
         courseId={courseId}
         actionSlot={footerSlot}
         askAiSlot={askAiSlot}
+        summarySlot={summarySlot}
       />}
 
       {isFinalAssignment && shouldShowFinalAssignment ? (
-        <div className="px-4 pb-8 sm:px-6">
-          <FinalAssignmentPanel
-            courseId={courseId}
-            course={course}
-            profileId={profile?.id ?? ""}
-            initialArtifacts={practiceArtifacts}
-            submission={submission.submission}
-            submissionState={submission.state}
-            onRetryLoad={() => void submission.refresh()}
-            translate={translate}
-            onSubmit={async (input) => {
-              await submission.submit(input);
-            }}
-          />
-        </div>
+        <FinalAssignmentPanel
+          courseId={courseId}
+          course={course}
+          profileId={profile?.id ?? ""}
+          initialArtifacts={practiceArtifacts}
+          submission={submission.submission}
+          submissionState={submission.state}
+          onRetryLoad={() => void submission.refresh()}
+          translate={translate}
+          onSubmit={async (input) => {
+            await submission.submit(input);
+          }}
+        />
       ) : null}
       {isFinalAssignment && !shouldShowFinalAssignment && (
         <div className="space-y-4 p-6">
@@ -758,17 +757,9 @@ function LearnWorkspace() {
     <AppHeaderBar>
         {/* Left: nút quay lại khóa học (icon) + logo, theo Figma */}
         <div className="flex items-center gap-2md">
-          {/* TODO(figma-learn): tạm ẩn nút quay lại khóa học trước logo, chờ thiết kế
-          <Button
-            variant="cta" hierarchy="tertiary" iconOnly
-            size="small"
-            nativeButton={false}
-            render={<Link to={`/courses/${courseId}`} />}
-            aria-label={translate("detail.learn.backToCourse")}
-          >
-            <ArrowLeft weight="duotone" aria-hidden />
-          </Button>
-          */}
+          <BackLink to={`/courses/${courseId}`} className="min-w-8 justify-center">
+            <span className="sr-only">{translate("detail.learn.backToCourse")}</span>
+          </BackLink>
           <Link
             to="/"
             className="flex h-10 items-center gap-2 text-sm font-medium"
@@ -815,48 +806,26 @@ function LearnWorkspace() {
     </AppHeaderBar>
   );
 
-  const footerBar = (
-    <div className="pointer-events-none absolute inset-x-0 bottom-[max(1rem,env(safe-area-inset-bottom))] z-10 flex justify-center px-3">
-      <div
-        ref={barDrag.barRef}
-        className="pointer-events-auto flex max-w-full flex-wrap items-center justify-center gap-xs sm:gap-md rounded-xl border border-border-strong bg-surface-float/95 p-1 sm:p-1.5 shadow-dropdown backdrop-blur-md transition-[scale,box-shadow] duration-150 ease-out motion-reduce:transition-none data-[dragging]:scale-[1.02] data-[dragging]:shadow-lg data-[dragging]:will-change-transform [&:not(:has(>div:not(:empty)))]:hidden"
-      >
-        <Button
-          type="button"
-          variant="cta"
-          hierarchy="tertiary"
-          iconOnly
-          size="small"
-          aria-label={translate("detail.learn.moveBar")}
-          className="cursor-grab touch-pan-y select-none active:cursor-grabbing"
-          {...barDrag.gripProps}
-        >
-          <DotsSixVertical weight="bold" className="size-4" aria-hidden />
-        </Button>
-        <div ref={setAskAiSlot} className="flex items-center empty:hidden" />
-        <div ref={setFooterSlot} className="flex items-center empty:hidden" />
-        {barDrag.resetState !== "closed" && (
-          <div
-            data-state={barDrag.resetState}
-            inert={barDrag.resetState === "closing"}
-            className="max-w-8 overflow-hidden transition-[max-width,margin,opacity] duration-200 ease-out focus-within:overflow-visible motion-reduce:transition-none starting:-ml-xs starting:max-w-0 starting:opacity-0 data-[state=closing]:-ml-xs data-[state=closing]:max-w-0 data-[state=closing]:opacity-0 sm:starting:-ml-md sm:data-[state=closing]:-ml-md"
-          >
-            <Button
-              type="button"
-              variant="cta"
-              hierarchy="tertiary"
-              iconOnly
-              size="small"
-              aria-label={translate("detail.learn.resetBar")}
-              onClick={barDrag.reset}
-            >
-              <ArrowCounterClockwise weight="bold" className="size-4" aria-hidden />
-            </Button>
-          </div>
-        )}
+  const showFooterMenu = Boolean(currentLesson) && !isFinalAssignment;
+  const footerMenu = showFooterMenu ? (
+    <LearnFooterMenu
+      previousLessonId={previousLesson?.id ?? null}
+      nextLessonId={nextLessonInSequence?.id ?? null}
+      onNavigate={(id) => navigate(`/study/${courseId}/lesson/${id}`)}
+    />
+  ) : null;
+
+  // Figma "Learn Footer": a 64px bar under the lesson column. The score sits in the middle from sm up.
+  const footerBar = showFooterMenu ? (
+    <div className="relative flex h-16 shrink-0 items-center justify-between gap-md border-t border-border bg-background px-lg sm:px-2xl">
+      <div ref={setAskAiSlot} className="flex items-center gap-xs empty:hidden sm:-ml-2" />
+      <div ref={setSummarySlot} className="flex items-center empty:hidden sm:absolute sm:left-1/2 sm:-translate-x-1/2" />
+      <div className="ml-auto flex items-center gap-md">
+        <div ref={setFooterSlot} className="flex items-center gap-md empty:hidden" />
+        {footerMenu}
       </div>
     </div>
-  );
+  ) : null;
 
   return (
     <div className="relative flex h-full flex-col">
@@ -873,8 +842,9 @@ function LearnWorkspace() {
               minSize={40}
               className="min-w-0 bg-background"
             >
-              <div className="relative flex h-full min-w-0 flex-col">
-                <ScrollArea autoHide viewportRender={<main ref={lessonScrollRef} />} viewportClassName="pb-24" contentClassName="flex min-h-full min-w-0! flex-col">
+              {/* <div className="relative flex h-full min-w-0 flex-col"> */}
+              <div className="@container relative flex h-full min-w-0 flex-col">
+                <ScrollArea autoHide viewportRender={<main ref={lessonScrollRef} />} contentClassName="flex min-h-full min-w-0! flex-col">
                   {lessonContent}
                 </ScrollArea>
                 {footerBar}
@@ -914,7 +884,7 @@ function LearnWorkspace() {
         </div>
       ) : (
         <div className="relative flex min-h-0 flex-1 flex-col">
-          <ScrollArea autoHide viewportRender={<main ref={lessonScrollRef} />} viewportClassName="pb-24" contentClassName="flex min-h-full min-w-0! flex-col">
+          <ScrollArea autoHide viewportRender={<main ref={lessonScrollRef} />} contentClassName="flex min-h-full min-w-0! flex-col">
             {lessonContent}
           </ScrollArea>
           {footerBar}

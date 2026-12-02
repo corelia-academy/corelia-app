@@ -101,6 +101,63 @@ describe("Button", () => {
     expect(iconOnly).toContain('aria-label="Add item"');
   });
 
+  it("uses the Figma 6px radius for xsmall buttons", () => {
+    const markup = renderToStaticMarkup(<Button size="xsmall">Run action</Button>);
+
+    expect(markup).toContain("rounded-sm");
+    expect(markup).not.toMatch(/\brounded-md\b/);
+  });
+
+  const classTokens = (ui: ReactNode) => {
+    const host = document.createElement("div");
+    host.innerHTML = renderToStaticMarkup(ui);
+    return (host.firstElementChild?.getAttribute("class") ?? "").split(/\s+/);
+  };
+  const hierarchies = ["primary", "secondary", "tertiary"] as const;
+
+  describe.each(["cta", "destructive"] as const)("%s geometry", (variant) => {
+    it.each([
+      { size: "large", padding: "px-3xl", radius: "rounded-lg" },
+      { size: "medium", padding: "px-2xl", radius: "rounded-lg" },
+      { size: "small", padding: "px-xl", radius: "rounded-md" },
+      { size: "xsmall", padding: "px-md", radius: "rounded-sm" },
+    ] as const)("shares the $size radius while only tertiary labels use 4px padding", ({ size, padding, radius }) => {
+      for (const hierarchy of hierarchies) {
+        const labeled = classTokens(<Button variant={variant} hierarchy={hierarchy} size={size}>Run</Button>);
+        const iconOnly = classTokens(<Button variant={variant} hierarchy={hierarchy} size={size} iconOnly aria-label="Add">+</Button>);
+
+        expect(labeled.filter((token) => token.startsWith("px-"))).toEqual([hierarchy === "tertiary" ? "px-xs" : padding]);
+        expect(labeled.filter((token) => token.startsWith("rounded"))).toEqual([radius]);
+        expect(iconOnly.filter((token) => token.startsWith("px-"))).toEqual(["px-0"]);
+        expect(iconOnly.filter((token) => token.startsWith("rounded"))).toEqual([radius]);
+      }
+    });
+
+    it("draws a border on secondary only and one shared focus ring", () => {
+      for (const hierarchy of hierarchies) {
+        const tokens = classTokens(<Button variant={variant} hierarchy={hierarchy}>Run</Button>);
+
+        expect(tokens.includes("border-[1.2px]")).toBe(hierarchy === "secondary");
+        expect(tokens.includes("border-0")).toBe(hierarchy !== "secondary");
+        expect(tokens).toEqual(expect.arrayContaining(["aria-invalid:border", "focus-visible:ring-blue-700", "dark:focus-visible:ring-blue-400"]));
+        expect(tokens.filter((token) => /ring-button-|ring-offset/.test(token))).toEqual([]);
+      }
+    });
+  });
+
+  it("uses the floating label colors", () => {
+    const tokens = classTokens(<Button variant="floating">Run</Button>);
+
+    expect(tokens).toEqual(expect.arrayContaining(["text-white", "disabled:text-neutral-500"]));
+    expect(tokens).not.toContain("disabled:text-button-primary-disabled-foreground");
+  });
+
+  it("lets a call site pin the padding of a tertiary label", () => {
+    const tokens = classTokens(<Button hierarchy="tertiary" size="small" className="px-xl">Run</Button>);
+
+    expect(tokens.filter((token) => token.startsWith("px-"))).toEqual(["px-xl"]);
+  });
+
   it.each([
     { size: "large", labelSize: "h-14", iconSize: "size-14" },
     { size: "medium", labelSize: "h-11", iconSize: "size-11" },

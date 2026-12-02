@@ -140,6 +140,8 @@ const AdminHackathons = lazy(() => import("@/pages/admin/hackathons/AdminHackath
 const AdminHackathonEditor = lazy(() => import("@/pages/admin/hackathons/AdminHackathonEditorPage"));
 const AdminProjectsPage = lazy(() => import("@/pages/admin/AdminProjectsPage"));
 const AdminJobsPage = lazy(() => import("@/pages/admin/jobs/AdminJobsPage"));
+const AdminBlogPage = lazy(() => import("@/pages/admin/blog/AdminBlogPage"));
+const AdminBlogEditorPage = lazy(() => import("@/pages/admin/blog/AdminBlogEditorPage"));
 const AdminComponentsPage = lazy(() => import("@/pages/admin/AdminComponentsPage"));
 const AdminEmailCenterPage = lazy(() => import("@/pages/admin/email/AdminEmailCenterPage"));
 const AdminCertificateAnalytics = lazy(() => import("@/pages/admin/AdminCertificateAnalytics"));
@@ -196,7 +198,7 @@ export default function App() {
   if (import.meta.env.VITE_MAINTENANCE_MODE === "true") {
     return (
       <PageTitleProvider>
-        <ThemeProvider attribute="class" defaultTheme="system" enableSystem>
+        <ThemeProvider attribute="class" defaultTheme="system" enableSystem disableTransitionOnChange>
           <MaintenancePage />
         </ThemeProvider>
       </PageTitleProvider>
@@ -206,7 +208,7 @@ export default function App() {
   return (
     <PageTitleProvider>
       <ErrorBoundary>
-        <ThemeProvider attribute="class" defaultTheme="system" enableSystem>
+        <ThemeProvider attribute="class" defaultTheme="system" enableSystem disableTransitionOnChange>
           <LoadingBar />
           <Toaster />
           <AuthSync />
@@ -355,9 +357,11 @@ function ApplicationRoutes() {
             <Route
               path="study"
               element={
-                <Suspense fallback={<LearnFallback />}>
-                  <LearnLayout />
-                </Suspense>
+                <RequireAuth>
+                  <Suspense fallback={<LearnFallback />}>
+                    <LearnLayout />
+                  </Suspense>
+                </RequireAuth>
               }
             >
               <Route
@@ -425,6 +429,8 @@ function ApplicationRoutes() {
               "explanation-box",
               "code-block",
               "input-code",
+              "modal",
+              "side-drawer",
             ].map((component) => (
               <Route
                 key={component}
@@ -575,6 +581,26 @@ function ApplicationRoutes() {
                 }
               />
               <Route
+                path="account/settings"
+                element={
+                  <RequireAuth>
+                    <Suspense fallback={<AccountFormFallback />}>
+                      <AccountSettingsRoute />
+                    </Suspense>
+                  </RequireAuth>
+                }
+              />
+              <Route
+                path="account/cv"
+                element={
+                  <RequireAuth>
+                    <Suspense fallback={<AccountFormFallback />}>
+                      <AccountCvRoute />
+                    </Suspense>
+                  </RequireAuth>
+                }
+              />
+              <Route
                 path="account"
                 element={
                   <RequireAuth>
@@ -590,22 +616,6 @@ function ApplicationRoutes() {
                   element={
                     <Suspense fallback={<AccountFormFallback />}>
                       <AccountProfileRoute />
-                    </Suspense>
-                  }
-                />
-                <Route
-                  path="cv"
-                  element={
-                    <Suspense fallback={<AccountFormFallback />}>
-                      <AccountCvRoute />
-                    </Suspense>
-                  }
-                />
-                <Route
-                  path="settings"
-                  element={
-                    <Suspense fallback={<AccountFormFallback />}>
-                      <AccountSettingsRoute />
                     </Suspense>
                   }
                 />
@@ -682,6 +692,9 @@ function ApplicationRoutes() {
                     </Suspense>
                   }
                 />
+                <Route path="blog" element={<Suspense fallback={<TableFallback />}><AdminBlogPage /></Suspense>} />
+                <Route path="blog/new" element={<Suspense fallback={<FormFallback />}><AdminBlogEditorPage /></Suspense>} />
+                <Route path="blog/:id/edit" element={<Suspense fallback={<FormFallback />}><AdminBlogEditorPage /></Suspense>} />
                 <Route path="hackathons" element={<Suspense fallback={<TableFallback />}><AdminHackathons /></Suspense>} />
                 <Route path="hackathons/new" element={<Suspense fallback={<FormFallback />}><AdminHackathonEditor /></Suspense>} />
                 <Route path="hackathons/:id/edit" element={<Suspense fallback={<FormFallback />}><AdminHackathonEditor /></Suspense>} />
