@@ -61,6 +61,7 @@ import {
   isValidHttpUrl,
   LINK_ICONS,
   LINK_NAMES,
+  normalizeProfileUrlKey,
   profileTitle,
   readableProfileMarkdown,
   readableProfileText,
@@ -120,7 +121,7 @@ function ProfileSidebar({
   const links = [
     ...(profile.instructor_social_links ?? []),
     ...(website ? [{ platform: "website" as const, url: website, label: t("userProfile.labels.website") }] : []),
-  ].filter((link, index, all) => isValidHttpUrl(link.url) && all.findIndex((other) => other.url === link.url) === index);
+  ].filter((link, index, all) => isValidHttpUrl(link.url) && all.findIndex((other) => normalizeProfileUrlKey(other.url) === normalizeProfileUrlKey(link.url)) === index);
 
   const instructorHeadline = readableProfileText(profile.instructor_headline);
   const instructorOrganization = readableProfileText(profile.instructor_organization);
