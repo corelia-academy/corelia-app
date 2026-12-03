@@ -45,6 +45,8 @@ export function EditProfileModal({
   const [fullName, setFullName] = useState(profile?.full_name ?? "");
   const [bio, setBio] = useState(initialBio);
   const [website, setWebsite] = useState(initialWebsite);
+  // Giá trị lúc mở modal, dùng để biết người dùng có thật sự sửa ô đó không
+  const [opened] = useState({ bio: initialBio, website: initialWebsite });
   const [headline, setHeadline] = useState(profile?.instructor_headline ?? "");
   const [organization, setOrganization] = useState(profile?.instructor_organization ?? "");
   const [links, setLinks] = useState(() => toLinkFields(profile?.instructor_social_links ?? []));
@@ -133,17 +135,20 @@ export function EditProfileModal({
     try {
       const trimmedBio = bio.trim() || null;
       const trimmedWebsite = website.trim() || null;
+      // Giảng viên có hai cặp cột; chỉ ghi khi ô đó được sửa để không đè bio/website chung bằng nội dung admin đã đổi
+      const saveBio = !isInstructor || bio.trim() !== opened.bio.trim();
+      const saveWebsite = !isInstructor || website.trim() !== opened.website.trim();
       await updateProfileForUser(user, {
         full_name: fullName.trim() || null,
-        bio: trimmedBio,
-        website: trimmedWebsite,
+        ...(saveBio ? { bio: trimmedBio } : {}),
+        ...(saveWebsite ? { website: trimmedWebsite } : {}),
         ...(linksChanged ? { instructor_social_links: nextLinks.length ? nextLinks : null } : {}),
         ...(isInstructor
           ? {
               instructor_headline: headline.trim() || null,
               instructor_organization: organization.trim() || null,
-              instructor_bio: trimmedBio,
-              instructor_website: trimmedWebsite,
+              ...(saveBio ? { instructor_bio: trimmedBio } : {}),
+              ...(saveWebsite ? { instructor_website: trimmedWebsite } : {}),
             }
           : {}),
       });

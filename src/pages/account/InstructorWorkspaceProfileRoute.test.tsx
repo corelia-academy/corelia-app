@@ -147,6 +147,24 @@ describe("InstructorWorkspaceProfileRoute", () => {
     );
   });
 
+  it("keeps the general bio and website when they were not edited", async () => {
+    authState.profile = {
+      ...defaultProfile(),
+      bio: "General bio",
+      instructor_bio: "Teaching bio edited by admin",
+    };
+
+    const container = await mount();
+    await act(async () => {
+      container.querySelector<HTMLFormElement>("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    });
+
+    const payload = vi.mocked(updateProfileForUser).mock.calls[0][1];
+    expect(payload).not.toHaveProperty("bio");
+    expect(payload).not.toHaveProperty("instructor_bio");
+    expect(payload).not.toHaveProperty("website");
+  });
+
   it("shows the instructor-only notice and hides the form for non-instructors", async () => {
     authState.profile = { ...defaultProfile(), role: "student" };
     const container = await mount();

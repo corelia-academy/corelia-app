@@ -215,17 +215,43 @@ describe("edit profile modal", () => {
     expect(bioTextarea.value).toBe("Updated **instructor** bio");
     expect(linkField("profile.website.label").value).toBe("https://instructor.example.com");
 
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(bioTextarea, "New bio");
+      bioTextarea.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await setValue(linkField("profile.website.label"), "https://new.example.com");
     await act(async () => confirmButton("slot").click());
     await act(async () => confirmButton("confirmation").click());
     expect(updateProfileForUser).toHaveBeenCalledWith(
       expect.anything(),
       expect.objectContaining({
-        bio: "Updated **instructor** bio",
-        instructor_bio: "Updated **instructor** bio",
-        website: "https://instructor.example.com",
-        instructor_website: "https://instructor.example.com",
+        bio: "New bio",
+        instructor_bio: "New bio",
+        website: "https://new.example.com",
+        instructor_website: "https://new.example.com",
       }),
     );
+  });
+
+  it("does not overwrite the general bio and website when an instructor saves without editing them", async () => {
+    authState.profile = {
+      ...defaultProfile(),
+      role: "instructor",
+      bio: "General bio",
+      website: "https://general.example.com",
+      instructor_bio: "Teaching bio edited by admin",
+      instructor_website: "https://teaching.example.com",
+    };
+
+    await renderModal();
+    await act(async () => confirmButton("slot").click());
+    await act(async () => confirmButton("confirmation").click());
+
+    const payload = vi.mocked(updateProfileForUser).mock.calls[0][1];
+    expect(payload).not.toHaveProperty("bio");
+    expect(payload).not.toHaveProperty("instructor_bio");
+    expect(payload).not.toHaveProperty("website");
+    expect(payload).not.toHaveProperty("instructor_website");
   });
 
   it("falls back to general bio and website when instructor fields are blank strings", async () => {
