@@ -51,6 +51,7 @@ import {
 import { acquireLock, lockDir } from "../../course-planner/scripts/lock.mjs";
 
 const rawArgs = Deno.args.filter((a) => !a.startsWith("--"));
+const exportBundle = Deno.args.includes("--export-bundle");
 const isDryRun = Deno.args.includes("--dry-run");
 const hasNoLocalesFlag = Deno.args.includes("--no-locales");
 if (Deno.args.includes("--locales")) {
@@ -157,10 +158,11 @@ if (stuckArg) {
 
 let serviceKey = Deno.env.get("SERVICE_KEY");
 
-if (!isDryRun && !serviceKey) {
+if (!exportBundle && !isDryRun && !serviceKey) {
   serviceKey = await resolveLocalSupabaseServiceKey({
     repoRoot,
     envServiceKey: serviceKey,
+    existsSync: undefined,
     platform: Deno.build.os === "windows" ? "win32" : Deno.build.os,
     targetDir,
     runCommand: async (cli: string, args: string[]) => {
@@ -212,7 +214,7 @@ try {
 // Quản lý courseId: đọc course_id.txt khi có; chế độ phased chỉ ghi sau khi kiểm DB thành công
 let courseId: string;
 let hasCourseIdFile = false;
-const courseIdFile = path.join(targetDir, "course_id.txt");
+const courseIdFile = path.join(targetDir, exportBundle ? "app-import-source-id.txt" : "course_id.txt");
 try {
   const rawId = (await Deno.readTextFile(courseIdFile)).trim();
   if (!rawId) throw new Error("empty");
@@ -220,13 +222,35 @@ try {
   hasCourseIdFile = true;
 } catch {
   courseId = crypto.randomUUID();
-  if (!isPhasedMode && !isDryRun) {
+  if (exportBundle) {
+    try {
+      await Deno.writeTextFile(courseIdFile, courseId + "\n", { createNew: true });
+    } catch (error) {
+      if (!(error instanceof Deno.errors.AlreadyExists)) throw error;
+      courseId = (await Deno.readTextFile(courseIdFile)).trim();
+    }
+  } else if (!isPhasedMode && !isDryRun) {
     await Deno.writeTextFile(courseIdFile, courseId + "\n");
   }
 }
 
 const quote = (val: unknown) => `'${String(val ?? "").replaceAll("'", "''")}'`;
 const json = (val: unknown) => `${quote(JSON.stringify(val))}::jsonb`;
+
+type Data = Record<string, unknown>;
+type SectionRow = { id: string; sort_order: number; data: Data };
+type LessonRow = SectionRow & { section_id: string; published: boolean };
+type QuestionRow = SectionRow & { lesson_id: string };
+type LocaleRow = { locale: string; data: Data };
+type SectionLocaleRow = LocaleRow & { section_id: string };
+type LessonLocaleRow = LocaleRow & { lesson_id: string };
+
+const sectionSql = (r: SectionRow) => `(${quote(courseId)},${quote(r.id)},${r.sort_order},${json(r.data)})`;
+const lessonSql = (r: LessonRow) => `(${quote(courseId)},${quote(r.id)},${quote(r.section_id)},${r.sort_order},${json(r.data)},${r.published})`;
+const questionSql = (r: QuestionRow) => `(${quote(r.id)},${quote(courseId)},${quote(r.lesson_id)},${r.sort_order},${json(r.data)})`;
+const courseLocaleSql = (r: LocaleRow) => `(${quote(courseId)},${quote(r.locale)},${json(r.data)})`;
+const sectionLocaleSql = (r: SectionLocaleRow) => `(${quote(courseId)},${quote(r.section_id)},${quote(r.locale)},${json(r.data)})`;
+const lessonLocaleSql = (r: LessonLocaleRow) => `(${quote(courseId)},${quote(r.lesson_id)},${quote(r.locale)},${json(r.data)})`;
 
 // Bước practice có thể kèm snippet {language, code}: dựng thành code fence, dùng fence dài hơn mọi dãy backtick trong code.
 const renderSnippet = (snippet: any, lessonId: string, stepNo: number): string => {
@@ -530,7 +554,7 @@ const buildLessonArtifacts = async (
   effectiveStuckSet: Set<string>,
 ) => {
   const localImages: { path: string; bytes: Uint8Array }[] = [];
-  const localQuestions: string[] = [];
+  const localQuestions: QuestionRow[] = [];
   const localDiagramHints: { lesson_id: string; diagram_id: string; hints: string[] }[] = [];
 
   // 1. Kiểm tra tài nguyên bổ trợ (resources + suggested_videos)
@@ -668,7 +692,9 @@ const buildLessonArtifacts = async (
     throw new Error(`${cl.lesson_id}: validateLesson: ${JSON.stringify(problems)}`);
   }
 
-  const lessonRow = `(${quote(courseId)},${quote(cl.lesson_id)},${quote(sectionId)},${sortOrder},${json(finalData)},${isLessonPublished})`;
+  const lessonRow: LessonRow = {
+    id: cl.lesson_id, section_id: sectionId, sort_order: sortOrder, data: finalData, published: isLessonPublished,
+  };
 
   // 6. Validate và chuẩn bị câu hỏi trắc nghiệm (bắt buộc options là object có id để hỗ trợ question_copy)
   for (const [qIndex, q] of (rec.quiz?.questions ?? []).entries()) {
@@ -693,9 +719,7 @@ const buildLessonArtifacts = async (
     if (qIssues.length) {
       throw new Error(`${cl.lesson_id} q${qIndex + 1}: validateQuestion: ${qIssues.join(", ")}`);
     }
-    localQuestions.push(
-      `(${quote(question.id)},${quote(courseId)},${quote(cl.lesson_id)},${qIndex},${json(question)})`
-    );
+    localQuestions.push({ id: question.id, lesson_id: cl.lesson_id, sort_order: qIndex, data: question });
   }
 
   return { lessonRow, localQuestions, localImages, localDiagramHints };
@@ -741,9 +765,9 @@ const buildLocaleImportArtifacts = async ({
   rawLessonsMap: Map<string, any>;
   effectiveStuckSet: Set<string>;
 }) => {
-  const courseLocaleRows: string[] = [];
-  const sectionLocaleRows: string[] = [];
-  const lessonLocaleRows: string[] = [];
+  const courseLocaleRows: LocaleRow[] = [];
+  const sectionLocaleRows: SectionLocaleRow[] = [];
+  const lessonLocaleRows: LessonLocaleRow[] = [];
   const localeImages: { path: string; bytes: Uint8Array }[] = [];
   const localeDiagramHints: { locale: string; lesson_id: string; diagram_id: string; hints: string[] }[] = [];
 
@@ -751,7 +775,7 @@ const buildLocaleImportArtifacts = async ({
     return { courseLocaleRows, sectionLocaleRows, lessonLocaleRows, localeImages, localeDiagramHints };
   }
 
-  const nowIso = new Date().toISOString();
+  const nowIso = exportBundle ? undefined : new Date().toISOString();
   const targetOutcomeCount = Array.isArray(curriculumForLabels?.outcomes) ? curriculumForLabels.outcomes.length : 0;
 
   for (const loc of localesToProcess) {
@@ -792,7 +816,7 @@ const buildLocaleImportArtifacts = async ({
       courseLocaleData.final_assignment_instructions = c.final_assignment_instructions;
     }
     for (const k of FORBIDDEN_COURSE_LOCALE_KEYS) delete courseLocaleData[k];
-    courseLocaleRows.push(`(${quote(courseId)},${quote(loc)},${json(courseLocaleData)})`);
+    courseLocaleRows.push({ locale: loc, data: courseLocaleData });
 
     const locSectionsById = new Map<string, any>((locCourse.sections ?? []).map((s: any) => [s.module_id, s]));
     for (const sec of getSectionsForLocale(loc)) {
@@ -805,7 +829,7 @@ const buildLocaleImportArtifacts = async ({
         description: locRelabelText(lSec.description),
         updated_at: nowIso,
       };
-      sectionLocaleRows.push(`(${quote(courseId)},${quote(sec.module_id)},${quote(loc)},${json(secLocaleData)})`);
+      sectionLocaleRows.push({ section_id: sec.module_id, locale: loc, data: secLocaleData });
     }
 
     for (const { cl } of getLessonsForLocale(loc)) {
@@ -947,7 +971,7 @@ const buildLocaleImportArtifacts = async ({
       const isPublished = !effectiveStuckSet.has(cl.lesson_id);
       const finalLocData = isPublished ? relabelObject(lessonLocaleData, locRelabelText) : lessonLocaleData;
       for (const k of FORBIDDEN_LESSON_LOCALE_KEYS) delete finalLocData[k];
-      lessonLocaleRows.push(`(${quote(courseId)},${quote(cl.lesson_id)},${quote(loc)},${json(finalLocData)})`);
+      lessonLocaleRows.push({ lesson_id: cl.lesson_id, locale: loc, data: finalLocData });
     }
   }
 
@@ -955,6 +979,41 @@ const buildLocaleImportArtifacts = async ({
 };
 
 type UploadImage = { path: string; bytes: Uint8Array; bucket?: string; upsert?: boolean };
+
+async function digestBytes(bytes: Uint8Array<ArrayBuffer>): Promise<string> {
+  const hash = await crypto.subtle.digest("SHA-256", bytes);
+  return Array.from(new Uint8Array(hash), (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+type BundlePhase = {
+  id: string; digest: string; sections: SectionRow[]; lessons: LessonRow[]; questions: QuestionRow[];
+};
+
+async function writeAppBundle(
+  course: Data, phases: BundlePhase[],
+  translations: { courseLocaleRows: LocaleRow[]; sectionLocaleRows: SectionLocaleRow[]; lessonLocaleRows: LessonLocaleRow[] },
+  images: UploadImage[], stuck: Set<string>,
+) {
+  const assets = images.map((image) => {
+    let binary = "";
+    for (let i = 0; i < image.bytes.length; i += 8192) {
+      binary += String.fromCharCode(...image.bytes.subarray(i, i + 8192));
+    }
+    return { file: path.basename(image.path), cover: image.bucket === COVER_BUCKET, base64: btoa(binary) };
+  });
+  const bytes = new TextEncoder().encode(JSON.stringify({
+    version: 1, source_id: courseId, slug: brief.slug, primary_locale: primaryLocale,
+    course: { is_updating: false, ...course }, phases,
+    course_locales: translations.courseLocaleRows, section_locales: translations.sectionLocaleRows,
+    lesson_locales: translations.lessonLocaleRows, stuck_lessons: [...stuck], assets,
+  }));
+  if (bytes.length > 12 * 1024 * 1024) throw new Error("Gói import vượt quá 12 MiB");
+  const file = path.join(targetDir, "app-import.json");
+  const temp = `${file}.${crypto.randomUUID()}.tmp`;
+  await Deno.writeFile(temp, bytes, { createNew: true });
+  await Deno.rename(temp, file);
+  console.log(JSON.stringify({ file, bytes: bytes.length, sha256: await digestBytes(bytes) }));
+}
 
 /**
  * Ảnh bìa khi import lần đầu: PNG chỉ có `handoff.cover_label` (nhãn tiếng Anh lấy từ map), dùng chung mọi ngôn ngữ.
@@ -1082,8 +1141,8 @@ if (isPhasedMode) {
   }
 
   // Luôn đọc DB local ở chế độ phased (kể cả --dry-run, không lấy khóa local-db)
-  let dbState: Record<string, unknown>;
-  try {
+  let dbState: Record<string, unknown> = {};
+  if (!exportBundle) try {
     const stateSql = `select json_build_object(
       'courseBySlug', (select json_build_object('id', id, 'slug', slug, 'published', published, 'data', data) from public.courses where slug=${quote(brief.slug)} limit 1),
       'courseById', (select json_build_object('id', id, 'slug', slug, 'published', published, 'data', data) from public.courses where id=${quote(courseId)} limit 1),
@@ -1106,7 +1165,7 @@ if (isPhasedMode) {
     isLastPhase,
     brief,
     courseId,
-    hasCourseIdFile,
+    hasCourseIdFile: !exportBundle && hasCourseIdFile,
     dbState,
     fileStuckIds: Array.from(stuckLessonSet),
     rawLessonsMap,
@@ -1166,14 +1225,14 @@ if (isPhasedMode) {
 
   let instructorId = "00000000-0000-0000-0000-000000000001";
   let instructorName = "Corelia";
-  if (!isDryRun && plan.isFirstImport) {
+  if (!exportBundle && !isDryRun && plan.isFirstImport) {
     const fetched = await fetchInstructor();
     instructorId = fetched.instructorId;
     instructorName = fetched.instructorName;
   }
 
-  const lessonRows: string[] = [];
-  const questionRows: string[] = [];
+  const lessonRows: LessonRow[] = [];
+  const questionRows: QuestionRow[] = [];
   const images: { path: string; bytes: Uint8Array }[] = [];
   const diagramHints: { lesson_id: string; diagram_id: string; hints: string[] }[] = [];
 
@@ -1198,7 +1257,7 @@ if (isPhasedMode) {
       title: plan.relabelText(sec.module.title),
       description: plan.relabelText(sec.module.description),
     };
-    return `(${quote(courseId)},${quote(sec.module_id)},${sec.sort_order},${json(secData)})`;
+    return { id: sec.module_id, sort_order: sec.sort_order, data: secData };
   });
 
   const fullCourseFinal = await readOptional("final_assignment.json");
@@ -1257,6 +1316,24 @@ if (isPhasedMode) {
         final_assignment_fields: finalAssignment.fields,
       });
     }
+    if (exportBundle) {
+      const phases: BundlePhase[] = [];
+      for (const id of committedPhaseIds) {
+        const modules = committedCurriculum.modules.filter((mod: { phase_id: string }) => mod.phase_id === id);
+        const sectionIds = new Set(modules.map((mod: { module_id: string }) => mod.module_id));
+        const phaseLessons = lessonRows.filter((row) => sectionIds.has(row.section_id));
+        const lessonIds = new Set(phaseLessons.map((row) => row.id));
+        const digest = await digestBytes(new TextEncoder().encode(JSON.stringify({
+          modules, outcomes: outcomesByPhase[id], lessons: phaseLessons.map((row) => rawLessonsMap.get(row.id)),
+        })));
+        phases.push({
+          id, digest, sections: sections.filter((row: SectionRow) => sectionIds.has(row.id)), lessons: phaseLessons,
+          questions: questionRows.filter((row) => lessonIds.has(row.lesson_id)),
+        });
+      }
+      await writeAppBundle(courseData, phases, localeImport, cover ? [...images, cover.image] : images, plan.effectiveStuckSet);
+      Deno.exit(0);
+    }
     sqlParts.push(
       `INSERT INTO public.courses (id,instructor_id,published,slug,data) VALUES (${quote(courseId)},${quote(instructorId)},${plan.coursePublished},${quote(brief.slug)},${json(courseData)});`,
     );
@@ -1285,31 +1362,31 @@ if (isPhasedMode) {
   }
 
   if (sections.length > 0) {
-    sqlParts.push(`INSERT INTO public.course_sections (course_id,id,sort_order,data) VALUES\n${sections.join(",\n")};`);
+    sqlParts.push(`INSERT INTO public.course_sections (course_id,id,sort_order,data) VALUES\n${sections.map(sectionSql).join(",\n")};`);
   }
   if (lessonRows.length > 0) {
     sqlParts.push(
-      `INSERT INTO public.course_lessons (course_id,id,section_id,sort_order,data,published) VALUES\n${lessonRows.join(",\n")};`,
+      `INSERT INTO public.course_lessons (course_id,id,section_id,sort_order,data,published) VALUES\n${lessonRows.map(lessonSql).join(",\n")};`,
     );
   }
   if (questionRows.length > 0) {
     sqlParts.push(
-      `INSERT INTO public.course_section_questions (id,course_id,lesson_id,sort_order,data) VALUES\n${questionRows.join(",\n")};`,
+      `INSERT INTO public.course_section_questions (id,course_id,lesson_id,sort_order,data) VALUES\n${questionRows.map(questionSql).join(",\n")};`,
     );
   }
   if (localeImport.courseLocaleRows.length > 0) {
     sqlParts.push(
-      `INSERT INTO public.course_locales (course_id,locale,data) VALUES\n${localeImport.courseLocaleRows.join(",\n")}\nON CONFLICT (course_id,locale) DO UPDATE SET data=EXCLUDED.data;`,
+      `INSERT INTO public.course_locales (course_id,locale,data) VALUES\n${localeImport.courseLocaleRows.map(courseLocaleSql).join(",\n")}\nON CONFLICT (course_id,locale) DO UPDATE SET data=EXCLUDED.data;`,
     );
   }
   if (localeImport.sectionLocaleRows.length > 0) {
     sqlParts.push(
-      `INSERT INTO public.course_section_locales (course_id,section_id,locale,data) VALUES\n${localeImport.sectionLocaleRows.join(",\n")}\nON CONFLICT (course_id,section_id,locale) DO UPDATE SET data=EXCLUDED.data;`,
+      `INSERT INTO public.course_section_locales (course_id,section_id,locale,data) VALUES\n${localeImport.sectionLocaleRows.map(sectionLocaleSql).join(",\n")}\nON CONFLICT (course_id,section_id,locale) DO UPDATE SET data=EXCLUDED.data;`,
     );
   }
   if (localeImport.lessonLocaleRows.length > 0) {
     sqlParts.push(
-      `INSERT INTO public.course_lesson_locales (course_id,lesson_id,locale,data) VALUES\n${localeImport.lessonLocaleRows.join(",\n")}\nON CONFLICT (course_id,lesson_id,locale) DO UPDATE SET data=EXCLUDED.data;`,
+      `INSERT INTO public.course_lesson_locales (course_id,lesson_id,locale,data) VALUES\n${localeImport.lessonLocaleRows.map(lessonLocaleSql).join(",\n")}\nON CONFLICT (course_id,lesson_id,locale) DO UPDATE SET data=EXCLUDED.data;`,
     );
   }
   sqlParts.push("COMMIT;");
@@ -1346,7 +1423,7 @@ if (isPhasedMode) {
 
 // ===== LEGACY MODE (handoff không có phases[]) — giữ nguyên 100% hành vi =====
 // Khi chạy thật vào DB: kiểm tra xem khóa đã tồn tại chưa. Mặc định DỪNG để không làm mất dữ liệu thử nghiệm.
-if (!isDryRun) {
+if (!exportBundle && !isDryRun) {
   const checkCount = await execSql(
     `select count(*) from public.courses where slug=${quote(brief.slug)} or id=${quote(courseId)}`
   );
@@ -1357,14 +1434,14 @@ if (!isDryRun) {
 
 let instructorId = "00000000-0000-0000-0000-000000000001";
 let instructorName = "Corelia";
-if (!isDryRun) {
+if (!exportBundle && !isDryRun) {
   const fetched = await fetchInstructor();
   instructorId = fetched.instructorId;
   instructorName = fetched.instructorName;
 }
 
-const lessonRows: string[] = [];
-const questionRows: string[] = [];
+const lessonRows: LessonRow[] = [];
+const questionRows: QuestionRow[] = [];
 const images: { path: string; bytes: Uint8Array }[] = [];
 const diagramHints: { lesson_id: string; diagram_id: string; hints: string[] }[] = [];
 let order = 0;
@@ -1469,7 +1546,7 @@ const sections = (curriculum.modules ?? []).map(
       title: relabelText(m.title),
       description: relabelText(m.description),
     };
-    return `(${quote(courseId)},${quote(m.module_id)},${i},${json(secData)})`;
+    return { id: m.module_id, sort_order: i, data: secData };
   }
 );
 
@@ -1490,31 +1567,40 @@ const legacyLocaleImport = await buildLocaleImportArtifacts({
 });
 images.push(...legacyLocaleImport.localeImages);
 
+if (exportBundle) {
+  const digest = await digestBytes(new TextEncoder().encode(JSON.stringify({
+    curriculum, finalAssignment, lessons: [...rawLessonsMap],
+  })));
+  await writeAppBundle(courseData, [{ id: "complete", digest, sections, lessons: lessonRows, questions: questionRows }],
+    legacyLocaleImport, legacyCover ? [...images, legacyCover.image] : images, stuckLessonSet);
+  Deno.exit(0);
+}
+
 const sqlParts = [
   "BEGIN;",
   `INSERT INTO public.courses (id,instructor_id,published,slug,data) VALUES (${quote(courseId)},${quote(instructorId)},${isCoursePublished},${quote(brief.slug)},${json(courseData)});`,
-  `INSERT INTO public.course_sections (course_id,id,sort_order,data) VALUES\n${sections.join(",\n")};`,
-  `INSERT INTO public.course_lessons (course_id,id,section_id,sort_order,data,published) VALUES\n${lessonRows.join(",\n")};`,
+  `INSERT INTO public.course_sections (course_id,id,sort_order,data) VALUES\n${sections.map(sectionSql).join(",\n")};`,
+  `INSERT INTO public.course_lessons (course_id,id,section_id,sort_order,data,published) VALUES\n${lessonRows.map(lessonSql).join(",\n")};`,
 ];
 
 if (questionRows.length > 0) {
   sqlParts.push(
-    `INSERT INTO public.course_section_questions (id,course_id,lesson_id,sort_order,data) VALUES\n${questionRows.join(",\n")};`
+    `INSERT INTO public.course_section_questions (id,course_id,lesson_id,sort_order,data) VALUES\n${questionRows.map(questionSql).join(",\n")};`
   );
 }
 if (legacyLocaleImport.courseLocaleRows.length > 0) {
   sqlParts.push(
-    `INSERT INTO public.course_locales (course_id,locale,data) VALUES\n${legacyLocaleImport.courseLocaleRows.join(",\n")}\nON CONFLICT (course_id,locale) DO UPDATE SET data=EXCLUDED.data;`,
+    `INSERT INTO public.course_locales (course_id,locale,data) VALUES\n${legacyLocaleImport.courseLocaleRows.map(courseLocaleSql).join(",\n")}\nON CONFLICT (course_id,locale) DO UPDATE SET data=EXCLUDED.data;`,
   );
 }
 if (legacyLocaleImport.sectionLocaleRows.length > 0) {
   sqlParts.push(
-    `INSERT INTO public.course_section_locales (course_id,section_id,locale,data) VALUES\n${legacyLocaleImport.sectionLocaleRows.join(",\n")}\nON CONFLICT (course_id,section_id,locale) DO UPDATE SET data=EXCLUDED.data;`,
+    `INSERT INTO public.course_section_locales (course_id,section_id,locale,data) VALUES\n${legacyLocaleImport.sectionLocaleRows.map(sectionLocaleSql).join(",\n")}\nON CONFLICT (course_id,section_id,locale) DO UPDATE SET data=EXCLUDED.data;`,
   );
 }
 if (legacyLocaleImport.lessonLocaleRows.length > 0) {
   sqlParts.push(
-    `INSERT INTO public.course_lesson_locales (course_id,lesson_id,locale,data) VALUES\n${legacyLocaleImport.lessonLocaleRows.join(",\n")}\nON CONFLICT (course_id,lesson_id,locale) DO UPDATE SET data=EXCLUDED.data;`,
+    `INSERT INTO public.course_lesson_locales (course_id,lesson_id,locale,data) VALUES\n${legacyLocaleImport.lessonLocaleRows.map(lessonLocaleSql).join(",\n")}\nON CONFLICT (course_id,lesson_id,locale) DO UPDATE SET data=EXCLUDED.data;`,
   );
 }
 

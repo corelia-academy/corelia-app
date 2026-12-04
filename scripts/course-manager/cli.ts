@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { findExecutable, runCmd } from "./exec.ts";
 import {
   DEFAULT_MAX_CYCLES,
   normalizeMaxCycles,
@@ -155,6 +156,8 @@ Cách dùng: pnpm cm [--repo <path>] [--json] <command> ...
   languages <slug> [--primary L] [--targets ..] [--review-vi] Xem / bật-tắt ngôn ngữ khóa học
   localize <slug> [--locales vi,ja,...]  Bản địa hóa khóa sang các locale + review văn phong theo module
   phase-done <slug>                      Kiểm 4 gate của phase hiện tại và ghi phase-state.json (+ đồng bộ backlog nếu có)
+  export-import <slug> [--locales=vi,ja|--no-locales]
+                                         Tạo gói JSON để import bản nháp qua Corelia App MCP
   status [slug] [--lint] [--max-cycles N] Xem trạng thái các khóa trong .course-runs/
 
 [Debug & Cấu hình]
@@ -176,6 +179,23 @@ async function main(): Promise<void> {
 
   const repoRoot = findRepoRoot(repo);
   const subArgs = rest.slice(1);
+
+  if (cmd === "export-import") {
+    const [slug, ...flags] = subArgs;
+    if (!slug || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(slug) ||
+      flags.length > 1 || flags.some((flag) => !/^--(?:no-locales|locales=[a-zA-Z,-]+)$/.test(flag))) {
+      throw new Error("Dùng: pnpm cm export-import <slug> [--locales=vi,ja|--no-locales]");
+    }
+    const deno = findExecutable(process.platform === "win32" ? ["deno.exe", "deno.cmd"] : ["deno"]);
+    if (!deno) throw new Error("Cần Deno để đóng gói khóa học");
+    const result = runCmd(deno, [
+      "run", "-A", "--no-config", ".claude/skills/course-author/scripts/import-local.ts",
+      `.course-runs/${slug}`, "--export-bundle", ...flags,
+    ], repoRoot, undefined, 10 * 60_000);
+    if (!result.exitOk) throw new Error(result.stderr || result.stdout || "Không thể đóng gói khóa học");
+    process.stdout.write(result.stdout);
+    return;
+  }
 
   if (cmd === "providers") {
     const { profile } = loadProfile(repoRoot);

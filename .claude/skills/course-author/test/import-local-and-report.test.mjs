@@ -130,6 +130,24 @@ function createFixture(targetDir, { l2Verdict = "pass", l2Cycles = 1 } = {}) {
   }
 }
 
+test("App export writes a repeatable typed bundle without resolving or writing a local course ID", (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "app-course-export-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  createFixture(dir);
+  recordFixtureProvenance(dir);
+  const exportCourse = () => execFileSync(
+    "deno", ["run", "-A", "--no-config", IMPORT_SCRIPT, dir, "--export-bundle"], { encoding: "utf8" },
+  );
+  const first = exportCourse();
+  const bundle = JSON.parse(fs.readFileSync(path.join(dir, "app-import.json"), "utf8"));
+  assert.match(bundle.source_id, /^[a-f0-9-]{36}$/);
+  assert.equal(bundle.phases[0].id, "complete");
+  assert.deepEqual(bundle.phases[0].lessons.map((lesson) => lesson.id), ["L1", "L2"]);
+  assert.deepEqual(bundle.course.final_assignment_fields, ["github_url"]);
+  assert.equal(fs.existsSync(path.join(dir, "course_id.txt")), false);
+  assert.equal(exportCourse(), first);
+});
+
 test("import-local: V-09 - tự nhận diện bài kẹt khi KHÔNG truyền cờ --stuck-lessons và giữ nguyên khi mọi bài pass", () => {
   // Case A: Fixture có 1 bài pass (L1) và 1 bài revise ở vòng 3 (L2) -> KHÔNG truyền --stuck-lessons
   const tmpStuck = fs.mkdtempSync(path.join(os.tmpdir(), "v09-stuck-"));
