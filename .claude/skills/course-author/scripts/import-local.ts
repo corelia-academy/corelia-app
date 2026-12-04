@@ -1318,16 +1318,22 @@ if (isPhasedMode) {
     }
     if (exportBundle) {
       const phases: BundlePhase[] = [];
+      const plannedPhases = handoff!.phases as Array<{ id: string }>;
       for (const id of committedPhaseIds) {
+        // Leave room for earlier phases that may be imported after this one.
+        const offset = plannedPhases.findIndex((phase) => phase.id === id) * 100_000;
         const modules = committedCurriculum.modules.filter((mod: { phase_id: string }) => mod.phase_id === id);
         const sectionIds = new Set(modules.map((mod: { module_id: string }) => mod.module_id));
-        const phaseLessons = lessonRows.filter((row) => sectionIds.has(row.section_id));
+        const phaseSections = sections.filter((row: SectionRow) => sectionIds.has(row.id))
+          .map((row: SectionRow, index: number) => ({ ...row, sort_order: offset + index }));
+        const phaseLessons = lessonRows.filter((row) => sectionIds.has(row.section_id))
+          .map((row, index) => ({ ...row, sort_order: offset + index }));
         const lessonIds = new Set(phaseLessons.map((row) => row.id));
         const digest = await digestBytes(new TextEncoder().encode(JSON.stringify({
           modules, outcomes: outcomesByPhase[id], lessons: phaseLessons.map((row) => rawLessonsMap.get(row.id)),
         })));
         phases.push({
-          id, digest, sections: sections.filter((row: SectionRow) => sectionIds.has(row.id)), lessons: phaseLessons,
+          id, digest, sections: phaseSections, lessons: phaseLessons,
           questions: questionRows.filter((row) => lessonIds.has(row.lesson_id)),
         });
       }

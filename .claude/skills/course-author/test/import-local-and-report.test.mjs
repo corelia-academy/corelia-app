@@ -148,6 +148,36 @@ test("App export writes a repeatable typed bundle without resolving or writing a
   assert.equal(exportCourse(), first);
 });
 
+test("App export keeps sort order fixed when an earlier phase closes later", (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "app-course-export-phase-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  createFixture(dir);
+  const write = (file, data) => fs.writeFileSync(path.join(dir, file), JSON.stringify(data));
+  const { modules: [module] } = JSON.parse(fs.readFileSync(path.join(dir, "curriculum.json"), "utf8"));
+  const [first, later] = module.lessons;
+  const modules = [
+    { ...module, phase_id: "first", lessons: [first] },
+    { ...module, module_id: "M2", phase_id: "later", lessons: [later] },
+  ];
+  fs.mkdirSync(path.join(dir, "curriculum"));
+  write("curriculum.json", { modules, outcomes: [] });
+  write("curriculum/first.json", { outcomes: [] });
+  write("curriculum/later.json", { outcomes: [] });
+  write("handoff.json", { cover_label: "COURSE IMPORT", phases: [{ id: "first" }, { id: "later" }] });
+  recordFixtureProvenance(dir);
+  const exportCourse = (produced_phases) => {
+    write("phase-state.json", { produced_phases });
+    execFileSync("deno", ["run", "-A", "--no-config", IMPORT_SCRIPT, dir, "--export-bundle"]);
+    return JSON.parse(fs.readFileSync(path.join(dir, "app-import.json"), "utf8"));
+  };
+  const partial = exportCourse(["later"]);
+  const complete = exportCourse(["later", "first"]);
+  assert.deepEqual(complete.phases.map((phase) => phase.id), ["first", "later"]);
+  assert.equal(complete.phases[1].sections[0].sort_order, partial.phases[0].sections[0].sort_order);
+  assert.equal(complete.phases[1].lessons[0].sort_order, partial.phases[0].lessons[0].sort_order);
+  assert.ok(complete.phases[0].lessons[0].sort_order < complete.phases[1].lessons[0].sort_order);
+});
+
 test("import-local: V-09 - tự nhận diện bài kẹt khi KHÔNG truyền cờ --stuck-lessons và giữ nguyên khi mọi bài pass", () => {
   // Case A: Fixture có 1 bài pass (L1) và 1 bài revise ở vòng 3 (L2) -> KHÔNG truyền --stuck-lessons
   const tmpStuck = fs.mkdtempSync(path.join(os.tmpdir(), "v09-stuck-"));
