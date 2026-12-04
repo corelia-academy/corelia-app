@@ -6,6 +6,12 @@ export function shouldRunLintScript(courseDir: string, scriptName: string): bool
 
 export function countReviewRounds(courseDir: string, id: string): number;
 
+export function reviewFingerprint(raw: string): string;
+
+export function isReviewRoundRecorded(courseDir: string, id: string, raw: string): boolean;
+
+export function reviewHistoryWarning(courseDir: string, id: string): string | null;
+
 export interface CoursePhaseInput {
   mode: "legacy" | "phased";
   phases?: Array<{ id: string; title?: string }>;
@@ -39,6 +45,8 @@ export interface CourseStatusLessonEntry {
   lesson_problems: string[];
   lint_problems: string[];
   review_problems: string[];
+  /** Cảnh báo review ghi ngoài cm / thiếu bản vòng; không ảnh hưởng `status`. */
+  review_history_warning: string | null;
 }
 
 export interface CourseStatusSummary {

@@ -2,6 +2,18 @@ export const RUN_LOG_RESULTS: readonly ["ok", "needs_fix", "needs_coordinator", 
 
 export type RunLogEndResult = "ok" | "needs_fix" | "needs_coordinator" | "error";
 
+export const RUN_LOG_ERROR_KINDS: readonly [
+  "quota",
+  "rate_limit",
+  "timeout",
+  "permission",
+  "transient_startup",
+  "schema",
+  "other",
+];
+
+export type RunLogErrorKind = (typeof RUN_LOG_ERROR_KINDS)[number];
+
 export function normalizeRunLogResult(raw: unknown): string | null;
 export function isRetryRunLogResult(raw: unknown): boolean;
 export function normalizeRunLogRole(raw: unknown): string;
@@ -21,6 +33,7 @@ export function appendRunLogEntry(
     tool_uses?: number | null;
     duration_ms?: number | null;
     permission_denials?: readonly string[];
+    error_kind?: RunLogErrorKind | null;
   },
 ): Record<string, unknown>;
 

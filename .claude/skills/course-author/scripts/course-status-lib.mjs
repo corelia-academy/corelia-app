@@ -236,6 +236,71 @@ function collectLintProblems(scriptName, dir, scriptsDir, validLessonIds, cwd) {
   return res.problems;
 }
 
+function canonicalJson(value) {
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(",")}]`;
+  if (value && typeof value === "object") {
+    return `{${Object.keys(value)
+      .sort()
+      .map((k) => `${JSON.stringify(k)}:${canonicalJson(value[k])}`)
+      .join(",")}}`;
+  }
+  return JSON.stringify(value);
+}
+
+/**
+ * Dấu vân tay nội dung review để so hai bản không phụ thuộc định dạng/thứ tự key.
+ * File không parse được thì so nguyên văn.
+ */
+export function reviewFingerprint(raw) {
+  try {
+    return `json:${canonicalJson(JSON.parse(raw))}`;
+  } catch {
+    return `raw:${raw}`;
+  }
+}
+
+function reviewRoundFiles(courseDir, id) {
+  const reviewsDir = path.join(courseDir, "reviews");
+  if (!fs.existsSync(reviewsDir)) return [];
+  const escaped = id.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const re = new RegExp(`^${escaped}\\.r(\\d+)\\.json$`, "i");
+  return fs.readdirSync(reviewsDir).filter((f) => re.test(f)).map((f) => path.join(reviewsDir, f));
+}
+
+/** True nếu nội dung `raw` trùng một bản `reviews/<id>.r<N>.json` đã lưu. */
+export function isReviewRoundRecorded(courseDir, id, raw) {
+  const key = reviewFingerprint(raw);
+  return reviewRoundFiles(courseDir, id).some((f) => reviewFingerprint(fs.readFileSync(f, "utf8")) === key);
+}
+
+/**
+ * Cảnh báo khi `reviews/<id>.json` không có trong lịch sử vòng (bị ghi ngoài `cm`), hoặc trường
+ * `round` lớn hơn số bản vòng đã lưu. Chỉ là cảnh báo: không đổi status của bài.
+ */
+export function reviewHistoryWarning(courseDir, id) {
+  const latest = path.join(courseDir, "reviews", `${id}.json`);
+  if (!fs.existsSync(latest)) return null;
+  const raw = fs.readFileSync(latest, "utf8");
+  const rounds = reviewRoundFiles(courseDir, id).length;
+  if (rounds === 0) {
+    return `reviews/${id}.json chưa có bản vòng .r<N>.json (ghi ngoài cm; số vòng đang đếm thiếu)`;
+  }
+  if (!isReviewRoundRecorded(courseDir, id, raw)) {
+    return `reviews/${id}.json khác mọi bản .r<N>.json (bị ghi ngoài cm; bản vòng trước có thể đã mất)`;
+  }
+  let declaredRound = null;
+  try {
+    const parsed = JSON.parse(raw);
+    if (Number.isInteger(parsed?.round)) declaredRound = parsed.round;
+  } catch {
+    // không parse được đã bị bắt ở nhánh trên
+  }
+  if (declaredRound !== null && declaredRound > rounds) {
+    return `reviews/${id}.json ghi round=${declaredRound} nhưng chỉ có ${rounds} bản .r<N>.json`;
+  }
+  return null;
+}
+
 export function countReviewRounds(courseDir, id) {
   const reviewsDir = path.join(courseDir, "reviews");
   if (!fs.existsSync(reviewsDir)) return 0;
@@ -419,6 +484,7 @@ export function getCourseStatus(courseDir, options = {}) {
         lesson_problems: lintProblems,
         lint_problems: lintProblems,
         review_problems: reviewProblems,
+        review_history_warning: reviewHistoryWarning(dir, id),
       });
     }
   }

@@ -42,6 +42,8 @@ Khi tương đương, ưu tiên kênh của tổ chức hoặc trường học h
 
 Với tối đa 5 ứng viên xếp đầu mỗi topic (ưu tiên ứng viên có thời lượng `120 <= duration_seconds <= 1800` trước), chạy `deno run -A --no-config scripts/studio/youtube-captions.ts --url "<URL>" --outline [--range <start>-<end>]` (xem `platform.md`) và lập hồ sơ nội dung ghi vào phần tử `research.videos[]`. Với video dài hơn 1800 giây (talk hội nghị, bài giảng dài), chạy `--query "<từ khóa cơ chế>"` trước để tìm mốc giây phù hợp rồi mới chạy `--outline --range <start>-<end>` quanh vùng đó để cắt đúng time slice.
 
+`cm` trả `cần_sửa` và không ghi research khi `videos` rỗng, khi không ứng viên nào có `caption_evidence.cue_text_sha256` (ở cấp video hoặc segment), hoặc khi ứng viên `fit: "primary"` thiếu `caption_evidence`. Ứng viên bị loại vẫn ghi vào `videos` kèm `fit: "reject"`.
+
 Mỗi ứng viên tiềm năng được kiểm tra theo **4 lớp**:
 1. **Kênh & thời lượng:** video thuộc kênh allowlist, nhúng được, ghi `duration_seconds` lấy từ script.
 2. **Bằng chứng caption (`caption_evidence`):** chạy `deno run -A --no-config scripts/studio/youtube-captions.ts --url "<URL>" --range <start>-<end>` cho từng đoạn trong `segments` ($\le 720s$) **và cả khi dự kiến phát cả video (`0/0`, $\le 900s$)** — ghi `caption_evidence` ở cấp đoạn hoặc cấp video để không lọt video chưa kiểm lời thoại.

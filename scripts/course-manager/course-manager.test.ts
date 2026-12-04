@@ -11,12 +11,15 @@ import {
   buildAgyArgs,
   buildClaudeArgs,
   buildCliFailureError,
+  classifyCapacityError,
   classifyPermissionDenials,
+  errorKindOf,
   applyJsonPatch,
   executeWithProfile,
   extractJson,
   formatTargetModel,
   getStepCapability,
+  isRateLimitError,
   isTransientStartupError,
   parseAgyStreamOutput,
   parseClaudeJsonOutput,
@@ -47,6 +50,7 @@ import {
 } from "./localize.ts";
 import {
   detectCoordinatorException,
+  recordExternalReview,
   runCourse,
   runCourseStep,
   runLesson,
@@ -77,9 +81,13 @@ import {
   resolveStepTarget,
   saveProfile,
 } from "./profile.ts";
-import { inspectCourse } from "./state.ts";
+import { evaluatePhaseGates, inspectCourse } from "./state.ts";
+import { runCmd } from "./exec.ts";
 import { getLessonSchemaPath, validateLessonSchema, validateStepSchema } from "./schema-validator.ts";
-import { getCourseStatus } from "../../.claude/skills/course-author/scripts/course-status-lib.mjs";
+import {
+  getCourseStatus,
+  reviewHistoryWarning,
+} from "../../.claude/skills/course-author/scripts/course-status-lib.mjs";
 import { summarizeRunLog } from "../../.claude/skills/course-author/scripts/cost-lib.mjs";
 import {
   RUN_LOG_RESULTS,
@@ -98,6 +106,44 @@ import {
   verifyLesson,
 } from "./verify.ts";
 import { OUTPUT_LANGUAGES } from "../../.claude/skills/course-author/scripts/code-blocks.mjs";
+import {
+  acceptManualArtifacts,
+  checkProvenance,
+  formatProvenanceProblems,
+  isGatedArtifact,
+  listGatedArtifacts,
+  recordArtifacts,
+} from "../../.claude/skills/course-author/scripts/provenance-lib.mjs";
+import { checkResearchVideoEvidence } from "../../.claude/skills/course-author/scripts/research-video-gate.mjs";
+
+/**
+ * Xóa thư mục tạm mà process con vừa chạy với cwd bên trong. Trên Windows thư mục gốc có thể bị giữ
+ * (EBUSY/EPERM) thêm vài trăm ms sau khi process thoát; `maxRetries` của `fs.rmSync` (Node 24) không
+ * thử lại trường hợp này, nên thử lại tối đa 10 giây rồi ném lỗi thật.
+ */
+function removeTempDirWithRetry(dir: string): void {
+  const deadline = Date.now() + 10_000;
+  for (;;) {
+    try {
+      fs.rmSync(dir, { recursive: true, force: true });
+      return;
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if ((code !== "EBUSY" && code !== "EPERM") || Date.now() > deadline) throw err;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
+    }
+  }
+}
+
+// Ứng viên video tối thiểu qua gate research-video (đã có caption_evidence từ youtube-captions.ts).
+const CAPTIONED_RESEARCH_VIDEOS = [
+  {
+    url: "https://www.youtube.com/watch?v=fixture",
+    fit: "reject",
+    fit_reason: "fixture",
+    caption_evidence: { cue_text_sha256: "0".repeat(64) },
+  },
+];
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 
@@ -757,7 +803,8 @@ test("planner: T5b - initCourseRunFromBacklog đòi evaluation và map hợp l�
     assert.deepEqual(report.rows[0]?.next_phase, { id: "ci-cd", title: "Pipeline CI/CD" });
     assert.deepEqual(extractQueueSlugs({ queue: ["a", { slug: "b" }] }), ["a", "b"]);
   } finally {
-    fs.rmSync(tmp, { recursive: true, force: true });
+    // rank.mjs chạy với cwd = tmp; Windows có thể giữ thư mục gốc (EBUSY/EPERM) thêm một lúc sau khi process con thoát.
+    removeTempDirWithRetry(tmp);
   }
 });
 
@@ -2045,7 +2092,7 @@ test("T6: sản xuất khóa theo phase — bundle, merge, trùng id, final_assi
           tool_versions: [],
           setup_steps: [],
           stack_choice: { tools: [{ tool_type: "cli", selected: "node" }] },
-          videos: [],
+          videos: CAPTIONED_RESEARCH_VIDEOS,
           open_questions: [],
           missing: [],
         },
@@ -2224,6 +2271,9 @@ test("T6: sản xuất khóa theo phase — bundle, merge, trùng id, final_assi
       );
     }
 
+    // Fixture ghi tay thay cho output của cm: ghi provenance như cm để Gate 4 đạt.
+    recordArtifacts(courseDir, listGatedArtifacts(courseDir), { source: "cm", step: "fixture" });
+
     // Thiếu Gate 3 -> status hiển thị đúng, phase-done vẫn fail Gate 3
     const statusBeforeGate3 = inspectCourse(tmp, courseDir, false);
     assert.equal(statusBeforeGate3.phase?.current_phase?.id, "p1");
@@ -2326,7 +2376,7 @@ test("T6: sản xuất khóa theo phase — bundle, merge, trùng id, final_assi
           tool_versions: [],
           setup_steps: [],
           stack_choice: { tools: [] },
-          videos: [],
+          videos: CAPTIONED_RESEARCH_VIDEOS,
           open_questions: [],
           missing: ["Cần thêm nguồn"],
         },
@@ -2429,8 +2479,14 @@ test("T6: sản xuất khóa theo phase — bundle, merge, trùng id, final_assi
     fs.writeFileSync(path.join(courseDir, "reviews", "curriculum.p2.json"), JSON.stringify({ verdict: "pass", checks: currRevChecks, issues: [] }));
     fs.writeFileSync(path.join(courseDir, "reviews", "course.p2.json"), JSON.stringify({ verdict: "pass", checks: courseRevChecks, issues: [] }));
 
+    // Fixture ghi tay chưa qua cm -> Gate 4 chặn; ghi provenance như cm thì đạt
+    const pdUnproven = completeCoursePhase(tmp, slug);
+    assert.equal(pdUnproven.ok, false);
+    assert.ok(pdUnproven.missing_gates.some((m) => m.startsWith("Gate 4 (provenance)") && m.includes("lessons/L2-1.json")));
+    recordArtifacts(courseDir, listGatedArtifacts(courseDir), { source: "cm", step: "fixture" });
+
     const pdFinal = completeCoursePhase(tmp, slug);
-    assert.equal(pdFinal.ok, true);
+    assert.equal(pdFinal.ok, true, pdFinal.missing_gates.join("; "));
     assert.equal(pdFinal.phase_id, "p2");
     assert.equal(pdFinal.all_done, true);
     assert.equal(pdFinal.next_phase, null);
@@ -2688,6 +2744,30 @@ test("T8a: blocks litellm and codex before calling for research/brief-without-ha
     const errEnd = logLines.find((e) => e.event === "end" && e.result === "error");
     assert.deepEqual(errEnd?.permission_denials, ["WebFetch"]);
 
+    // Research có ứng viên video nhưng chưa chạy kiểm caption -> cần_sửa, không ghi research.json
+    const noCaptionStep = await runCourseStep(tmp, logTestSlug, "research", {
+      dry_run: false,
+      max_cycles: 3,
+      timeout_secs: 10,
+      force: false,
+      execute: async () => ({
+        provider: "claude",
+        model: "haiku",
+        raw_output: "{}",
+        parsed_json: {
+          status: "ready",
+          sources: [],
+          topics: [],
+          videos: [{ url: "https://www.youtube.com/watch?v=x", fit: "reject", fit_reason: "chưa mở được" }],
+        },
+        tokens: 15,
+        duration_ms: 5,
+      }),
+    });
+    assert.equal(noCaptionStep.result, "cần_sửa");
+    assert.ok(noCaptionStep.lint_problems.some((p) => p.startsWith("research-video:")));
+    assert.ok(!fs.existsSync(path.join(logCourseDir, "research.json")));
+
     // Non-blocking write denial -> recorded in outcome + run-log.jsonl and phase file written
     const okStep = await runCourseStep(tmp, logTestSlug, "research", {
       dry_run: false,
@@ -2698,7 +2778,7 @@ test("T8a: blocks litellm and codex before calling for research/brief-without-ha
         provider: "claude",
         model: "haiku",
         raw_output: "{}",
-        parsed_json: { status: "ready", sources: [], topics: [] },
+        parsed_json: { status: "ready", sources: [], topics: [], videos: CAPTIONED_RESEARCH_VIDEOS },
         tokens: 15,
         duration_ms: 5,
         permission_denials: ["Write"],
@@ -2712,6 +2792,10 @@ test("T8a: blocks litellm and codex before calling for research/brief-without-ha
       .map((l) => JSON.parse(l) as { event?: string; result?: string; permission_denials?: string[] });
     const okEnd = allLines.find((e) => e.event === "end" && e.result === "ok");
     assert.deepEqual(okEnd?.permission_denials, ["Write"]);
+    // research.json do cm ghi -> có trong provenance.jsonl
+    const prov = checkProvenance(logCourseDir);
+    assert.equal(prov.ok, true, JSON.stringify(prov));
+    assert.ok(prov.checked >= 1);
   } finally {
     server.closeAllConnections?.();
     await new Promise<void>((resolve) => server.close(() => resolve()));
@@ -7355,6 +7439,7 @@ test("S6: A-10 research supplement mode injects existing research/refs/requests 
         model: "haiku",
         raw_output: "{}",
         parsed_json: {
+          videos: CAPTIONED_RESEARCH_VIDEOS,
           status: "ready",
           sources: [
             ...initialResearch.sources,
@@ -7407,6 +7492,7 @@ test("S6: A-10 research supplement mode injects existing research/refs/requests 
         model: "haiku",
         raw_output: "{}",
         parsed_json: {
+          videos: CAPTIONED_RESEARCH_VIDEOS,
           status: "ready",
           sources: [{ source_id: "S01", url: "https://example.com/1", title: "Src 1", type: "official", access: "read" }],
           topics: [{ topic_id: "T01", title: "Topic 1", key_points: [{ text: "k1", source_ids: ["S01"] }] }],
@@ -7489,6 +7575,7 @@ test("S6: A-10 research supplement mode injects existing research/refs/requests 
         model: "haiku",
         raw_output: "{}",
         parsed_json: {
+          videos: CAPTIONED_RESEARCH_VIDEOS,
           status: "ready",
           sources: [
             ...p2Initial.sources,
@@ -9428,6 +9515,8 @@ test("V2 clean 2-role flow (zero backlog.json): cm plan -> cm start -> build-han
       path.join(pyDir, "reviews", "course.p1.json"),
       JSON.stringify({ verdict: "pass", checks: courseRevChecks, issues: [] }),
     );
+    // Fixture ghi tay thay cho output của cm: ghi provenance như cm để Gate 4 đạt.
+    recordArtifacts(pyDir, listGatedArtifacts(pyDir), { source: "cm", step: "fixture" });
 
     const pd1 = completeCoursePhase(tmp, "python");
     assert.equal(pd1.ok, true, pd1.missing_gates.join("; "));
@@ -9486,6 +9575,7 @@ test("V2 clean 2-role flow (zero backlog.json): cm plan -> cm start -> build-han
       path.join(pyDir, "reviews", "course.p2.json"),
       JSON.stringify({ verdict: "pass", checks: courseRevChecks, issues: [] }),
     );
+    recordArtifacts(pyDir, listGatedArtifacts(pyDir), { source: "cm", step: "fixture" });
 
     const pd2 = completeCoursePhase(tmp, "python");
     assert.equal(pd2.ok, true, pd2.missing_gates.join("; "));
@@ -9515,4 +9605,390 @@ test("V2 clean 2-role flow (zero backlog.json): cm plan -> cm start -> build-han
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }
+});
+
+test("D1: isRateLimitError nhận lỗi hết credit của agy và Codex", () => {
+  assert.equal(isRateLimitError("agy: RESOURCE_EXHAUSTED: credit balance too low"), true);
+  assert.equal(isRateLimitError("Your credit balance is too low"), true);
+  assert.equal(isRateLimitError('{"codex_error_info":"usage_limit_exceeded"}'), true);
+  assert.equal(isRateLimitError("Your workspace is out of credits."), true);
+  assert.equal(isRateLimitError("`codex` vượt quá timeout."), false);
+});
+
+test("D3: writeReviewWithHistory lưu bản review ghi ngoài cm trước khi ghi đè", () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "cm-d3-archive-"));
+  try {
+    const courseDir = path.join(tmp, "demo");
+    const reviewsDir = path.join(courseDir, "reviews");
+    fs.mkdirSync(reviewsDir, { recursive: true });
+
+    // Vòng 1 qua cm, sau đó bị ghi đè ngoài cm (không có .r2).
+    writeReviewWithHistory(courseDir, "L1-1", { lesson_id: "L1-1", round: 1, verdict: "needs_fix" });
+    const outside = '{"verdict":"needs_fix","lesson_id":"L1-1","round":2}\n';
+    fs.writeFileSync(path.join(reviewsDir, "L1-1.json"), outside);
+    const saved = writeReviewWithHistory(courseDir, "L1-1", { lesson_id: "L1-1", round: 3, verdict: "pass" });
+    assert.equal(saved.archivedPath, path.join(reviewsDir, "L1-1.r2.json"));
+    assert.equal(fs.readFileSync(path.join(reviewsDir, "L1-1.r2.json"), "utf8"), outside);
+    assert.equal(saved.round, 3);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(reviewsDir, "L1-1.json"), "utf8")).verdict, "pass");
+
+    // Bản mới nhất đã có trong lịch sử (khác định dạng/thứ tự key) -> không lưu thêm.
+    fs.writeFileSync(
+      path.join(reviewsDir, "L1-1.json"),
+      JSON.stringify({ verdict: "pass", round: 3, lesson_id: "L1-1" }),
+    );
+    const again = writeReviewWithHistory(courseDir, "L1-1", { lesson_id: "L1-1", round: 4, verdict: "pass" });
+    assert.equal(again.archivedPath, null);
+    assert.equal(again.round, 4);
+
+    // File hỏng JSON vẫn được giữ nguyên byte.
+    fs.writeFileSync(path.join(reviewsDir, "L2-1.json"), "{not json");
+    const broken = writeReviewWithHistory(courseDir, "L2-1", { lesson_id: "L2-1", verdict: "pass" });
+    assert.equal(fs.readFileSync(path.join(reviewsDir, "L2-1.r1.json"), "utf8"), "{not json");
+    assert.equal(broken.round, 2);
+
+    // Bản ghi ngoài trùng đúng bản sắp ghi -> chỉ tính một vòng.
+    const same = { lesson_id: "L3-1", verdict: "pass" };
+    fs.writeFileSync(path.join(reviewsDir, "L3-1.json"), JSON.stringify(same));
+    const once = writeReviewWithHistory(courseDir, "L3-1", same);
+    assert.equal(once.archivedPath, null);
+    assert.equal(once.round, 1);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("D2: recordExternalReview lưu vòng, chạy review-lint và ghi run-log", () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "cm-d2-record-"));
+  try {
+    createMinimalSkillRepo(tmp);
+    const courseDir = path.join(tmp, ".course-runs", "demo");
+    fs.mkdirSync(path.join(courseDir, "lessons"), { recursive: true });
+    fs.writeFileSync(path.join(courseDir, "lessons", "L1-1.json"), JSON.stringify({ lesson_id: "L1-1" }));
+    // Bản cũ bị ghi thẳng ngoài cm.
+    fs.mkdirSync(path.join(courseDir, "reviews"), { recursive: true });
+    fs.writeFileSync(
+      path.join(courseDir, "reviews", "L1-1.json"),
+      JSON.stringify({ lesson_id: "L1-1", verdict: "needs_fix", checks: [] }),
+    );
+    const review = {
+      lesson_id: "L1-1",
+      verdict: "pass",
+      checks: [{ criterion: "factual_accuracy", result: "ok", basis: "nguồn" }],
+      issues: [],
+    };
+    const out = recordExternalReview(tmp, "demo", "L1-1", review, {
+      model: "coordinator:child",
+      tokens: 1200,
+      duration_ms: 5000,
+    });
+    assert.equal(out.role, "lesson-review");
+    assert.ok(out.archived_path?.endsWith("L1-1.r1.json"));
+    assert.equal(out.round, 2);
+    assert.equal(out.result, out.verdict === "pass" && out.lint_problems.length === 0 ? "ok" : "needs_fix");
+
+    const log = fs
+      .readFileSync(path.join(courseDir, "run-log.jsonl"), "utf8")
+      .trim()
+      .split("\n")
+      .map((l) => JSON.parse(l));
+    assert.equal(log.length, 2);
+    assert.equal(log[0].action, "start");
+    assert.equal(log[1].action, "end");
+    assert.equal(log[1].role, "lesson-review");
+    assert.equal(log[1].lesson_id, "L1-1");
+    assert.equal(log[1].model, "coordinator:child");
+    assert.equal(log[1].result, out.result);
+    assert.equal(log[1].tokens, 1200);
+    assert.equal(log[1].duration_ms, 5000);
+    assert.equal(Date.parse(log[1].timestamp) - Date.parse(log[0].timestamp), 5000);
+
+    assert.throws(
+      () => recordExternalReview(tmp, "demo", "L1-1", { ...review, lesson_id: "L9-9" }, { model: "x" }),
+      /lesson_id/,
+    );
+    assert.throws(
+      () => recordExternalReview(tmp, "demo", "L1-1", { lesson_id: "L1-1", verdict: "pass" }, { model: "x" }),
+      /schema/,
+    );
+    assert.throws(() => recordExternalReview(tmp, "demo", "L1-1", review, { model: " " }), /--model/);
+    assert.throws(() => recordExternalReview(tmp, "demo", "L5-5", review, { model: "x" }), /lessons\/L5-5/);
+    // Lỗi đầu vào không được ghi thêm dòng log nào.
+    assert.equal(fs.readFileSync(path.join(courseDir, "run-log.jsonl"), "utf8").trim().split("\n").length, 2);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("D3: course-status cảnh báo review thiếu lịch sử vòng mà không đổi status", () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "cm-d3-warn-"));
+  try {
+    const courseDir = path.join(tmp, "demo");
+    const reviewsDir = path.join(courseDir, "reviews");
+    fs.mkdirSync(reviewsDir, { recursive: true });
+    fs.writeFileSync(path.join(reviewsDir, "L1-1.json"), JSON.stringify({ verdict: "pass", round: 2 }));
+    assert.match(String(reviewHistoryWarning(courseDir, "L1-1")), /chưa có bản vòng/);
+
+    fs.writeFileSync(path.join(reviewsDir, "L1-1.r1.json"), JSON.stringify({ verdict: "needs_fix", round: 1 }));
+    assert.match(String(reviewHistoryWarning(courseDir, "L1-1")), /khác mọi bản/);
+
+    fs.writeFileSync(path.join(reviewsDir, "L1-1.r1.json"), JSON.stringify({ round: 2, verdict: "pass" }));
+    assert.match(String(reviewHistoryWarning(courseDir, "L1-1")), /round=2 nhưng chỉ có 1/);
+
+    fs.writeFileSync(path.join(reviewsDir, "L1-1.r2.json"), JSON.stringify({ round: 2, verdict: "pass" }));
+    assert.equal(reviewHistoryWarning(courseDir, "L1-1"), null);
+    assert.equal(reviewHistoryWarning(courseDir, "L9-9"), null);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+test("P1: classifyCapacityError tách hết quota khỏi giới hạn tốc độ", () => {
+  assert.equal(classifyCapacityError("HTTP 429: insufficient_quota"), "quota");
+  assert.equal(classifyCapacityError("You've hit your usage limit. Try again later."), "quota");
+  assert.equal(classifyCapacityError("error: usage_limit_exceeded"), "quota");
+  assert.equal(classifyCapacityError("429 Too Many Requests"), "rate_limit");
+  assert.equal(classifyCapacityError("model is overloaded"), "rate_limit");
+  assert.equal(classifyCapacityError("syntax error in prompt"), null);
+  assert.equal(isRateLimitError("HTTP 429: insufficient_quota"), true);
+  assert.equal(isRateLimitError("syntax error in prompt"), false);
+});
+
+test("P1: buildCliFailureError và errorKindOf trả đúng error_kind", () => {
+  assert.equal(buildCliFailureError("codex", 1, "", "ERROR: usage_limit_exceeded", false).error_kind, "quota");
+  assert.equal(buildCliFailureError("codex", 1, "", "429 Too Many Requests", false).error_kind, "rate_limit");
+  assert.equal(
+    buildCliFailureError("agy", 1, "", "error: failed to start conversation: backend returned an empty conversation id", true)
+      .error_kind,
+    "transient_startup",
+  );
+  assert.equal(buildCliFailureError("codex", 2, "", "panic: unexpected", false).error_kind, "other");
+
+  assert.equal(errorKindOf({ message: "x", is_rate_limit: false, error_kind: "timeout" }), "timeout");
+  assert.equal(errorKindOf({ message: "429 insufficient_quota", is_rate_limit: true }), "quota");
+  assert.equal(errorKindOf({ message: "429 rate limit", is_rate_limit: true }), "rate_limit");
+  assert.equal(errorKindOf({ message: "x", is_rate_limit: false, permission_denials: ["Bash"] }), "permission");
+  assert.equal(errorKindOf({ message: "x", is_rate_limit: false, is_transient_startup: true }), "transient_startup");
+  assert.equal(errorKindOf({ message: "x", is_rate_limit: false, error_kind: "bogus" }), "other");
+  assert.equal(errorKindOf(new Error("plain")), "other");
+});
+
+test("P1: fallback chạy khi provider chính hết quota, bỏ qua fallback trùng target", async () => {
+  const models: string[] = [];
+  const server = http.createServer((req, res) => {
+    let body = "";
+    req.on("data", (c) => (body += c));
+    req.on("end", () => {
+      const model = String(JSON.parse(body).model);
+      models.push(model);
+      res.setHeader("Content-Type", "application/json");
+      if (model === "primary") {
+        res.statusCode = 429;
+        res.end(JSON.stringify({ error: { code: "insufficient_quota", message: "quota exceeded" } }));
+        return;
+      }
+      res.end(
+        JSON.stringify({
+          choices: [{ message: { content: JSON.stringify({ brief: { status: "ready" } }) } }],
+          usage: { total_tokens: 7 },
+        }),
+      );
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+  const addr = server.address();
+  assert.ok(addr && typeof addr === "object");
+  try {
+    const profile = defaultAgentProfile();
+    profile.litellm_url = `http://127.0.0.1:${addr.port}`;
+    profile.steps.brief = { provider: "litellm", model: "primary" };
+    profile.fallback = { enabled: true, provider: "litellm", model: "backup", on_rate_limit: true };
+
+    const errors: { kind: string; model: string }[] = [];
+    const res = await executeWithProfile(profile, "brief", os.tmpdir(), "prompt", 5_000, {
+      hasHandoff: true,
+      onAttemptError: (target, error) => errors.push({ kind: errorKindOf(error), model: target.model }),
+    });
+    assert.equal(res.model, "backup");
+    assert.deepEqual(models, ["primary", "backup"]);
+    assert.deepEqual(errors, [{ kind: "quota", model: "primary" }]);
+
+    // Fallback trùng provider+model với bước: không gọi lại target vừa hết quota.
+    models.length = 0;
+    profile.fallback = { enabled: true, provider: "litellm", model: "primary", on_rate_limit: true };
+    await assert.rejects(
+      () => executeWithProfile(profile, "brief", os.tmpdir(), "prompt", 5_000, { hasHandoff: true }),
+      (err: unknown) => errorKindOf(err) === "quota",
+    );
+    assert.deepEqual(models, ["primary"]);
+  } finally {
+    server.close();
+  }
+});
+
+test("P1: runCmd trả về khi process con thoát dù process cháu còn giữ handle output", () => {
+  const script = [
+    "const { spawn } = require('node:child_process');",
+    "spawn(process.execPath, ['-e', 'setTimeout(() => {}, 6000)'], { stdio: 'inherit', detached: true }).unref();",
+    "process.stdout.write('parent-done');",
+  ].join("\n");
+  const started = Date.now();
+  const out = runCmd(process.execPath, ["-e", script], undefined, undefined, 20_000);
+  const elapsed = Date.now() - started;
+  assert.equal(out.timedOut, false);
+  assert.equal(out.exitOk, true);
+  assert.equal(out.stdout, "parent-done");
+  assert.ok(elapsed < 4_000, `runCmd chờ ${elapsed}ms, lẽ ra trả về ngay khi process con thoát`);
+});
+
+test("P1: run-log ghi error_kind cho lượt error, từ chối giá trị sai hoặc lượt không phải error", () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "cm-p1-runlog-"));
+  try {
+    const base = { step: 5, lesson_id: "L1-1", role: "lesson", model: "codex:gpt-6.2-sol", action: "end" as const };
+    const entry = appendRunLogEntry(tmp, { ...base, result: "error", error_kind: "quota" });
+    assert.equal(entry.error_kind, "quota");
+    assert.throws(() => appendRunLogEntry(tmp, { ...base, result: "error", error_kind: "bogus" as never }), /error_kind phải thuộc/);
+    assert.throws(() => appendRunLogEntry(tmp, { ...base, result: "ok", error_kind: "quota" }), /chỉ hợp lệ khi result là "error"/);
+    const lines = fs.readFileSync(path.join(tmp, "run-log.jsonl"), "utf8").trim().split("\n");
+    assert.equal(lines.length, 1);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("P1: runCmd khi timeout kill cả process CLI nằm sau wrapper .cmd (Windows)", { skip: process.platform !== "win32" }, () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "cm-p1-tree-"));
+  try {
+    // spawnSync chỉ kill `cmd`; process node chạy sau wrapper .cmd (giống codex.cmd, tsc.cmd) bị bỏ lại nếu không kill cây.
+    const pidFile = path.join(tmp, "cli.pid");
+    const scriptFile = path.join(tmp, "cli.js");
+    fs.writeFileSync(
+      scriptFile,
+      `require("node:fs").writeFileSync(${JSON.stringify(pidFile)}, String(process.pid)); setTimeout(() => {}, 30000);
+`,
+    );
+    const wrapper = path.join(tmp, "cli.cmd");
+    fs.writeFileSync(wrapper, `@"${process.execPath}" "${scriptFile}"
+`);
+    const out = runCmd(wrapper, [], tmp, undefined, 3_000);
+    assert.equal(out.timedOut, true);
+    const cliPid = Number(fs.readFileSync(pidFile, "utf8"));
+    assert.ok(cliPid > 0);
+    assert.throws(() => process.kill(cliPid, 0), (err: NodeJS.ErrnoException) => err.code === "ESRCH");
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("Provenance: chặn file không do cm ghi hoặc bị sửa sau khi ghi, accept-manual cần lý do", () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "cm-provenance-"));
+  try {
+    const courseDir = path.join(tmp, ".course-runs", "demo");
+    fs.mkdirSync(path.join(courseDir, "lessons"), { recursive: true });
+    // Chưa có file nào trong phạm vi kiểm: không có gì để xác minh
+    assert.equal(checkProvenance(courseDir).ok, true);
+    fs.mkdirSync(path.join(courseDir, "reviews"), { recursive: true });
+    fs.mkdirSync(path.join(courseDir, ".cm-cache"), { recursive: true });
+    fs.writeFileSync(path.join(courseDir, "research.json"), "{}\n");
+    fs.writeFileSync(path.join(courseDir, "labels.json"), "{}\n");
+    fs.writeFileSync(path.join(courseDir, "lessons", "L1-1.json"), '{"a":1}\n');
+    fs.writeFileSync(path.join(courseDir, "reviews", "L1-1.r1.json"), "{}\n");
+    fs.writeFileSync(path.join(courseDir, ".cm-cache", "x.json"), "{}\n");
+
+    // Phạm vi kiểm: bỏ vòng review, labels, cache, locales
+    assert.equal(isGatedArtifact("lessons/L1-1.json"), true);
+    assert.equal(isGatedArtifact("reviews/L1-1.json"), true);
+    assert.equal(isGatedArtifact("reviews/course.p1.json"), true);
+    assert.equal(isGatedArtifact("reviews/L1-1.r1.json"), false);
+    assert.equal(isGatedArtifact("labels.json"), false);
+    assert.equal(isGatedArtifact(".cm-cache/x.json"), false);
+    assert.equal(isGatedArtifact("locales/vi/lessons/L1-1.json"), false);
+    assert.deepEqual(listGatedArtifacts(courseDir), ["lessons/L1-1.json", "research.json"]);
+
+    // Thiếu provenance.jsonl: không đạt, chỉ hướng tới baseline do human chạy
+    const noLedger = checkProvenance(courseDir);
+    assert.equal(noLedger.ok, false);
+    assert.equal(noLedger.ledger_present, false);
+    assert.match(formatProvenanceProblems(noLedger, "demo")[0], /accept-manual demo --all/);
+
+    // review ghi qua cm được ghi provenance, bản vòng .rN không
+    writeReviewWithHistory(courseDir, "L1-1", { lesson_id: "L1-1", verdict: "pass" });
+    recordArtifacts(courseDir, ["research.json", path.join(courseDir, "lessons", "L1-1.json"), "labels.json"], {
+      source: "cm",
+      step: "lesson",
+    });
+    const clean = checkProvenance(courseDir);
+    assert.equal(clean.ok, true, JSON.stringify(clean));
+    assert.equal(clean.checked, 3);
+    assert.deepEqual(clean.manual, []);
+
+    // Sửa sau khi cm ghi -> modified; file mới không qua cm -> untracked
+    fs.writeFileSync(path.join(courseDir, "lessons", "L1-1.json"), '{"a":2}\n');
+    fs.writeFileSync(path.join(courseDir, "lessons", "L1-2.json"), '{"b":1}\n');
+    const dirty = checkProvenance(courseDir);
+    assert.equal(dirty.ok, false);
+    assert.deepEqual(dirty.modified, ["lessons/L1-1.json"]);
+    assert.deepEqual(dirty.untracked, ["lessons/L1-2.json"]);
+    const probs = formatProvenanceProblems(dirty, "demo");
+    assert.ok(probs.some((p) => p.includes("không do cm ghi") && p.includes("lessons/L1-2.json")));
+    assert.ok(probs.some((p) => p.includes("bị sửa") && p.includes("lessons/L1-1.json")));
+
+    // Gate 4 của phase-done dùng cùng kết quả
+    const gate = evaluatePhaseGates(tmp, courseDir, "p1", []);
+    assert.equal(gate.status.provenance, "chưa_đạt");
+    assert.ok(gate.missing.some((m) => m.startsWith("Gate 4 (provenance)")));
+
+    // accept-manual: bắt buộc lý do, từ chối file ngoài phạm vi, ghi source manual
+    assert.throws(() => acceptManualArtifacts(courseDir, ["lessons/L1-2.json"], "  "), /lý do/);
+    assert.throws(() => acceptManualArtifacts(courseDir, ["labels.json"], "x"), /phạm vi/);
+    assert.throws(() => acceptManualArtifacts(courseDir, ["../outside.json"], "x"), /ngoài thư mục khóa/);
+    const accepted = acceptManualArtifacts(courseDir, "all", "user duyệt bản sửa");
+    assert.deepEqual(accepted.sort(), ["lessons/L1-1.json", "lessons/L1-2.json"]);
+    const afterAccept = checkProvenance(courseDir);
+    assert.equal(afterAccept.ok, true);
+    assert.deepEqual(
+      afterAccept.manual.map((m) => m.path).sort(),
+      ["lessons/L1-1.json", "lessons/L1-2.json"],
+    );
+    assert.equal(evaluatePhaseGates(tmp, courseDir, "p1", []).status.provenance, "đạt");
+
+    // cm ghi lại file -> trở về source cm
+    recordArtifacts(courseDir, ["lessons/L1-1.json"], { source: "cm", step: "lesson-patch" });
+    assert.deepEqual(checkProvenance(courseDir).manual.map((m) => m.path), ["lessons/L1-2.json"]);
+
+    // Xóa provenance.jsonl không vượt được gate
+    fs.rmSync(path.join(courseDir, "provenance.jsonl"));
+    assert.equal(checkProvenance(courseDir).ok, false);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("Research video gate: chặn research chưa chạy youtube-captions.ts", () => {
+  assert.match(checkResearchVideoEvidence({ videos: [] }, "research/p1.json")[0], /không có ứng viên video/);
+  assert.match(checkResearchVideoEvidence({}, "research.json")[0], /không có ứng viên video/);
+
+  const noCaption = checkResearchVideoEvidence({
+    videos: [
+      { url: "u1", fit: "reject", visual_evidence: { method: "unavailable", observation: "trang không mở" } },
+      { url: "u2", fit: "reject", caption_evidence: { cue_text_sha256: "" } },
+    ],
+  });
+  assert.equal(noCaption.length, 1);
+  assert.match(noCaption[0], /không ứng viên nào có `caption_evidence.cue_text_sha256`/);
+
+  assert.deepEqual(
+    checkResearchVideoEvidence({
+      videos: [{ url: "u1", fit: "supplement", segments: [{ caption_evidence: { cue_text_sha256: "abc" } }] }],
+    }),
+    [],
+  );
+
+  const primaryNoCaption = checkResearchVideoEvidence({
+    videos: [
+      { url: "u1", fit: "reject", caption_evidence: { cue_text_sha256: "abc" } },
+      { video_id: "V02", fit: "primary" },
+    ],
+  });
+  assert.equal(primaryNoCaption.length, 1);
+  assert.match(primaryNoCaption[0], /"V02" có fit "primary"/);
 });

@@ -7,7 +7,7 @@ import {
 import { buildPromptBundle, parseCourseStepKind } from "./context.ts";
 import { runLocalizeCourse, updateCourseLanguages } from "./localize.ts";
 import { lintLocalizedCourse } from "../../.claude/skills/course-author/scripts/localize-lint.mjs";
-import { runCourse, runCourseStep, runLesson } from "./orchestrator.ts";
+import { recordExternalReview, runCourse, runCourseStep, runLesson } from "./orchestrator.ts";
 import {
   buildHandoffFromRun,
   buildPlannerState,
@@ -28,6 +28,10 @@ import {
 } from "./profile.ts";
 import { scanAllProviders } from "./providers.ts";
 import { inspectCourse, listCourseDirs } from "./state.ts";
+import {
+  acceptManualArtifacts,
+  formatProvenanceProblems,
+} from "../../.claude/skills/course-author/scripts/provenance-lib.mjs";
 import type { ContextMode, RunOptions } from "./types.ts";
 import { verifyLesson } from "./verify.ts";
 
@@ -144,9 +148,13 @@ Cách dùng: pnpm cm [--repo <path>] [--json] <command> ...
   run-step <slug> <step> [--dry-run]     Chạy Bước 1(brief), 2(research), 3(curriculum), 4(curriculum-review), 7(course-review)
   run-lesson <slug> <id> [--notes ...]   Chạy vòng Write -> Verify -> Review -> Patch (hoặc patch theo --notes)
   run-course <slug> [--limit N]          Chạy lần lượt các bài chưa đạt trong khóa
+  record-review <slug> <id> <file> --model M [--tokens N] [--duration-ms N]
+                                         Ghi nhận review sinh ngoài cm (lưu vòng, review-lint, run-log)
+  accept-manual <slug> (<file...>|--all) --reason R
+                                         Human ghi nhận file sửa tay đã duyệt vào provenance.jsonl
   languages <slug> [--primary L] [--targets ..] [--review-vi] Xem / bật-tắt ngôn ngữ khóa học
   localize <slug> [--locales vi,ja,...]  Bản địa hóa khóa sang các locale + review văn phong theo module
-  phase-done <slug>                      Kiểm 3 gate của phase hiện tại và ghi phase-state.json (+ đồng bộ backlog nếu có)
+  phase-done <slug>                      Kiểm 4 gate của phase hiện tại và ghi phase-state.json (+ đồng bộ backlog nếu có)
   status [slug] [--lint] [--max-cycles N] Xem trạng thái các khóa trong .course-runs/
 
 [Debug & Cấu hình]
@@ -222,10 +230,21 @@ async function main(): Promise<void> {
           );
         }
       }
+      if (rep.provenance) {
+        for (const prob of formatProvenanceProblems(rep.provenance, rep.slug)) {
+          console.log(`  [PROVENANCE] ${prob}`);
+        }
+        for (const m of rep.provenance.manual) {
+          console.log(`  [SỬA TAY ĐÃ DUYỆT] ${m.path}: ${m.reason}`);
+        }
+      }
       for (const l of rep.lessons) {
         console.log(
           `  ${l.lesson_id.padEnd(8)} [${l.lesson_type.padEnd(13)}] ${l.status.padEnd(15)} cycles=${l.cycles} | ${l.next_step}`,
         );
+        if (l.review_history_warning) {
+          console.log(`           [CẢNH BÁO LỊCH SỬ REVIEW] ${l.review_history_warning}`);
+        }
       }
       return;
     }
@@ -332,6 +351,76 @@ async function main(): Promise<void> {
     if (rep.lint_error) console.log(`[lint-error] ${rep.lint_error}`);
     for (const p of rep.lint_problems) console.log(`[lint] ${p}`);
     for (const d of rep.diagram_problems) console.log(`[diagram] ${d}`);
+    return;
+  }
+
+  if (cmd === "record-review") {
+    const usage =
+      "Dùng: record-review <slug> <review_id> <file.json> --model <nhãn> [--tokens N] [--duration-ms N]";
+    const positionals: string[] = [];
+    const meta: { model: string; tokens?: number; duration_ms?: number } = { model: "" };
+    for (let i = 0; i < subArgs.length; i++) {
+      const a = subArgs[i];
+      if (a === "--model") {
+        meta.model = subArgs[++i] ?? "";
+      } else if (a === "--tokens" || a === "--duration-ms") {
+        const raw = subArgs[++i];
+        const n = Number(raw);
+        if (raw === undefined || !Number.isInteger(n) || n < 0) {
+          throw new Error(`${a} cần số nguyên không âm (nhận: ${raw}). ${usage}`);
+        }
+        if (a === "--tokens") meta.tokens = n;
+        else meta.duration_ms = n;
+      } else {
+        positionals.push(a);
+      }
+    }
+    const [slug, reviewId, file] = positionals;
+    if (!slug || !reviewId || !file || !meta.model) throw new Error(usage);
+    const data = JSON.parse(fs.readFileSync(path.resolve(file), "utf8")) as unknown;
+    const out = recordExternalReview(repoRoot, slug, reviewId, data, meta);
+    if (json) {
+      console.log(JSON.stringify(out, null, 2));
+      return;
+    }
+    if (out.archived_path) {
+      console.log(`Đã lưu bản review ghi ngoài cm trước đó: ${out.archived_path}`);
+    }
+    console.log(
+      `=== RECORD ${out.review_id} (${out.role}) -> vòng ${out.round}, verdict=${out.verdict}, run-log=${out.result} ===`,
+    );
+    for (const p of out.lint_problems) console.log(`[review-lint] ${p}`);
+    return;
+  }
+
+  if (cmd === "accept-manual") {
+    const usage =
+      'Dùng: accept-manual <slug> (<file...> | --all) --reason "<lý do>" (file tính từ .course-runs/<slug>/, ví dụ lessons/L1-1.json)';
+    const positionals: string[] = [];
+    let reason = "";
+    let all = false;
+    for (let i = 0; i < subArgs.length; i++) {
+      const a = subArgs[i];
+      if (a === "--reason") reason = subArgs[++i] ?? "";
+      else if (a === "--all") all = true;
+      else positionals.push(a);
+    }
+    const [slug, ...files] = positionals;
+    if (!slug || !reason.trim() || all === files.length > 0) throw new Error(usage);
+    const courseDir = path.join(repoRoot, ".course-runs", slug);
+    if (!fs.existsSync(courseDir)) throw new Error(`Không tìm thấy khóa .course-runs/${slug}`);
+    const targets = files.map((f) => {
+      const fromCwd = path.resolve(f);
+      const rel = path.relative(courseDir, fromCwd);
+      return rel && !rel.startsWith("..") && !path.isAbsolute(rel) ? fromCwd : path.join(courseDir, f);
+    });
+    const recorded = acceptManualArtifacts(courseDir, all ? "all" : targets, reason);
+    if (json) {
+      console.log(JSON.stringify({ slug, recorded, reason: reason.trim() }, null, 2));
+      return;
+    }
+    console.log(`[accept-manual] ${slug}: ghi nhận ${recorded.length} file sửa tay (source=manual).`);
+    for (const r of recorded) console.log(`  - ${r}`);
     return;
   }
 

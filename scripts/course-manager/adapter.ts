@@ -2,7 +2,11 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { appendRunLogEntry } from "../../.claude/skills/course-author/scripts/run-log-lib.mjs";
+import {
+  appendRunLogEntry,
+  RUN_LOG_ERROR_KINDS,
+  type RunLogErrorKind,
+} from "../../.claude/skills/course-author/scripts/run-log-lib.mjs";
 import { findExecutable, runCmd } from "./exec.ts";
 import { resolveStepTarget } from "./profile.ts";
 import { getLessonSchemaPath } from "./schema-validator.ts";
@@ -19,9 +23,14 @@ export interface ExecutionResult {
   permission_denials?: string[];
 }
 
+export const ERROR_KINDS = RUN_LOG_ERROR_KINDS;
+export type ErrorKind = RunLogErrorKind;
+
 export interface ExecutionError {
   message: string;
+  /** True for every provider-capacity failure (`quota` or `rate_limit`); gates the profile fallback. */
   is_rate_limit: boolean;
+  error_kind?: ErrorKind;
   permission_denials?: string[];
   is_transient_startup?: boolean;
   raw_output?: string;
@@ -294,18 +303,53 @@ export function classifyPermissionDenials(
   };
 }
 
-function isRateLimitError(text: string): boolean {
+// Hết hạn mức: thử lại cùng provider trước khi quota reset chỉ tốn thêm lượt gọi.
+const QUOTA_KEYWORDS = [
+  "quota exceeded",
+  "insufficient_quota",
+  "hết quota",
+  // agy/Gemini khi hết credit
+  "resource_exhausted",
+  "credit balance",
+  // Codex khi workspace hết credit hoặc chạm hạn mức gói
+  "usage_limit_exceeded",
+  "usage limit",
+  "out of credits",
+];
+
+// Giới hạn tốc độ tạm thời: thử lại sau ít phút có thể chạy được.
+const RATE_LIMIT_KEYWORDS = ["rate limit", "rate_limit", "429", "too many requests", "overloaded"];
+
+/**
+ * Classifies a provider-capacity failure. Quota keywords win, since quota errors often also carry
+ * HTTP 429 (e.g. `429 insufficient_quota`).
+ */
+export function classifyCapacityError(text: string): "quota" | "rate_limit" | null {
   const lower = text.toLowerCase();
-  return [
-    "rate limit",
-    "rate_limit",
-    "429",
-    "quota exceeded",
-    "insufficient_quota",
-    "too many requests",
-    "overloaded",
-    "hết quota",
-  ].some((k) => lower.includes(k));
+  if (QUOTA_KEYWORDS.some((k) => lower.includes(k))) return "quota";
+  if (RATE_LIMIT_KEYWORDS.some((k) => lower.includes(k))) return "rate_limit";
+  return null;
+}
+
+export function isRateLimitError(text: string): boolean {
+  return classifyCapacityError(text) !== null;
+}
+
+/**
+ * Resolves the error kind of a thrown execution error: the explicit `error_kind` when an adapter set
+ * one, otherwise derived from the legacy flags.
+ */
+export function errorKindOf(err: unknown): ErrorKind {
+  if (!isPlainObject(err)) return "other";
+  if (typeof err.error_kind === "string" && (ERROR_KINDS as readonly string[]).includes(err.error_kind)) {
+    return err.error_kind as ErrorKind;
+  }
+  if (err.is_rate_limit === true) {
+    return classifyCapacityError(typeof err.message === "string" ? err.message : "") ?? "rate_limit";
+  }
+  if (Array.isArray(err.permission_denials) && err.permission_denials.length > 0) return "permission";
+  if (err.is_transient_startup === true) return "transient_startup";
+  return "other";
 }
 
 const TRANSIENT_STARTUP_STDERR_RE =
@@ -384,13 +428,20 @@ export function buildCliFailureError(
   isStreamFormat: boolean,
 ): ExecutionError {
   const combined = `${stderr}\n${stdout}`;
-  const isRateLimit = isRateLimitError(combined);
+  const capacityKind = classifyCapacityError(combined);
+  if (capacityKind) {
+    return {
+      message: `${provider} lỗi (${exitCode ?? -1}): ${combined.trim()}`,
+      is_rate_limit: true,
+      error_kind: capacityKind,
+    };
+  }
+  const isTransient = classifyTransientStartupFailure(stderr, stdout, isStreamFormat);
   return {
     message: `${provider} lỗi (${exitCode ?? -1}): ${combined.trim()}`,
-    is_rate_limit: isRateLimit,
-    ...(isRateLimit
-      ? {}
-      : { is_transient_startup: classifyTransientStartupFailure(stderr, stdout, isStreamFormat) }),
+    is_rate_limit: false,
+    is_transient_startup: isTransient,
+    error_kind: isTransient ? "transient_startup" : "other",
   };
 }
 
@@ -712,6 +763,7 @@ function runClaude(
     throw {
       message: "`claude` vượt quá timeout.",
       is_rate_limit: false,
+      error_kind: "timeout",
       duration_ms,
       provider: "claude",
       model: target.model,
@@ -808,6 +860,7 @@ function runCodex(
     throw {
       message: "`codex` vượt quá timeout.",
       is_rate_limit: false,
+      error_kind: "timeout",
       duration_ms,
       provider: "codex",
       model: target.model,
@@ -1199,6 +1252,7 @@ function runAgy(
     throw {
       message: "`agy` vượt quá timeout.",
       is_rate_limit: false,
+      error_kind: "timeout",
       duration_ms,
       provider: "agy",
       model: effectiveModel,
@@ -1225,7 +1279,8 @@ function runAgy(
   }
 
   if (parsedOuter.resultError) {
-    const isRateLimit = isRateLimitError(`${parsedOuter.resultError}\n${out.stderr}`);
+    const capacityKind = classifyCapacityError(`${parsedOuter.resultError}\n${out.stderr}`);
+    const isRateLimit = capacityKind !== null;
     const isSchemaError = /schema|json_schema|structured_output/i.test(parsedOuter.resultError);
     const isTransient =
       !isRateLimit &&
@@ -1239,6 +1294,15 @@ function runAgy(
       message: `agy lỗi ở bước '${stepKey}': ${parsedOuter.resultError}`,
       is_rate_limit: isRateLimit,
       is_transient_startup: isTransient,
+      error_kind:
+        capacityKind ??
+        (isSchemaError
+          ? "schema"
+          : deniedTools.length > 0
+            ? "permission"
+            : isTransient
+              ? "transient_startup"
+              : "other"),
       tokens: parsedOuter.tokens,
       duration_ms,
       provider: "agy",
@@ -1349,6 +1413,7 @@ async function runLiteLlm(
     throw {
       message: `LiteLLM HTTP ${resp.status}: ${text}`,
       is_rate_limit: resp.status === 429 || isRateLimitError(text),
+      error_kind: classifyCapacityError(text) ?? (resp.status === 429 ? "rate_limit" : "other"),
       duration_ms,
       provider: "litellm",
       model: target.model,
@@ -1445,7 +1510,9 @@ export async function executeWithProfile(
     const execErr = err as ExecutionError;
     hooks.onAttemptError?.(primary, execErr);
     const fb = profile.fallback;
-    if (fb && fb.enabled && (!fb.on_rate_limit || execErr.is_rate_limit)) {
+    // Retrying the very target that just failed would only spend the same exhausted quota again.
+    const fbIsPrimary = !!fb && fb.provider === primary.provider && fb.model === primary.model;
+    if (fb && fb.enabled && !fbIsPrimary && (!fb.on_rate_limit || execErr.is_rate_limit)) {
       const fbTarget: AgentTarget = {
         provider: fb.provider,
         model: fb.model,
@@ -1474,6 +1541,7 @@ export function appendRunLog(
   tokens?: number | null,
   durationMs?: number | null,
   permissionDenials?: readonly string[],
+  errorKind?: ErrorKind,
 ): void {
   appendRunLogEntry(courseDir, {
     step,
@@ -1486,5 +1554,6 @@ export function appendRunLog(
     tokens,
     duration_ms: durationMs,
     permission_denials: permissionDenials,
+    error_kind: errorKind,
   });
 }

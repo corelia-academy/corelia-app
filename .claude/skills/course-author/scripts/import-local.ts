@@ -4,6 +4,7 @@
 // Chạy: SERVICE_KEY=<local_service_role> deno run -A --no-config import-local.ts <thư-mục-khóa> [--dry-run]
 import * as path from "jsr:@std/path@1";
 import { getStuckLessons } from "./course-status-lib.mjs";
+import { checkProvenance, formatProvenanceProblems } from "./provenance-lib.mjs";
 import {
   filterCurriculumByProducedPhases,
   planLocaleBackfill,
@@ -115,6 +116,19 @@ setFontResolver(async (locale: string) => {
   }
   return null;
 });
+
+// Chặn import khi có file output không do cm ghi hoặc bị sửa sau lần cm ghi gần nhất (provenance.jsonl)
+const provenanceCheck = checkProvenance(targetDir);
+if (!provenanceCheck.ok) {
+  console.error(`Không import: kiểm provenance của ${targetDir} chưa đạt:`);
+  for (const prob of formatProvenanceProblems(provenanceCheck, path.basename(targetDir))) {
+    console.error(`  - ${prob}`);
+  }
+  Deno.exit(1);
+}
+for (const m of provenanceCheck.manual) {
+  console.log(`[provenance] sửa tay đã duyệt: ${m.path} (${m.reason})`);
+}
 
 // Tự động xác định danh sách bài bị kẹt bằng logic chung với course-status.mjs (mọi bài không ở trạng thái "đạt")
 let autoStuckLessons: string[];

@@ -9,6 +9,10 @@ import {
   normalizeRunLogRole,
   summarizeRunLog,
 } from "../../.claude/skills/course-author/scripts/run-log-lib.mjs";
+import {
+  checkProvenance,
+  formatProvenanceProblems,
+} from "../../.claude/skills/course-author/scripts/provenance-lib.mjs";
 import { getPhaseLessonIds, resolveCoursePhaseState } from "./phase.ts";
 import type {
   CourseStatusReport,
@@ -135,6 +139,17 @@ export function evaluatePhaseGates(
     missing.push(`Gate 3 (course-review ${phaseId}): ${courseReviewDetail}`);
   }
 
+  // Gate 4: mọi file output của khóa khớp hash do cm (hoặc human qua accept-manual) ghi gần nhất
+  const provCheck = checkProvenance(courseDir);
+  const provProblems = formatProvenanceProblems(provCheck, path.basename(courseDir));
+  const provenance: "đạt" | "chưa_đạt" = provCheck.ok ? "đạt" : "chưa_đạt";
+  const provenanceDetail = provCheck.ok
+    ? `${provCheck.checked} file khớp${provCheck.manual.length > 0 ? `, ${provCheck.manual.length} file sửa tay đã duyệt` : ""}`
+    : provProblems.join("; ");
+  if (!provCheck.ok) {
+    missing.push(`Gate 4 (provenance): ${provenanceDetail}`);
+  }
+
   return {
     passed: missing.length === 0,
     missing,
@@ -145,6 +160,8 @@ export function evaluatePhaseGates(
       lessons_detail: lessonsDetail,
       course_review: courseReview,
       course_review_detail: courseReviewDetail,
+      provenance,
+      provenance_detail: provenanceDetail,
     },
   };
 }
@@ -218,6 +235,7 @@ export function inspectCourse(
       open_calls: [],
       lint_checked: runLint,
       lint_error: null,
+      provenance: null,
       ...(phaseInfo ? { phase: phaseInfo } : {}),
     };
   }
@@ -258,6 +276,7 @@ export function inspectCourse(
     minor_issues: l.minor_issues,
     lint_problems: l.lint_problems,
     review_problems: l.review_problems,
+    review_history_warning: l.review_history_warning,
     next_step: l.next_step,
   }));
 
@@ -305,6 +324,7 @@ export function inspectCourse(
     open_calls: logSummary.openCalls,
     lint_checked: runLint,
     lint_error: null,
+    provenance: checkProvenance(courseDir),
     ...(phaseInfo ? { phase: phaseInfo } : {}),
   };
 }

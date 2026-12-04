@@ -6,6 +6,12 @@ import path from "node:path";
 import os from "node:os";
 import { execSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { listGatedArtifacts, recordArtifacts } from "../scripts/provenance-lib.mjs";
+
+// Fixture ghi tay thay cho output của cm: ghi provenance như cm để import-local không chặn.
+function recordFixtureProvenance(dir) {
+  recordArtifacts(dir, listGatedArtifacts(dir), { source: "cm", step: "fixture" });
+}
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const scriptsDir = path.resolve(__dirname, "../scripts");
@@ -264,6 +270,7 @@ test("F-01: import-local.ts chạy --dry-run trên bản sao hai khóa không k�
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "author-import-"));
     try {
       fs.cpSync(path.join(__dirname, "fixtures", slug), tmpDir, { recursive: true });
+      recordFixtureProvenance(tmpDir);
       const res = run(`deno run -A --no-config ${path.join(scriptsDir, "import-local.ts")} ${tmpDir} --dry-run`);
       assert.equal(res.status, 0, `import-local.ts thất bại trên ${slug}: ${res.stderr}`);
 
@@ -303,6 +310,7 @@ test("F-01: bài cố ý sai dạng trong fixture bị import-local chặn với
     delete l11.title; // Thiếu trường title bắt buộc
     fs.writeFileSync(l11Path, JSON.stringify(l11));
 
+    recordFixtureProvenance(tmpDir);
     const res = run(`deno run -A --no-config ${path.join(scriptsDir, "import-local.ts")} ${tmpDir} --dry-run`);
     assert.equal(res.status, 1);
     const combined = res.stdout + "\n" + res.stderr;

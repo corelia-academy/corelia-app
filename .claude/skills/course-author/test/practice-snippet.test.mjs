@@ -6,6 +6,12 @@ import path from "node:path";
 import os from "node:os";
 import { execSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { listGatedArtifacts, recordArtifacts } from "../scripts/provenance-lib.mjs";
+
+// Fixture ghi tay thay cho output của cm: ghi provenance như cm để import-local không chặn.
+function recordFixtureProvenance(dir) {
+  recordArtifacts(dir, listGatedArtifacts(dir), { source: "cm", step: "fixture" });
+}
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const scriptsDir = path.resolve(__dirname, "../scripts");
@@ -27,6 +33,7 @@ function withStep(mutate, fn) {
     const lesson = JSON.parse(fs.readFileSync(p, "utf8"));
     mutate(lesson.practice.checklist_items[0]);
     fs.writeFileSync(p, JSON.stringify(lesson));
+    recordFixtureProvenance(tmpDir);
     return fn(tmpDir);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });

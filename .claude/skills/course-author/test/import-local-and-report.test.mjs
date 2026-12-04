@@ -13,6 +13,12 @@ import {
   resolveLocalSupabaseServiceKey,
   resolveSupabaseCliCandidates,
 } from "../scripts/import-plan-lib.mjs";
+import { listGatedArtifacts, recordArtifacts } from "../scripts/provenance-lib.mjs";
+
+// Fixture ghi tay thay cho output của cm: ghi provenance như cm để import-local không chặn.
+function recordFixtureProvenance(dir) {
+  recordArtifacts(dir, listGatedArtifacts(dir), { source: "cm", step: "fixture" });
+}
 
 const IMPORT_SCRIPT = path.resolve(".claude/skills/course-author/scripts/import-local.ts");
 
@@ -130,6 +136,7 @@ test("import-local: V-09 - tự nhận diện bài kẹt khi KHÔNG truyền c�
   try {
     createFixture(tmpStuck, { l2Verdict: "revise", l2Cycles: 3 });
 
+    recordFixtureProvenance(tmpStuck);
     const outStuck = execFileSync(
       "deno",
       ["run", "-A", "--no-config", IMPORT_SCRIPT, tmpStuck, "--dry-run"],
@@ -172,6 +179,7 @@ test("import-local: V-09 - tự nhận diện bài kẹt khi KHÔNG truyền c�
   try {
     createFixture(tmpPass, { l2Verdict: "pass", l2Cycles: 1 });
 
+    recordFixtureProvenance(tmpPass);
     const outPass = execFileSync(
       "deno",
       ["run", "-A", "--no-config", IMPORT_SCRIPT, tmpPass, "--dry-run"],
@@ -208,6 +216,7 @@ test("import-local: V-09 - tự nhận diện bài kẹt khi KHÔNG truyền c�
     createFixture(tmpUnion, { l2Verdict: "revise", l2Cycles: 3 });
 
     // L2 đã tự động kẹt; truyền thêm --stuck-lessons=L1 -> cả 2 bài đều kẹt -> courses.published = false
+    recordFixtureProvenance(tmpUnion);
     const outUnion = execFileSync(
       "deno",
       ["run", "-A", "--no-config", IMPORT_SCRIPT, tmpUnion, "--dry-run", "--stuck-lessons=L1"],
@@ -242,6 +251,7 @@ test("import-local: V-12 - reviews/ có file JSON hỏng -> import thoát mã kh
     // Ghi đè file reviews/L2.json với JSON hỏng cú pháp
     fs.writeFileSync(path.join(tmpBadJson, "reviews", "L2.json"), '{"verdict": "pass", INVALID_SYNTAX');
 
+    recordFixtureProvenance(tmpBadJson);
     assert.throws(
       () => {
         execFileSync(
@@ -584,6 +594,7 @@ test("import-local: W2 - Bài 2 Part B kẹt -> bài khác có 'Part B, Bài 3' 
       l24Markdown: "Xem thêm tại Part B, Bài 3 để hiểu rõ chi tiết.",
     });
 
+    recordFixtureProvenance(tmpDir);
     const out = execFileSync(
       "deno",
       ["run", "-A", "--no-config", IMPORT_SCRIPT, tmpDir, "--dry-run"],
@@ -608,6 +619,7 @@ test("import-local: W2 - Dạng gộp 'Part B (Bài 1, Bài 3)' đổi thành 'P
       l24Markdown: "Ôn lại kiến thức tại Part B (Bài 1, Bài 3) trước khi làm bài tập.",
     });
 
+    recordFixtureProvenance(tmpDir);
     const out = execFileSync(
       "deno",
       ["run", "-A", "--no-config", IMPORT_SCRIPT, tmpDir, "--dry-run"],
@@ -629,6 +641,7 @@ test("import-local: W2 - Bài có 'Part B, Bài 2' (trỏ bài kẹt) -> bài đ
       l24Markdown: "Như đã chứng minh ở Part B, Bài 2, kết quả là hoàn toàn chính xác.",
     });
 
+    recordFixtureProvenance(tmpDir);
     const out = execFileSync(
       "deno",
       ["run", "-A", "--no-config", IMPORT_SCRIPT, tmpDir, "--dry-run"],
@@ -655,6 +668,7 @@ test("import-local: W2 - Toàn bộ Part A kẹt -> nhãn 'Part B' trong bài pu
       l21Markdown: "Chào mừng các bạn đến với Part B của khóa học.",
     });
 
+    recordFixtureProvenance(tmpDir);
     const out = execFileSync(
       "deno",
       ["run", "-A", "--no-config", IMPORT_SCRIPT, tmpDir, "--dry-run"],
@@ -684,6 +698,7 @@ test("import-local: W2 - Không bài kẹt -> SQL giống hệt trước, giữ 
       l24Markdown: "Tham khảo Part B (Bài 1, Bài 3) và Part B, Bài 3 trong Part B.",
     });
 
+    recordFixtureProvenance(tmpDir);
     const out = execFileSync(
       "deno",
       ["run", "-A", "--no-config", IMPORT_SCRIPT, tmpDir, "--dry-run"],
@@ -715,6 +730,7 @@ test("import-local & run-report: W2 - Outcome có check_lesson_ids toàn bài k�
       stuckLessonIds: ["L2-2"],
     });
 
+    recordFixtureProvenance(tmpDir);
     const out = execFileSync(
       "deno",
       ["run", "-A", "--no-config", IMPORT_SCRIPT, tmpDir, "--dry-run"],
@@ -1241,6 +1257,7 @@ test("T8b: import-local - V-02 sơ đồ chỉ có gợi ý bố cục không th
       }),
     );
 
+    recordFixtureProvenance(tmpHint);
     const out = execFileSync(
       "deno",
       ["run", "-A", "--no-config", IMPORT_SCRIPT, tmpHint, "--dry-run"],
@@ -1285,6 +1302,7 @@ test("T8b: import-local - V-02 sơ đồ chỉ có gợi ý bố cục không th
       }),
     );
 
+    recordFixtureProvenance(tmpErr);
     assert.throws(
       () =>
         execFileSync(
@@ -1384,4 +1402,45 @@ test("V-25: resolveSupabaseCliCandidates & resolveLocalSupabaseServiceKey prefer
       }),
     /Không lấy được SERVICE_KEY từ local Supabase stack/,
   );
+});
+
+test("import-local: chặn khi thiếu provenance hoặc file bị sửa ngoài cm, cho qua khi human đã accept-manual", async () => {
+  const { acceptManualArtifacts } = await import("../scripts/provenance-lib.mjs");
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "import-provenance-"));
+  const runImport = () =>
+    execFileSync("deno", ["run", "-A", "--no-config", IMPORT_SCRIPT, tmpDir, "--dry-run"], {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+  const expectBlocked = (needle) =>
+    assert.throws(runImport, (err) => {
+      assert.notEqual(err.status, 0);
+      const stderr = (err.stderr ?? "").toString();
+      assert.ok(stderr.includes("provenance"), stderr);
+      assert.ok(stderr.includes(needle), stderr);
+      assert.ok(!(err.stdout ?? "").toString().includes("INSERT INTO public.courses"));
+      return true;
+    });
+  try {
+    fs.cpSync(path.resolve(".claude/skills/course-author/test/fixtures/course-a"), tmpDir, { recursive: true });
+    fs.rmSync(path.join(tmpDir, "provenance.jsonl"), { force: true });
+
+    // Khóa chưa có provenance.jsonl
+    expectBlocked("accept-manual");
+
+    // cm ghi xong rồi agent sửa bài ngoài cm
+    recordFixtureProvenance(tmpDir);
+    const lessonPath = path.join(tmpDir, "lessons", "L2-2.json");
+    const lesson = JSON.parse(fs.readFileSync(lessonPath, "utf8"));
+    lesson.title = `${lesson.title} (sửa ngoài cm)`;
+    fs.writeFileSync(lessonPath, JSON.stringify(lesson));
+    expectBlocked("lessons/L2-2.json");
+
+    // Human duyệt bản sửa tay -> import chạy, log liệt kê file sửa tay
+    acceptManualArtifacts(tmpDir, ["lessons/L2-2.json"], "user duyệt đổi tiêu đề");
+    const out = runImport();
+    assert.match(out, /\[provenance\] sửa tay đã duyệt: lessons\/L2-2\.json \(user duyệt đổi tiêu đề\)/);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });

@@ -4,6 +4,16 @@ import path from "node:path";
 
 export const RUN_LOG_RESULTS = ["ok", "needs_fix", "needs_coordinator", "error"];
 const VALID_END_RESULTS = new Set(RUN_LOG_RESULTS);
+// Loại lỗi của lượt `end` có result `error`; course-manager dùng lại danh sách này.
+export const RUN_LOG_ERROR_KINDS = [
+  "quota",
+  "rate_limit",
+  "timeout",
+  "permission",
+  "transient_startup",
+  "schema",
+  "other",
+];
 
 /**
  * Chuẩn hóa kết quả `end` về enum thống nhất (`ok | needs_fix | needs_coordinator | error`),
@@ -113,6 +123,17 @@ export function appendRunLogEntry(courseDir, rawEntry) {
     }
     if (Array.isArray(rawEntry?.permission_denials) && rawEntry.permission_denials.length > 0) {
       entry.permission_denials = rawEntry.permission_denials;
+    }
+    if (rawEntry?.error_kind !== undefined && rawEntry?.error_kind !== null) {
+      if (normalizedResult !== "error") {
+        throw new Error(`error_kind chỉ hợp lệ khi result là "error" (nhận: ${normalizedResult})`);
+      }
+      if (!RUN_LOG_ERROR_KINDS.includes(rawEntry.error_kind)) {
+        throw new Error(
+          `error_kind phải thuộc [${RUN_LOG_ERROR_KINDS.join(", ")}] (nhận: ${String(rawEntry.error_kind)})`,
+        );
+      }
+      entry.error_kind = rawEntry.error_kind;
     }
   }
 

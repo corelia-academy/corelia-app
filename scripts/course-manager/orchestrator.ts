@@ -1,11 +1,19 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { countReviewRounds } from "../../.claude/skills/course-author/scripts/course-status-lib.mjs";
+import {
+  countReviewRounds,
+  isReviewRoundRecorded,
+  reviewFingerprint,
+} from "../../.claude/skills/course-author/scripts/course-status-lib.mjs";
 import { runLintScript, runScript } from "../../.claude/skills/course-author/scripts/lint-runner.mjs";
+import { appendRunLogEntry } from "../../.claude/skills/course-author/scripts/run-log-lib.mjs";
+import { recordArtifacts } from "../../.claude/skills/course-author/scripts/provenance-lib.mjs";
+import { checkResearchVideoEvidence } from "../../.claude/skills/course-author/scripts/research-video-gate.mjs";
 import {
   appendRunLog,
   applyJsonPatch,
+  errorKindOf,
   executeWithProfile,
   formatTargetModel,
   isPlainObject,
@@ -97,20 +105,154 @@ export function detectCoordinatorException(revJson: Record<string, unknown>): st
 
 export { countReviewRounds };
 
+/**
+ * Bản `reviews/<id>.json` hiện có mà không trùng nội dung với bất kỳ `<id>.r<N>.json` nào
+ * là bản được ghi ngoài `cm` (không qua lịch sử vòng). Lưu nguyên byte của nó thành vòng kế tiếp
+ * trước khi bị ghi đè, để không mất review và số vòng vẫn đếm đúng.
+ * Không lưu khi bản hiện có trùng nội dung với `incomingRaw` (chính bản sắp ghi), để một review
+ * đã ghi tay rồi mới đưa qua `cm record-review` không bị tính thành hai vòng.
+ * Trả về đường dẫn bản đã lưu, hoặc null nếu không cần lưu.
+ */
+export function archiveUntrackedLatestReview(
+  courseDir: string,
+  id: string,
+  incomingRaw?: string,
+): string | null {
+  const reviewsDir = path.join(courseDir, "reviews");
+  const latestPath = path.join(reviewsDir, `${id}.json`);
+  if (!fs.existsSync(latestPath)) return null;
+  const latestRaw = fs.readFileSync(latestPath, "utf8");
+  if (incomingRaw !== undefined && reviewFingerprint(incomingRaw) === reviewFingerprint(latestRaw)) {
+    return null;
+  }
+  if (isReviewRoundRecorded(courseDir, id, latestRaw)) return null;
+  const archivePath = path.join(reviewsDir, `${id}.r${countReviewRounds(courseDir, id) + 1}.json`);
+  fs.writeFileSync(archivePath, latestRaw, "utf8");
+  return archivePath;
+}
+
 export function writeReviewWithHistory(
   courseDir: string,
   id: string,
   data: unknown,
-): { latestPath: string; roundPath: string; round: number } {
+): { latestPath: string; roundPath: string; round: number; archivedPath: string | null } {
   const reviewsDir = path.join(courseDir, "reviews");
   fs.mkdirSync(reviewsDir, { recursive: true });
-  const round = countReviewRounds(courseDir, id) + 1;
   const payload = `${JSON.stringify(data, null, 2)}\n`;
+  const archivedPath = archiveUntrackedLatestReview(courseDir, id, payload);
+  const round = countReviewRounds(courseDir, id) + 1;
   const latestPath = path.join(reviewsDir, `${id}.json`);
   const roundPath = path.join(reviewsDir, `${id}.r${round}.json`);
   fs.writeFileSync(latestPath, payload, "utf8");
   fs.writeFileSync(roundPath, payload, "utf8");
-  return { latestPath, roundPath, round };
+  recordArtifacts(courseDir, [latestPath], { source: "cm", step: "review" });
+  return { latestPath, roundPath, round, archivedPath };
+}
+
+export interface ExternalReviewMeta {
+  /** Nhãn model của child đã sinh review, ví dụ `coordinator:codex-gpt-6.2`. */
+  model: string;
+  tokens?: number;
+  duration_ms?: number;
+}
+
+export interface ExternalReviewOutcome {
+  review_id: string;
+  role: "lesson-review" | "curriculum-review" | "course-review";
+  round: number;
+  round_path: string;
+  archived_path: string | null;
+  verdict: string;
+  lint_problems: string[];
+  result: "ok" | "needs_fix";
+}
+
+/**
+ * Ghi nhận một review do coordinator/child sinh ngoài `cm run-*` (đường ngoại lệ khi provider lỗi):
+ * kiểm schema, lưu lịch sử vòng như `cm` tự chạy, chạy `review-lint.mjs`, rồi ghi cặp start/end vào
+ * `run-log.jsonl`. Không chạy patch hay follow-up của course-review; việc đó vẫn do `cm run-*` làm.
+ */
+export function recordExternalReview(
+  repoRoot: string,
+  slug: string,
+  reviewId: string,
+  data: unknown,
+  meta: ExternalReviewMeta,
+): ExternalReviewOutcome {
+  const courseDir = path.join(repoRoot, ".course-runs", slug);
+  if (!fs.existsSync(courseDir)) {
+    throw new Error(`Không tìm thấy khóa .course-runs/${slug}`);
+  }
+  const model = meta.model.trim();
+  if (!model) throw new Error("Thiếu nhãn model (--model) của child đã sinh review.");
+
+  let role: ExternalReviewOutcome["role"];
+  let stepNum: number;
+  let lessonId: string | null = null;
+  let phaseId: string | null = null;
+  if (reviewId === "curriculum" || reviewId.startsWith("curriculum.")) {
+    role = "curriculum-review";
+    stepNum = 4;
+    phaseId = reviewId === "curriculum" ? null : reviewId.slice("curriculum.".length);
+  } else if (reviewId === "course" || reviewId.startsWith("course.")) {
+    role = "course-review";
+    stepNum = 7;
+  } else {
+    role = "lesson-review";
+    stepNum = 6;
+    lessonId = reviewId;
+    if (!fs.existsSync(path.join(courseDir, "lessons", `${reviewId}.json`))) {
+      throw new Error(`Không có lessons/${reviewId}.json để gắn review.`);
+    }
+    const declared = isPlainObject(data) ? data.lesson_id : undefined;
+    if (declared !== reviewId) {
+      throw new Error(`lesson_id trong review (${String(declared)}) khác ${reviewId}.`);
+    }
+  }
+
+  const schemaRes = validateStepSchema(role, data);
+  if (!schemaRes.ok) {
+    throw new Error(`Review '${reviewId}' vi phạm schema ${role}: ${schemaRes.errors.join(" | ")}`);
+  }
+
+  const saved = writeReviewWithHistory(courseDir, reviewId, data);
+  if (role === "curriculum-review") clearCurriculumReviewAck(courseDir, phaseId);
+  const lintProblems = runScriptAndCollect(repoRoot, "review-lint.mjs", [courseDir, reviewId]);
+  const verdict = isPlainObject(data) && typeof data.verdict === "string" ? data.verdict : "needs_fix";
+  const result = verdict === "pass" && lintProblems.length === 0 ? "ok" : "needs_fix";
+
+  const endedAt = Date.now();
+  const startedAt = meta.duration_ms !== undefined ? endedAt - meta.duration_ms : endedAt;
+  appendRunLogEntry(courseDir, {
+    timestamp: new Date(startedAt).toISOString(),
+    step: stepNum,
+    lesson_id: lessonId,
+    role,
+    model,
+    action: "start",
+  });
+  appendRunLogEntry(courseDir, {
+    timestamp: new Date(endedAt).toISOString(),
+    step: stepNum,
+    lesson_id: lessonId,
+    role,
+    model,
+    action: "end",
+    result,
+    tokens: meta.tokens,
+    duration_ms: meta.duration_ms,
+  });
+
+  return {
+    review_id: reviewId,
+    role,
+    round: saved.round,
+    round_path: saved.roundPath,
+    archived_path: saved.archivedPath,
+    verdict,
+    lint_problems: lintProblems,
+    result,
+  };
 }
 
 function savePatchRecordForRound(
@@ -465,6 +607,7 @@ async function executeLoggedAttempt(
             error.tokens ?? null,
             error.duration_ms ?? null,
             error.permission_denials,
+            errorKindOf(error),
           );
         },
       });
@@ -488,6 +631,7 @@ async function executeLoggedAttempt(
         throw {
           message: shapeErr,
           is_rate_limit: false,
+          error_kind: "schema",
           raw_output: rawText,
           tokens: res.tokens,
           duration_ms: res.duration_ms,
@@ -552,6 +696,7 @@ async function executeLoggedAttempt(
           errTokens,
           errDurationMs,
           errDenials,
+          errorKindOf(err),
         );
       }
       if (attempt === 0 && isTransientStartupError(err)) {
@@ -577,7 +722,8 @@ async function executeLoggedAttempt(
           msg = `${msg} (raw output: ${rawFile})`;
         }
       }
-      throw new Error(msg);
+      // Machine-readable tag: the coordinator stops on `quota` instead of substituting the step.
+      throw new Error(`[error_kind=${errorKindOf(err)}] ${msg}`);
     }
   }
 
@@ -805,6 +951,7 @@ export async function runCourseStep(
   const writeJson = (filePath: string, val: unknown): string => {
     fs.mkdirSync(path.dirname(filePath), { recursive: true });
     fs.writeFileSync(filePath, `${JSON.stringify(val, null, 2)}\n`, "utf8");
+    recordArtifacts(courseDir, [filePath], { source: "cm", step });
     return filePath;
   };
 
@@ -825,7 +972,10 @@ export async function runCourseStep(
     writtenFiles.push(writeJson(path.join(courseDir, "metadata.json"), parsed.metadata));
     writtenFiles.push(writeJson(path.join(courseDir, "brief.json"), parsed.brief));
   } else if (step === "research") {
-    const idProblems = checkResearchIdStability(courseDir, phaseId, parsed, opts.force);
+    const idProblems = [
+      ...checkResearchIdStability(courseDir, phaseId, parsed, opts.force),
+      ...checkResearchVideoEvidence(parsed, phaseId ? `research/${phaseId}.json` : "research.json"),
+    ];
     if (activePhase && phaseId) {
       const mergedRes = mergeResearchPhases(
         courseDir,
@@ -907,6 +1057,7 @@ export async function runCourseStep(
         if (typeof parsed.frame_md === "string" && parsed.frame_md.trim()) {
           const fp = path.join(courseDir, "frame.md");
           fs.writeFileSync(fp, parsed.frame_md, "utf8");
+          recordArtifacts(courseDir, [fp], { source: "cm", step });
           writtenFiles.push(fp);
         }
         if (stagedLabels !== null) {
@@ -934,6 +1085,7 @@ export async function runCourseStep(
         if (typeof parsed.frame_md === "string" && parsed.frame_md.trim()) {
           const fp = path.join(courseDir, "frame.md");
           fs.writeFileSync(fp, parsed.frame_md, "utf8");
+          recordArtifacts(courseDir, [fp], { source: "cm", step });
           writtenFiles.push(fp);
         }
         if (staged.labelsData !== null) {
@@ -946,6 +1098,7 @@ export async function runCourseStep(
     const revId = phaseId ? `curriculum.${phaseId}` : "curriculum";
     const saved = writeReviewWithHistory(courseDir, revId, parsed);
     clearCurriculumReviewAck(courseDir, phaseId);
+    if (saved.archivedPath) writtenFiles.push(saved.archivedPath);
     writtenFiles.push(saved.latestPath, saved.roundPath);
     lintProblems = runScriptAndCollect(repoRoot, "review-lint.mjs", [courseDir, revId]);
     const verdict = typeof parsed.verdict === "string" ? parsed.verdict : "needs_fix";
@@ -953,6 +1106,7 @@ export async function runCourseStep(
   } else {
     const revId = phaseId ? `course.${phaseId}` : "course";
     const saved = writeReviewWithHistory(courseDir, revId, parsed);
+    if (saved.archivedPath) writtenFiles.push(saved.archivedPath);
     writtenFiles.push(saved.latestPath, saved.roundPath);
     lintProblems = runScriptAndCollect(repoRoot, "review-lint.mjs", [courseDir, revId]);
     const verdict = typeof parsed.verdict === "string" ? parsed.verdict : "needs_fix";
@@ -1143,6 +1297,7 @@ async function applyLessonPatchStep(params: {
   }
 
   fs.writeFileSync(lessonPath, `${JSON.stringify(merged, null, 2)}\n`, "utf8");
+  recordArtifacts(courseDir, [lessonPath], { source: "cm", step: "lesson-patch" });
 
   if (savePatchForRound !== null) {
     savePatchRecordForRound(courseDir, lessonId, savePatchForRound, beforePatch, merged, patchOps);
@@ -2067,6 +2222,7 @@ export async function runLesson(
     }
     fs.mkdirSync(path.dirname(lessonPath), { recursive: true });
     fs.writeFileSync(lessonPath, `${JSON.stringify(res.parsed_json, null, 2)}\n`, "utf8");
+    recordArtifacts(courseDir, [lessonPath], { source: "cm", step: "lesson" });
     appendRunLog(
       courseDir,
       5,

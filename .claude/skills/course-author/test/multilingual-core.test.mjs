@@ -17,6 +17,12 @@ import {
 } from "../scripts/labels-lib.mjs";
 import { lintCurriculumData } from "../scripts/curriculum-lint.mjs";
 import { planLocaleBackfill } from "../scripts/import-plan-lib.mjs";
+import { listGatedArtifacts, recordArtifacts } from "../scripts/provenance-lib.mjs";
+
+// Fixture ghi tay thay cho output của cm: ghi provenance như cm để import-local không chặn.
+function recordFixtureProvenance(dir) {
+  recordArtifacts(dir, listGatedArtifacts(dir), { source: "cm", step: "fixture" });
+}
 
 const TEST_DIR = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(TEST_DIR, "../../../..");
@@ -488,6 +494,7 @@ test("import-local separates English overlay diagrams on legacy vi courses and r
       }),
     );
 
+    recordFixtureProvenance(dir);
     const importScript = path.join(REPO_ROOT, ".claude/skills/course-author/scripts/import-local.ts");
     const run = spawnSync("deno", ["run", "-A", "--no-config", importScript, dir, "--dry-run"], {
       encoding: "utf8",
@@ -595,6 +602,7 @@ test("import-local preserves verified legacy caption_evidence without language f
         practice: null,
       }),
     );
+    recordFixtureProvenance(dir);
     const importScript = path.join(REPO_ROOT, ".claude/skills/course-author/scripts/import-local.ts");
     const run = spawnSync("deno", ["run", "-A", "--no-config", importScript, dir, "--dry-run"], {
       encoding: "utf8",
@@ -690,6 +698,7 @@ test("import-local filters target locales via brief.target_locales, --no-locales
       );
     }
 
+    recordFixtureProvenance(dir);
     const importScript = path.join(REPO_ROOT, ".claude/skills/course-author/scripts/import-local.ts");
     const runImp = (extraArgs) =>
       spawnSync("deno", ["run", "-A", "--no-config", importScript, dir, "--dry-run", ...extraArgs], {

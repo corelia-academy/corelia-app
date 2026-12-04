@@ -1,3 +1,7 @@
+import type { ProvenanceCheck } from "../../.claude/skills/course-author/scripts/provenance-lib.mjs";
+
+export type { ProvenanceCheck };
+
 export type CourseStepKind =
   | "brief"
   | "research"
@@ -47,6 +51,8 @@ export interface LessonSummary {
   minor_issues: number;
   lint_problems: string[];
   review_problems: string[];
+  /** Review ghi ngoài cm / thiếu bản vòng `.r<N>.json`; chỉ cảnh báo, không đổi `status`. */
+  review_history_warning: string | null;
   next_step: string;
 }
 
@@ -113,6 +119,9 @@ export interface PhaseGateStatus {
   lessons_detail: string;
   course_review: "đạt" | "cần_sửa" | "chưa_chạy";
   course_review_detail: string;
+  /** Mọi file output trong phạm vi kiểm khớp hash do cm (hoặc human qua accept-manual) ghi gần nhất. */
+  provenance: "đạt" | "chưa_đạt";
+  provenance_detail: string;
 }
 
 export interface PhaseStatusInfo {
@@ -137,6 +146,8 @@ export interface CourseStatusReport {
   open_calls: OpenCall[];
   lint_checked: boolean;
   lint_error: string | null;
+  /** Kết quả kiểm nguồn gốc file output (`provenance.jsonl`); null khi chưa có thư mục khóa. */
+  provenance: ProvenanceCheck | null;
   phase?: PhaseStatusInfo;
 }
 
@@ -244,7 +255,12 @@ export interface RunOptions {
       onAttemptStart?: (target: AgentTarget) => void;
       onAttemptError?: (
         target: AgentTarget,
-        error: { message: string; is_rate_limit: boolean; permission_denials?: string[] },
+        error: {
+          message: string;
+          is_rate_limit: boolean;
+          error_kind?: string;
+          permission_denials?: string[];
+        },
       ) => void;
     },
   ) => Promise<{
