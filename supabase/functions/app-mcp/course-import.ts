@@ -193,6 +193,16 @@ export function registerCourseImport(server: McpServer, db: SupabaseClient, acto
     description: "Reserve a private upload for a pnpm cm course bundle. Upload the JSON file with PUT and Content-Type: application/json, then preview the import. The upload URL is short-lived and must be kept private.",
     inputSchema: z.object({ sha256: digestSchema, bytes: z.number().int().min(1).max(maxBytes) }),
   }, async ({ sha256: digest, bytes }) => {
+    // Signed uploads and commits both expire after two hours. Leave a buffer for uploads in flight.
+    const expired = await db.from("app_course_imports").select("id").eq("actor", actor)
+      .is("result", null).lt("created_at", new Date(Date.now() - 3 * 60 * 60 * 1000).toISOString()).limit(20);
+    if (expired.data?.length) {
+      const ids = expired.data.map((entry) => entry.id);
+      const removed = await storage.remove(ids.map((entry) => storagePath(actor, entry)));
+      if (!removed.error) {
+        await db.from("app_course_imports").delete().eq("actor", actor).is("result", null).in("id", ids);
+      }
+    }
     const importId = crypto.randomUUID();
     const { data, error } = await storage.createSignedUploadUrl(storagePath(actor, importId));
     if (error || !data) throw new Error(`IMPORT_UPLOAD_UNAVAILABLE: ${error?.message ?? "no URL"}`);

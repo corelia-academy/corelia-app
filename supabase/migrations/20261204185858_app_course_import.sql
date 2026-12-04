@@ -18,7 +18,7 @@ CREATE TABLE public.app_course_imports (
 ALTER TABLE public.app_course_import_sources ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.app_course_imports ENABLE ROW LEVEL SECURITY;
 REVOKE ALL ON public.app_course_import_sources, public.app_course_imports FROM PUBLIC, anon, authenticated;
-GRANT SELECT, INSERT ON public.app_course_imports TO service_role;
+GRANT SELECT, INSERT, DELETE ON public.app_course_imports TO service_role;
 
 INSERT INTO storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
 VALUES ('app-course-imports', 'app-course-imports', false, 12582912, ARRAY['application/json']);
