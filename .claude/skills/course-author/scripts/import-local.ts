@@ -5,6 +5,12 @@
 import * as path from "jsr:@std/path@1";
 import { getStuckLessons } from "./course-status-lib.mjs";
 import { checkProvenance, formatProvenanceProblems } from "./provenance-lib.mjs";
+import { validateCoverLabel } from "../../course-planner/scripts/constants.mjs";
+import {
+  appCoverPath,
+  COVER_BUCKET,
+  renderCoverPng,
+} from "../../../../supabase/functions/corelia-api/studio/cover.tsx";
 import {
   filterCurriculumByProducedPhases,
   planLocaleBackfill,
@@ -948,8 +954,37 @@ const buildLocaleImportArtifacts = async ({
   return { courseLocaleRows, sectionLocaleRows, lessonLocaleRows, localeImages, localeDiagramHints };
 };
 
+type UploadImage = { path: string; bytes: Uint8Array; bucket?: string; upsert?: boolean };
+
+/**
+ * Ảnh bìa khi import lần đầu: PNG chỉ có `handoff.cover_label` (nhãn tiếng Anh lấy từ map), dùng chung mọi ngôn ngữ.
+ * Khóa không có handoff.json (không đi qua course-planner) không có map để lấy nhãn: không sinh ảnh.
+ */
+const buildSystemCover = async (cid: string) => {
+  if (!handoff) return null;
+  const labelError = validateCoverLabel(handoff.cover_label);
+  if (labelError) {
+    throw new Error(
+      `handoff.json: ${labelError}. Thêm cover_label (lấy từ .course-plan/paths/<map>.json) trước khi import lần đầu.`,
+    );
+  }
+  const label = handoff.cover_label as string;
+  const coverPath = appCoverPath(cid);
+  const image: UploadImage = {
+    bucket: COVER_BUCKET,
+    path: coverPath,
+    bytes: await renderCoverPng({ kind: "text", text: label }),
+    upsert: true,
+  };
+  return {
+    label,
+    image,
+    thumbnailUrl: `http://127.0.0.1:54321/storage/v1/object/public/${COVER_BUCKET}/${coverPath}`,
+  };
+};
+
 const uploadImagesAndExecTx = async (
-  images: { path: string; bytes: Uint8Array }[],
+  images: UploadImage[],
   fullSql: string,
   afterTx?: () => Promise<void>,
 ) => {
@@ -961,13 +996,13 @@ const uploadImagesAndExecTx = async (
   });
   try {
     for (const image of images) {
-      const response = await fetch(`http://127.0.0.1:54321/storage/v1/object/app/${image.path}`, {
+      const response = await fetch(`http://127.0.0.1:54321/storage/v1/object/${image.bucket ?? "app"}/${image.path}`, {
         method: "POST",
         headers: {
           Authorization: `Bearer ${key}`,
           apikey: key,
           "Content-Type": "image/png",
-          "x-upsert": "false",
+          "x-upsert": image.upsert ? "true" : "false",
         },
         body: new Blob([new Uint8Array(image.bytes)]),
       });
@@ -1198,6 +1233,7 @@ if (isPhasedMode) {
 
   const sqlParts: string[] = ["BEGIN;"];
   const i18nConfig = { supported_locales: mergedSupportedLocales, primary_content_locale: primaryLocale };
+  const cover = plan.isFirstImport ? await buildSystemCover(courseId) : null;
   if (plan.isFirstImport) {
     const courseData: Record<string, unknown> = {
       title: brief.title,
@@ -1206,7 +1242,7 @@ if (isPhasedMode) {
       short_description: brief.topic,
       level: brief.level,
       learning_outcomes: plan.learningOutcomes,
-      thumbnail_url: "",
+      thumbnail_url: cover?.thumbnailUrl ?? "",
       i18n: i18nConfig,
       owner_type: "corelia",
       has_sections: true,
@@ -1288,6 +1324,7 @@ if (isPhasedMode) {
     lessons: lessonRows.length,
     questions: questionRows.length,
     images: images.length,
+    ...(cover ? { cover_label: cover.label, thumbnail_url: cover.thumbnailUrl } : {}),
     ...(diagramHints.length > 0 ? { diagram_hints: diagramHints } : {}),
     ...(localeImport.localeDiagramHints.length > 0 ? { locale_diagram_hints: localeImport.localeDiagramHints } : {}),
   };
@@ -1298,7 +1335,7 @@ if (isPhasedMode) {
     Deno.exit(0);
   }
 
-  await uploadImagesAndExecTx(images, fullSql, async () => {
+  await uploadImagesAndExecTx(cover ? [...images, cover.image] : images, fullSql, async () => {
     if (plan.isFirstImport && !hasCourseIdFile) {
       await Deno.writeTextFile(courseIdFile, courseId + "\n");
     }
@@ -1402,6 +1439,7 @@ const totalLessons = allLessonIds.length;
 const hasAnyStuck = stuckCount > 0;
 const isAllStuck = totalLessons > 0 && stuckCount === totalLessons;
 const isCoursePublished = !isAllStuck;
+const legacyCover = await buildSystemCover(courseId);
 
 const courseData: Record<string, unknown> = {
   title: brief.title,
@@ -1410,7 +1448,7 @@ const courseData: Record<string, unknown> = {
   short_description: brief.topic,
   level: brief.level,
   learning_outcomes: (curriculum.outcomes ?? []).map((o: any) => (typeof o === "string" ? o : o.text)),
-  thumbnail_url: "",
+  thumbnail_url: legacyCover?.thumbnailUrl ?? "",
   i18n: { supported_locales: supportedLocales, primary_content_locale: primaryLocale },
   owner_type: "corelia",
   has_sections: true,
@@ -1499,6 +1537,7 @@ const summary = {
   lessons_stuck: stuckCount,
   questions: questionRows.length,
   images: images.length,
+  ...(legacyCover ? { cover_label: legacyCover.label, thumbnail_url: legacyCover.thumbnailUrl } : {}),
   ...(diagramHints.length > 0 ? { diagram_hints: diagramHints } : {}),
   ...(legacyLocaleImport.localeDiagramHints.length > 0 ? { locale_diagram_hints: legacyLocaleImport.localeDiagramHints } : {}),
 };
@@ -1511,5 +1550,5 @@ if (isDryRun) {
 
 // 7. Chạy thật trên local stack, trong khóa "local-db" để hai app không import hay export catalog cùng lúc.
 // Thư mục khóa nằm ở <repo>/.course-runs/<slug>, nên gốc repo là hai cấp trên.
-await uploadImagesAndExecTx(images, fullSql);
+await uploadImagesAndExecTx(legacyCover ? [...images, legacyCover.image] : images, fullSql);
 console.log(JSON.stringify({ success: true, ...summary }, null, 2));

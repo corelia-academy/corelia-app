@@ -1444,3 +1444,47 @@ test("import-local: chặn khi thiếu provenance hoặc file bị sửa ngoài 
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("import-local: import lần đầu sinh ảnh bìa từ handoff.cover_label, nhãn sai thì dừng", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "import-cover-"));
+  const runImport = () =>
+    execFileSync("deno", ["run", "-A", "--no-config", IMPORT_SCRIPT, tmpDir, "--dry-run"], {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+  const writeHandoff = (extra) =>
+    fs.writeFileSync(
+      path.join(tmpDir, "handoff.json"),
+      JSON.stringify({ slug: "course-a", title: "Khóa A", map: "backend", ...extra }, null, 2),
+    );
+  try {
+    fs.cpSync(path.resolve(".claude/skills/course-author/test/fixtures/course-a"), tmpDir, { recursive: true });
+    recordFixtureProvenance(tmpDir);
+    const courseId = fs.readFileSync(path.join(tmpDir, "course_id.txt"), "utf8").trim();
+
+    // Không có handoff.json: khóa không đi qua planner, không sinh ảnh bìa
+    const noHandoff = runImport();
+    assert.ok(!noHandoff.includes('"cover_label"'));
+    assert.match(noHandoff, /"thumbnail_url":""/);
+
+    // Có handoff và nhãn hợp lệ: ảnh bìa ở cdn/course-thumbnails/<id>/cover.png
+    writeHandoff({ cover_label: "BACKEND ENGINEER" });
+    const out = runImport();
+    const expectedUrl = `http://127.0.0.1:54321/storage/v1/object/public/cdn/course-thumbnails/${courseId}/cover.png`;
+    assert.match(out, /"cover_label": "BACKEND ENGINEER"/);
+    assert.ok(out.includes(`"thumbnail_url":"${expectedUrl}"`), out.slice(0, 2000));
+
+    // Có handoff nhưng thiếu hoặc sai nhãn: dừng trước khi in SQL
+    for (const extra of [{}, { cover_label: "Kỹ sư Backend" }]) {
+      writeHandoff(extra);
+      assert.throws(runImport, (err) => {
+        assert.notEqual(err.status, 0);
+        assert.ok((err.stderr ?? "").toString().includes("cover_label"), (err.stderr ?? "").toString());
+        assert.ok(!(err.stdout ?? "").toString().includes("INSERT INTO public.courses"));
+        return true;
+      });
+    }
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

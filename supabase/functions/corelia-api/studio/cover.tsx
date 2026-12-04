@@ -319,8 +319,9 @@ export async function renderCoverPng(plan: CoverPlan): Promise<Uint8Array> {
     const lines = wrapText(text, size, 900).slice(0, 4);
     const lineHeight = size * 1.15;
     const top = HEIGHT / 2 - ((lines.length - 1) * lineHeight) / 2 - 10;
+    // Patrick Hand ships only a Regular weight: an ink stroke around the glyphs makes it bold.
     lines.forEach((line, i) => {
-      body += `<text x="${WIDTH / 2}" y="${top + i * lineHeight}" font-family="Patrick Hand" font-size="${size}" fill="${INK}" text-anchor="middle" dominant-baseline="middle">${escapeXml(line)}</text>`;
+      body += `<text x="${WIDTH / 2}" y="${top + i * lineHeight}" font-family="Patrick Hand" font-size="${size}" fill="${INK}" stroke="${INK}" stroke-width="${Math.round(size / 28)}" stroke-linejoin="round" paint-order="stroke" text-anchor="middle" dominant-baseline="middle">${escapeXml(line)}</text>`;
     });
     const widest = Math.max(...lines.map((l) => textWidth(l, size)), 0);
     const underlineY = top + (lines.length - 1) * lineHeight + size * 0.62;

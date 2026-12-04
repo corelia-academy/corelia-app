@@ -15,6 +15,10 @@
 //   # the course-author skill); a previous system cover is regenerated, manual artwork is kept.
 //   ... deno run -A --config supabase/functions/corelia-api/deno.json scripts/studio/backfill-covers.ts --apply --course-id <UUID>
 //
+//   # Course imported by the course-author skill: render the map's cover_label (e.g. "BACKEND ENGINEER")
+//   # instead of resolving logos from the title. --label requires --course-id.
+//   ... scripts/studio/backfill-covers.ts --apply --course-id <UUID> --label "BACKEND ENGINEER"
+//
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.49.8";
 
 import {
@@ -26,6 +30,7 @@ import {
   resolveCoverPlan,
 } from "../../supabase/functions/corelia-api/studio/cover.tsx";
 import { selectCoursesForCover } from "./backfill-covers-select.ts";
+import { validateCoverLabel } from "../../.claude/skills/course-planner/scripts/constants.mjs";
 
 const url = Deno.env.get("SUPABASE_URL");
 const key = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
@@ -42,6 +47,20 @@ const courseIdArgIdx = Deno.args.indexOf("--course-id");
 const courseIdFromFlag = courseIdArgIdx !== -1 ? Deno.args[courseIdArgIdx + 1] : undefined;
 const courseIdFromEqual = Deno.args.find((a) => a.startsWith("--course-id="))?.split("=")[1];
 const targetCourseId = courseIdFromFlag ?? courseIdFromEqual;
+const labelArgIdx = Deno.args.indexOf("--label");
+const coverLabel = labelArgIdx !== -1 ? Deno.args[labelArgIdx + 1] : undefined;
+
+if (labelArgIdx !== -1) {
+  if (!targetCourseId) {
+    console.error("--label requires --course-id (one label belongs to one course).");
+    Deno.exit(1);
+  }
+  const labelError = validateCoverLabel(coverLabel);
+  if (labelError) {
+    console.error(labelError);
+    Deno.exit(1);
+  }
+}
 
 console.log(`=== Backfill AI Course Cover Thumbnails ===`);
 console.log(`Mode: ${isApply ? "APPLY (writes will be performed)" : "DRY-RUN (read-only preview)"}`);
@@ -128,7 +147,9 @@ async function main() {
         console.log(`  Paths: none found`);
       }
 
-      const plan = await resolveCoverPlan(title, paths);
+      const plan = coverLabel !== undefined
+        ? { kind: "text" as const, text: coverLabel }
+        : await resolveCoverPlan(title, paths);
 
       if (plan.kind === "logo") {
         console.log(`  Plan: LOGO (count: ${plan.logos.length}, names: ${plan.logos.map((l) => l.name).join(", ")})`);

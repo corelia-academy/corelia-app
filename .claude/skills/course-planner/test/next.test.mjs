@@ -240,3 +240,11 @@ test("next: T5b - generateHandoff loại topic out_of_scope, tính đúng trư�
   assert.strictEqual(hWithLang.language, "vi");
   assert.deepStrictEqual(hWithLang.target_locales, []);
 });
+
+test("next: generateHandoff chép cover_label của map vào handoff", () => {
+  const map = { slug: "backend", kind: "role", cover_label: "BACKEND ENGINEER", phases: [] };
+  const handoff = generateHandoff({ proposal: { slug: "backend", map: "backend" }, map, evaluation: {} });
+  assert.equal(handoff.cover_label, "BACKEND ENGINEER");
+  const noLabel = generateHandoff({ proposal: { slug: "x", map: "x" }, map: { slug: "x", phases: [] }, evaluation: {} });
+  assert.equal("cover_label" in noLabel, false);
+});

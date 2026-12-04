@@ -14,6 +14,7 @@ import {
   getFocusEntries,
   isLegacyProposal,
   isOccupyingMapProposal,
+  validateCoverLabel,
 } from "./constants.mjs";
 
 export {
@@ -216,6 +217,14 @@ export function lintMapData(mapData, { proposalDocContent = null, pathsDir = nul
     }
   } else if (!entry || typeof entry !== "string" || !entry.trim()) {
     add("entry", "thiếu entry hoặc entry rỗng");
+  }
+
+  // cover_label: nhãn ảnh bìa của khóa sinh từ map; thiếu thì import lần đầu sẽ dừng
+  if (mapData.cover_label === undefined) {
+    addWarn("cover_label", "thiếu cover_label (ví dụ \"BACKEND ENGINEER\"); import khóa lần đầu cần nhãn này để sinh ảnh bìa");
+  } else {
+    const coverLabelError = validateCoverLabel(mapData.cover_label);
+    if (coverLabelError) add("cover_label", coverLabelError);
   }
 
   // Kiểm tra sources cấp map: >= 1 { url, quote, observed_on }

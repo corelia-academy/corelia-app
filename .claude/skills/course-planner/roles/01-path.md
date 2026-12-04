@@ -33,6 +33,7 @@ Map phải phủ các nhánh chính của domain theo tài liệu chính thức 
 6. `status`: `"draft"` khi mới tạo; coordinator chuyển sang `"approved"` khi kiểm tra đạt.
 7. `sources`: Mảng ít nhất 1 bằng chứng nguồn gốc cấp map `{ "url", "quote", "observed_on" }` (`YYYY-MM-DD`).
 8. `phases`: Mảng ít nhất 1 phase; thứ tự phần tử là thứ tự sản xuất.
+9. `cover_label`: Nhãn in trên ảnh bìa khóa, tiếng Anh in hoa, tối đa 24 ký tự, chỉ gồm chữ Latin, số, khoảng trắng đơn và `. + # & / -`. Ghi tên vai trò người học đạt được, ví dụ `"BACKEND ENGINEER"`, `"SOLANA DEVELOPER"`, `"WEB3 SECURITY AUDITOR"`. Ảnh bìa dùng chung cho mọi ngôn ngữ nên không dùng tiếng Việt và không lặp tiêu đề khóa. `build-handoff` chép trường này vào `handoff.json`; import khóa lần đầu dừng nếu thiếu.
 
 ### Các trường của mỗi Phase:
 1. `id`: Slug duy nhất trong map (kebab-case, ví dụ `accounts-and-state`).
@@ -73,6 +74,7 @@ Map phải phủ các nhánh chính của domain theo tài liệu chính thức 
   "slug": "solana",
   "kind": "ecosystem",
   "entry": "Solana",
+  "cover_label": "SOLANA DEVELOPER",
   "title": "Lộ trình Phát triển trên Hệ sinh thái Solana",
   "goal": "Thiết kế account, PDA, CPI và triển khai program an toàn trên Solana.",
   "status": "draft",
@@ -122,6 +124,7 @@ Map phải phủ các nhánh chính của domain theo tài liệu chính thức 
   "slug": "web3-security",
   "kind": "role",
   "entry": "Web3 Security Auditor",
+  "cover_label": "WEB3 SECURITY AUDITOR",
   "title": "Lộ trình Kiểm toán Bảo mật Web3",
   "goal": "Phát hiện, tái hiện bằng PoC và đề xuất bản vá cho các lỗ hổng smart contract và giao thức DeFi.",
   "status": "draft",
@@ -162,6 +165,7 @@ Map phải phủ các nhánh chính của domain theo tài liệu chính thức 
   "slug": "redis",
   "kind": "skill",
   "entry": "Redis",
+  "cover_label": "REDIS DEVELOPER",
   "title": "Lộ trình Làm chủ Redis",
   "goal": "Thiết kế cache, cấu trúc dữ liệu in-memory và vận hành Redis cluster chịu tải cao.",
   "status": "draft",

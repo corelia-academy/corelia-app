@@ -401,6 +401,9 @@ export function generateHandoff({ proposal, map, evaluation } = {}) {
     misconceptions,
     reasoning_outcomes,
   };
+  if (typeof map?.cover_label === "string" && map.cover_label.trim()) {
+    handoffOut.cover_label = map.cover_label;
+  }
   if (typeof baseHandoff.language === "string" && baseHandoff.language.trim()) {
     handoffOut.language = baseHandoff.language.trim();
   }

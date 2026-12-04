@@ -13,6 +13,7 @@ function getBaseValidEcosystemMap() {
     slug: "solana",
     kind: "ecosystem",
     entry: "Solana",
+    cover_label: "SOLANA DEVELOPER",
     title: "Lộ trình Phát triển trên Hệ sinh thái Solana",
     goal: "Thiết kế account, PDA, CPI và triển khai program hoàn chỉnh trên Solana.",
     status: "approved",
@@ -77,6 +78,7 @@ function getBaseValidSkillMap() {
     slug: "redis",
     kind: "skill",
     entry: "Redis",
+    cover_label: "REDIS DEVELOPER",
     title: "Lộ trình Làm chủ Redis",
     goal: "Thiết kế cache, cấu trúc dữ liệu in-memory và vận hành Redis chịu tải cao.",
     status: "approved",
@@ -115,6 +117,7 @@ function getBaseValidRoleMap() {
     slug: "backend-engineer",
     kind: "role",
     entry: "Backend",
+    cover_label: "BACKEND ENGINEER",
     title: "Lộ trình Kỹ sư Backend",
     goal: "Thiết kế API chịu lỗi, tối ưu truy vấn database và vận hành hệ thống backend ổn định.",
     status: "approved",
@@ -346,4 +349,20 @@ test("plan-lint: AC-02 & T5b - lintEvaluationData kiểm tra catalog published v
   res = lintEvaluationData(baseEval, { catalogData: mockCatalog, mapData: ecoMap });
   assert.strictEqual(res.ok, false);
   assert.ok(res.problems.some((p) => p.includes('topic_id "ghost-topic" trong out_of_scope không tồn tại trong map')));
+});
+
+test("plan-lint: cover_label thiếu thì cảnh báo, sai định dạng thì lỗi", () => {
+  const missing = getBaseValidEcosystemMap();
+  delete missing.cover_label;
+  const missingRes = lintMapData(missing, { proposalDocContent: realDoc });
+  assert.strictEqual(missingRes.ok, true);
+  assert.ok(missingRes.warnings.some((w) => w.includes("cover_label") && w.includes("thiếu")));
+
+  for (const bad of ["Solana developer", "KỸ SƯ BACKEND", "SOLANA  DEV", "X".repeat(25), ""]) {
+    const map = getBaseValidEcosystemMap();
+    map.cover_label = bad;
+    const res = lintMapData(map, { proposalDocContent: realDoc });
+    assert.strictEqual(res.ok, false, `cover_label "${bad}" phải bị chặn`);
+    assert.ok(res.problems.some((p) => p.includes("cover_label")));
+  }
 });

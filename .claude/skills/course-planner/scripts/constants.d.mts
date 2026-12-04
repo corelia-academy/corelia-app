@@ -34,3 +34,6 @@ export function matchRelatedCatalogCourses(
   db: Array<{ slug: string; published: number; total: number }>;
   local: Array<{ slug: string; total: number }>;
 };
+
+export const COVER_LABEL_MAX_LENGTH: number;
+export function validateCoverLabel(value: unknown): string | null;

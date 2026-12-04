@@ -9,6 +9,24 @@ export const MAP_STATUSES = new Set(["draft", "approved"]);
 
 export const MAP_TOPIC_MARKS = new Set(["essential", "optional"]);
 
+// Nhãn trên ảnh bìa khóa (ví dụ "BACKEND ENGINEER"): một ảnh dùng chung mọi ngôn ngữ, nên chỉ chữ
+// Latin in hoa; font ảnh bìa không có glyph ngoài Latin.
+export const COVER_LABEL_MAX_LENGTH = 24;
+const COVER_LABEL_REGEX = /^[A-Z0-9](?:[A-Z0-9.+#&/-]| (?! ))*$/;
+
+/** Trả về mô tả lỗi của `cover_label`, hoặc null khi hợp lệ. */
+export function validateCoverLabel(value) {
+  if (typeof value !== "string" || !value.trim()) return "cover_label phải là chuỗi không rỗng";
+  if (value !== value.trim()) return "cover_label không được có khoảng trắng ở đầu hoặc cuối";
+  if (value.length > COVER_LABEL_MAX_LENGTH) {
+    return `cover_label dài ${value.length} ký tự (tối đa ${COVER_LABEL_MAX_LENGTH})`;
+  }
+  if (!COVER_LABEL_REGEX.test(value)) {
+    return `cover_label "${value}" chỉ được chứa chữ Latin in hoa, số, khoảng trắng đơn và . + # & / -`;
+  }
+  return null;
+}
+
 export const KNOWN_BAD_TOOLS = {
   "solana-cli": "solana",
   "anchor-cli": "anchor",
