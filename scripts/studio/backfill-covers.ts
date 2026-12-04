@@ -11,7 +11,8 @@
 //   eval "$(npx supabase status -o env)" && SUPABASE_URL=$API_URL SUPABASE_SERVICE_ROLE_KEY=$SERVICE_ROLE_KEY \
 //     deno run -A --config supabase/functions/corelia-api/deno.json scripts/studio/backfill-covers.ts --apply
 //
-//   # Targeted backfill for a single course
+//   # Targeted backfill for a single course, AI or not, published or not (e.g. a course imported by
+//   # the course-author skill); a previous system cover is regenerated, manual artwork is kept.
 //   ... deno run -A --config supabase/functions/corelia-api/deno.json scripts/studio/backfill-covers.ts --apply --course-id <UUID>
 //
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.49.8";
@@ -24,6 +25,7 @@ import {
   renderCoverPng,
   resolveCoverPlan,
 } from "../../supabase/functions/corelia-api/studio/cover.tsx";
+import { selectCoursesForCover } from "./backfill-covers-select.ts";
 
 const url = Deno.env.get("SUPABASE_URL");
 const key = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
@@ -63,32 +65,28 @@ async function main() {
     studioMap.set(s.id, { title: s.title, status: s.status });
   }
 
-  // 2. Query published courses
-  let query = db
-    .from("courses")
-    .select("id, slug, published, data")
-    .eq("published", true);
-
-  if (targetCourseId) {
-    query = query.eq("id", targetCourseId);
-  }
+  // 2. Query courses: every published course, or exactly the targeted one (published or not)
+  let query = db.from("courses").select("id, slug, published, data");
+  query = targetCourseId ? query.eq("id", targetCourseId) : query.eq("published", true);
 
   const { data: courses, error: coursesErr } = await query;
   if (coursesErr) {
     console.error(`Error querying courses: ${coursesErr.message}`);
     Deno.exit(1);
   }
+  if (targetCourseId && (courses ?? []).length === 0) {
+    console.error(`Course ${targetCourseId} not found.`);
+    Deno.exit(1);
+  }
 
-  // Filter for AI-generated courses with empty thumbnail_url
-  const eligibleCourses = (courses ?? []).filter((c) => {
-    const data = (c.data ?? {}) as Record<string, unknown>;
-    const isAi = data.course_type === "ai_generated" || studioMap.has(c.id);
-    const thumb = (data.thumbnail_url as string | undefined)?.trim() ?? "";
-    return isAi && thumb === "";
-  });
+  const eligibleCourses = selectCoursesForCover(courses ?? [], new Set(studioMap.keys()), targetCourseId);
 
-  console.log(`Found ${courses?.length ?? 0} published course(s) in total.`);
-  console.log(`Eligible published AI course(s) with empty thumbnail: ${eligibleCourses.length}`);
+  console.log(`Found ${courses?.length ?? 0} candidate course(s).`);
+  console.log(
+    targetCourseId
+      ? `Targeted course needs a system cover: ${eligibleCourses.length === 1 ? "yes" : "no (manual artwork kept)"}`
+      : `Eligible published AI course(s) with empty thumbnail: ${eligibleCourses.length}`,
+  );
   console.log("--------------------------------------------");
 
   if (eligibleCourses.length === 0) {
