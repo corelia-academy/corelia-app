@@ -65,6 +65,8 @@ function InstructorProfileSection() {
   const [website, setWebsite] = useState(
     profile?.instructor_website?.trim() ? profile.instructor_website : (profile?.website ?? ""),
   );
+  // Giá trị đang lưu, dùng để biết người dùng có thật sự sửa bio/website không
+  const [saved, setSaved] = useState({ bio, website });
   const [socialLinks, setSocialLinks] = useState<InstructorSocialLink[]>(
     profile?.instructor_social_links ?? [],
   );
@@ -126,15 +128,16 @@ function InstructorProfileSection() {
       if (!user) return;
       const trimmedBio = bio.trim() || null;
       const trimmedWebsite = website.trim() || null;
+      const saveBio = bio.trim() !== saved.bio.trim();
+      const saveWebsite = website.trim() !== saved.website.trim();
       await updateProfileForUser(user, {
-        bio: trimmedBio,
-        website: trimmedWebsite,
+        ...(saveBio ? { bio: trimmedBio, instructor_bio: trimmedBio } : {}),
+        ...(saveWebsite ? { website: trimmedWebsite, instructor_website: trimmedWebsite } : {}),
         instructor_headline: headline.trim() || null,
-        instructor_bio: trimmedBio,
         instructor_organization: organization.trim() || null,
-        instructor_website: trimmedWebsite,
         instructor_social_links: socialLinks.length > 0 ? socialLinks : null,
       });
+      setSaved({ bio, website });
       await refreshProfile(user);
       setSuccess(t("instructorProfile.success.updated"));
     } catch (err) {

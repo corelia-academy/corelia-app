@@ -27,12 +27,11 @@ export function readableProfileText(value: string | null | undefined): string | 
   return /[\p{L}\p{N}]/u.test(next) ? next : null;
 }
 
-/** Giữ xuống dòng cho Bio Markdown; chỉ loại ký tự điều khiển ẩn ngoài \n và \t. */
+/** Giữ nguyên khoảng trắng (Markdown cần thụt đầu dòng) và ký tự nối emoji; chỉ loại ký tự ẩn khác. */
 export function readableProfileMarkdown(value: string | null | undefined): string | null {
   const next = value
     ?.replace(/\r\n?/g, "\n")
-    .replace(/[^\S\n\t]+/g, " ")
-    .replace(/[\p{Cc}\p{Cf}]/gu, (ch) => (ch === "\n" || ch === "\t" ? ch : ""))
+    .replace(/[\p{Cc}\p{Cf}]/gu, (ch) => ("\n\t\u200C\u200D".includes(ch) ? ch : ""))
     .trim();
   if (!next) return null;
   return /[\p{L}\p{N}]/u.test(next) ? next : null;

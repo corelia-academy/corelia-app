@@ -11,6 +11,11 @@ describe("readableProfileMarkdown", () => {
     expect(readableProfileMarkdown(input)).toBe("Line 1\n\n- **Item 1**\n\t- Sub item");
   });
 
+  it("keeps nested list indentation and joined emoji", () => {
+    const input = "Dev \u{1F468}\u200D\u{1F4BB}\n\n- Topic\n  - Child";
+    expect(readableProfileMarkdown(input)).toBe(input);
+  });
+
   it("returns null for empty, whitespace-only, or punctuation-only strings", () => {
     expect(readableProfileMarkdown(null)).toBeNull();
     expect(readableProfileMarkdown("   \n\t  ")).toBeNull();
