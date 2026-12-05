@@ -160,7 +160,7 @@ export function registerCourseImport(server: McpServer, db: SupabaseClient, acto
 
   const run = async (importId: string, previewToken?: string) => {
     const { data: session, error } = await db.from("app_course_imports")
-      .select("digest,bytes,created_at,result").eq("id", importId).eq("actor", actor).maybeSingle();
+      .select("digest,bytes,created_at,result,update_draft_id").eq("id", importId).eq("actor", actor).maybeSingle();
     if (error) throw new Error(error.message);
     if (!session) throw new Error("IMPORT_NOT_FOUND");
     if (session.result) return result(session.result);
@@ -176,6 +176,10 @@ export function registerCourseImport(server: McpServer, db: SupabaseClient, acto
     }
     if (staged.data.size !== session.bytes) throw new Error("IMPORT_BUNDLE_SIZE_MISMATCH");
     const { payload, assets } = await decodeCourseBundle(await staged.data.arrayBuffer(), session.digest, baseUrl);
+    if (session.update_draft_id && (payload.stuck_lessons.length ||
+        payload.phases.some((phase) => phase.lessons.some((lesson) => !lesson.published)))) {
+      throw new Error("DRAFT_UPDATE_REQUIRES_REVIEWED_LESSONS");
+    }
     const apply = async (expected?: string) => {
       const response = await db.rpc("app_course_import", {
         p_id: importId, p_actor: actor, p_payload: payload, p_expected: expected ?? null,
@@ -265,9 +269,10 @@ export function registerCourseImport(server: McpServer, db: SupabaseClient, acto
   }, ({ course_id, target_locales, preview_token }) => release(course_id, target_locales, preview_token));
 
   server.registerTool("app_prepare_course_import", {
-    description: "Reserve a private upload for a pnpm cm course bundle. Upload the JSON file with PUT and Content-Type: application/json, then preview the import. The upload URL is short-lived and must be kept private.",
-    inputSchema: z.object({ sha256: digestSchema, bytes: z.number().int().min(1).max(maxBytes) }),
-  }, async ({ sha256: digest, bytes }) => {
+    description: "Reserve a private upload for a pnpm cm course bundle. Set update_draft_id only to revise the matching imported draft. Upload the JSON with PUT and Content-Type: application/json, then preview.",
+    inputSchema: z.object({ sha256: digestSchema, bytes: z.number().int().min(1).max(maxBytes),
+      update_draft_id: z.string().uuid().optional() }),
+  }, async ({ sha256: digest, bytes, update_draft_id }) => {
     // Signed uploads and commits both expire after two hours. Leave a buffer for uploads in flight.
     const expired = await db.from("app_course_imports").select("id").eq("actor", actor)
       .is("result", null).lt("created_at", new Date(Date.now() - 3 * 60 * 60 * 1000).toISOString()).limit(20);
@@ -281,7 +286,8 @@ export function registerCourseImport(server: McpServer, db: SupabaseClient, acto
     const importId = crypto.randomUUID();
     const { data, error } = await storage.createSignedUploadUrl(storagePath(actor, importId));
     if (error || !data) throw new Error(`IMPORT_UPLOAD_UNAVAILABLE: ${error?.message ?? "no URL"}`);
-    const saved = await db.from("app_course_imports").insert({ id: importId, actor, digest, bytes });
+    const saved = await db.from("app_course_imports").insert({ id: importId, actor, digest, bytes,
+      update_draft_id: update_draft_id ?? null });
     if (saved.error) throw new Error(saved.error.message);
     const url = new URL(data.signedUrl);
     const publicUrl = new URL(baseUrl);

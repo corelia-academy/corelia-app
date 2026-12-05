@@ -3,6 +3,7 @@ import path from "node:path";
 import { createHash } from "node:crypto";
 import { appMcpClient, pushCourseBundle } from "./app-mcp.ts";
 import { getAppMcpToken, loginAppMcp } from "./app-mcp-login.ts";
+import { checkDraftQuality } from "./draft-quality.ts";
 import { findExecutable, runCmd } from "./exec.ts";
 import {
   DEFAULT_MAX_CYCLES,
@@ -149,7 +150,7 @@ Cách dùng: pnpm cm [--repo <path>] [--json] <command> ...
 
 [Generator — Blueprint, Sản xuất, Dịch & Đóng phase (tự chứa trong .course-runs/<slug>/)]
   build-handoff <slug>                   Bước 0c: Kiểm định map.json + blueprint.json -> sinh handoff.json
-  run-step <slug> <step> [--dry-run]     Chạy Bước 1(brief), 2(research), 3(curriculum), 4(curriculum-review), 7(course-review)
+  run-step <slug> <step> [--dry-run]     Chạy Bước 1–4 và 7. Course-review nhận --phase <id> để rà phase đã chốt.
   run-lesson <slug> <id> [--notes ...]   Chạy vòng Write -> Verify -> Review -> Patch (hoặc patch theo --notes)
   run-course <slug> [--limit N]          Chạy lần lượt các bài chưa đạt trong khóa
   record-review <slug> <id> <file> --model M [--tokens N] [--duration-ms N]
@@ -162,7 +163,9 @@ Cách dùng: pnpm cm [--repo <path>] [--json] <command> ...
   phase-done <slug>                      Kiểm 4 gate của phase hiện tại và ghi phase-state.json (+ đồng bộ backlog nếu có)
   export-import <slug> [--locales=vi,ja|--no-locales]
                                          Tạo gói JSON để import bản nháp qua Corelia App MCP
-  push <slug> --app-mcp <url> [--release]  Nhập draft vào App. --release phát hành khóa đủ điều kiện.
+  check-draft <slug>                        Rà gói và báo review/lint/kiểm chứng còn thiếu
+  push <slug> --app-mcp <url> [--release|--update-draft <id>]
+                                         Nhập draft, cập nhật draft đã có, hoặc phát hành khóa đủ điều kiện
   login --app-mcp <url>                   Đăng nhập App MCP qua trình duyệt
   status [slug] [--lint] [--max-cycles N] Xem trạng thái các khóa trong .course-runs/
 
@@ -197,20 +200,22 @@ async function main(): Promise<void> {
     return;
   }
 
-  if (cmd === "push") {
+  if (cmd === "push" || cmd === "check-draft") {
     const [slug, flag, endpoint, ...rest] = subArgs;
-    if (!slug || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(slug) || flag !== "--app-mcp" || !endpoint ||
-        (rest.length > 0 && (rest.length !== 1 || rest[0] !== "--release"))) {
-      throw new Error("Dùng: pnpm cm push <slug> --app-mcp <url> [--release]");
+    const checkOnly = cmd === "check-draft";
+    const release = rest.length === 1 && rest[0] === "--release";
+    const updateDraftId = rest.length === 2 && rest[0] === "--update-draft" &&
+      /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(rest[1]) ? rest[1].toLowerCase() : undefined;
+    if (!slug || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(slug) ||
+        (checkOnly ? subArgs.length !== 1 : flag !== "--app-mcp" || !endpoint || (rest.length > 0 && !release && !updateDraftId))) {
+      throw new Error("Dùng: pnpm cm check-draft <slug> hoặc pnpm cm push <slug> --app-mcp <url> [--release|--update-draft <id>]");
     }
-    const token = await getAppMcpToken(endpoint);
-    const release = rest[0] === "--release";
     const courseDir = path.join(repoRoot, ".course-runs", slug);
     const brief = JSON.parse(fs.readFileSync(path.join(courseDir, "brief.json"), "utf8"));
     const targetLocales = release ? resolveCourseTargetLocales(brief.language ?? "en", brief) : undefined;
     if (targetLocales?.length) {
       const problems = targetLocales.flatMap((locale) => lintLocalizedCourse(courseDir, { locale }));
-      if (problems.length) throw new Error("Bản dịch chưa đạt. Chạy pnpm cm localize-lint trước khi release.");
+      if (problems.length) throw new Error(`Bản dịch chưa đạt:\n${problems.join("\n")}`);
     }
     const deno = findExecutable(process.platform === "win32" ? ["deno.exe", "deno.cmd"] : ["deno"]);
     if (!deno) throw new Error("Cần Deno để đóng gói khóa học");
@@ -224,7 +229,19 @@ async function main(): Promise<void> {
     if (receipt.sha256 !== createHash("sha256").update(bytes).digest("hex")) {
       throw new Error("Gói import đã thay đổi sau khi export. Hãy chạy lại push.");
     }
-    await pushCourseBundle(endpoint, token, bytes, targetLocales, (value) => console.log(JSON.stringify(value)));
+    const bundle = JSON.parse(new TextDecoder().decode(bytes));
+    if (updateDraftId && bundle.source_id !== updateDraftId) {
+      throw new Error("ID draft không khớp với ID nguồn của khóa local.");
+    }
+    const quality = checkDraftQuality(repoRoot, courseDir, bundle);
+    console.log(JSON.stringify(quality));
+    if (quality.problems.length) {
+      process.exitCode = 1;
+      return;
+    }
+    if (checkOnly) return;
+    const token = await getAppMcpToken(endpoint);
+    await pushCourseBundle(endpoint, token, bytes, targetLocales, (value) => console.log(JSON.stringify(value)), updateDraftId);
     return;
   }
 
@@ -506,12 +523,15 @@ async function main(): Promise<void> {
   }
 
   if (cmd === "run-step") {
-    const parsed = parseRunOpts(subArgs);
+    const phaseAt = subArgs.indexOf("--phase");
+    const reviewPhaseId = phaseAt < 0 ? undefined : subArgs[phaseAt + 1];
+    if (phaseAt >= 0 && (!reviewPhaseId || reviewPhaseId.startsWith("-"))) throw new Error("Thiếu mã phase sau --phase");
+    const parsed = parseRunOpts(phaseAt < 0 ? subArgs : subArgs.filter((_, index) => index !== phaseAt && index !== phaseAt + 1));
     if (parsed.opts.notes_file) throw new Error("--notes chỉ hỗ trợ cho lệnh run-lesson");
     const [slug, stepRaw] = parsed.positionals;
     if (!slug || !stepRaw) throw new Error("Dùng: run-step <slug> <step> [--dry-run]");
     const step = parseCourseStepKind(stepRaw);
-    const out = await runCourseStep(repoRoot, slug, step, parsed.opts);
+    const out = await runCourseStep(repoRoot, slug, step, parsed.opts, reviewPhaseId);
     if (json) {
       console.log(JSON.stringify(out, null, 2));
     } else {

@@ -915,10 +915,25 @@ export async function runCourseStep(
   slug: string,
   step: CourseStepKind,
   opts: RunOptions,
+  reviewPhaseId?: string,
 ): Promise<CourseStepOutcome> {
   const courseDir = path.join(repoRoot, ".course-runs", slug);
   const { profile } = loadProfile(repoRoot, slug);
-  const bundle = buildCourseStepBundle(repoRoot, slug, step);
+  let reviewPhase: ReturnType<typeof resolveCoursePhaseState> | undefined;
+  if (reviewPhaseId) {
+    const phaseState = resolveCoursePhaseState(repoRoot, slug);
+    if (step !== "course-review" || phaseState.mode !== "phased" ||
+        !phaseState.produced_phases.includes(reviewPhaseId)) {
+      throw new Error("--phase chỉ dùng cho course-review của một phase đã chốt.");
+    }
+    const index = phaseState.phases.findIndex((phase) => phase.id === reviewPhaseId);
+    if (index < 0) throw new Error("Không tìm thấy phase cần review.");
+    reviewPhase = {
+      ...phaseState, current_phase: phaseState.phases[index], current_phase_index: index,
+      all_done: false, is_last_phase: index === phaseState.phases.length - 1,
+    };
+  }
+  const bundle = buildCourseStepBundle(repoRoot, slug, step, reviewPhase);
   const target = resolveStepTarget(profile, step);
 
   if (opts.dry_run) {
@@ -960,7 +975,7 @@ export async function runCourseStep(
   let lintProblems: string[] = [];
   let logResult = "ok";
 
-  const phaseState = resolveCoursePhaseState(repoRoot, slug);
+  const phaseState = reviewPhase ?? resolveCoursePhaseState(repoRoot, slug);
   const isPhasedStep = phaseState.mode === "phased" && step !== "brief";
   const activePhase = isPhasedStep ? assertActivePhase(phaseState, slug) : null;
   const phaseId = activePhase?.current_phase?.id ?? null;

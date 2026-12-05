@@ -59,10 +59,11 @@ export function appMcpClient(endpoint: string, token: string) {
 }
 
 export async function pushCourseBundle(endpoint: string, token: string, bytes: Uint8Array<ArrayBuffer>,
-  targetLocales: string[] | undefined, report: (value: unknown) => void) {
+  targetLocales: string[] | undefined, report: (value: unknown) => void, updateDraftId?: string) {
   const call = appMcpClient(endpoint, token);
   const prepare = await call("app_prepare_course_import", {
     sha256: createHash("sha256").update(bytes).digest("hex"), bytes: bytes.length,
+    ...(updateDraftId ? { update_draft_id: updateDraftId } : {}),
   });
   const uploadUrl = new URL(prepare.upload_url);
   if (uploadUrl.origin !== new URL(endpoint).origin ||

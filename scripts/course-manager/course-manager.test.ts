@@ -9247,7 +9247,7 @@ test("cm start preserves completed phases when adopting a backlog-backed run", (
   }
 });
 
-test("V2 clean 2-role flow (zero backlog.json): cm plan -> cm start -> build-handoff -> phase-state.json -> phase-done", () => {
+test("V2 clean 2-role flow (zero backlog.json): cm plan -> cm start -> build-handoff -> phase-state.json -> phase-done", async () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "cm-v2-clean-"));
   try {
     const planDir = path.join(tmp, ".course-plan");
@@ -9519,6 +9519,9 @@ test("V2 clean 2-role flow (zero backlog.json): cm plan -> cm start -> build-han
     const lessonRev = makePassReview("article");
     const courseRevChecks = [
       "terminology_consistency",
+      "cross_lesson_contradiction",
+      "recall_validity",
+      "no_duplicate_teaching",
       "concept_order",
       "outcome_coverage",
       "contradictions",
@@ -9543,6 +9546,20 @@ test("V2 clean 2-role flow (zero backlog.json): cm plan -> cm start -> build-han
     assert.equal(pd1.phase_id, "p1");
     assert.equal(pd1.next_phase?.id, "p2");
     assert.equal(pd1.all_done, false);
+    assert.deepEqual(readCoursePhaseStateFile(pyDir)?.produced_phases, ["p1"]);
+
+    const { checkDraftQuality } = await import("./draft-quality.ts");
+    const reviewScope = { phases: [{ id: "p1", lessons: [{ id: "L1-1", published: true }] }], course_locales: [] };
+    assert.deepEqual(checkDraftQuality(tmp, pyDir, reviewScope).problems, []);
+    const missingTranslation = checkDraftQuality(tmp, pyDir, { ...reviewScope, course_locales: [{ locale: "vi" }] });
+    assert.ok(missingTranslation.problems.some((problem) => problem.includes("vi/M1: bản dịch chưa có review đạt")));
+    const reviewed = path.join(pyDir, "reviews", "course.p1.json");
+    fs.utimesSync(reviewed, 0, 0);
+    assert.ok(checkDraftQuality(tmp, pyDir, reviewScope).problems.some((problem) => problem.includes("review lại sau khi sửa L1-1")));
+    fs.utimesSync(reviewed, new Date(), new Date());
+    const reReview = spawnSync("node", [cliPath, "--repo", tmp, "run-step", "python", "course-review", "--phase", "p1", "--dry-run"], { encoding: "utf8" });
+    assert.equal(reReview.status, 0, reReview.stderr);
+    assert.match(reReview.stdout, /step-course-review-p1/);
     assert.deepEqual(readCoursePhaseStateFile(pyDir)?.produced_phases, ["p1"]);
 
     // Verify course-status-lib.mjs reads phase-state.json cleanly without backlog.json

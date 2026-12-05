@@ -707,6 +707,7 @@ export function buildCourseStepBundle(
   repoRoot: string,
   slug: string,
   step: CourseStepKind,
+  phaseOverride?: ReturnType<typeof resolveCoursePhaseState>,
 ): PromptBundle {
   const courseDir = path.join(repoRoot, ".course-runs", slug);
   const skillDir = path.join(repoRoot, ".claude", "skills", "course-author");
@@ -718,7 +719,7 @@ export function buildCourseStepBundle(
   const platformRaw = readOptional(path.join(skillDir, "references", "platform.md"));
   const hasHandoff = fs.existsSync(path.join(courseDir, "handoff.json"));
   const platform = filterPlatformForStep(platformRaw, step, { hasHandoff });
-  const phaseState = resolveCoursePhaseState(repoRoot, slug);
+  const phaseState = phaseOverride ?? resolveCoursePhaseState(repoRoot, slug);
   const isPhasedStep = phaseState.mode === "phased" && step !== "brief";
 
   let bundleName = `step-${step}.md`;

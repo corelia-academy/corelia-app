@@ -278,3 +278,90 @@ BEGIN
 END;
 $$;
 ROLLBACK;
+
+BEGIN;
+DO $$
+DECLARE
+  actor uuid := gen_random_uuid();
+  source uuid := gen_random_uuid();
+  first_id uuid := gen_random_uuid();
+  update_id uuid := gen_random_uuid();
+  conflict_id uuid := gen_random_uuid();
+  wrong_id uuid := gen_random_uuid();
+  baseline_id uuid := gen_random_uuid();
+  body jsonb;
+  patch jsonb;
+  preview jsonb;
+  committed jsonb;
+BEGIN
+  INSERT INTO auth.users(id,email) VALUES (actor,'draft-revision@corelia.local');
+  UPDATE public.profiles SET role='admin' WHERE id=actor;
+  INSERT INTO public.app_course_imports(id,actor,digest,bytes,update_draft_id) VALUES
+    (first_id,actor,repeat('a',64),1,NULL),(update_id,actor,repeat('b',64),1,source),
+    (conflict_id,actor,repeat('c',64),1,source),(wrong_id,actor,repeat('d',64),1,gen_random_uuid()),
+    (baseline_id,actor,repeat('f',64),1,NULL);
+  body := jsonb_build_object('source_id',source,'slug','managed-draft-revision',
+    'primary_locale','en','course','{"title":"Draft","is_updating":false}'::jsonb,
+    'stuck_lessons','[]'::jsonb,'course_locales','[{"locale":"vi","data":{"title":"Khóa"}}]'::jsonb,
+    'section_locales','[]'::jsonb,
+    'lesson_locales','[{"locale":"vi","lesson_id":"l1","data":{"title":"Bản cũ"}}]'::jsonb,
+    'phases',jsonb_build_array(jsonb_build_object('id','phase1','digest',repeat('e',64),
+      'sections','[{"id":"s1","sort_order":0,"data":{"title":"Section"}}]'::jsonb,
+      'lessons','[{"id":"l1","section_id":"s1","sort_order":0,"published":true,"data":{"title":"Old"}},{"id":"l2","section_id":"s1","sort_order":1,"published":true,"data":{"title":"Other"}}]'::jsonb,
+      'questions','[]'::jsonb)));
+  preview := public.app_course_import(first_id,actor,body);
+  PERFORM public.app_course_import(first_id,actor,body,preview->>'preview_token');
+  patch := jsonb_set(jsonb_set(body,'{phases,0,lessons,0,data,title}','"New"'),
+    '{lesson_locales,0,data,title}','"Bản mới"');
+  -- Older drafts establish the baseline by re-importing the original matching bundle.
+  UPDATE public.app_course_import_sources SET draft_baseline='{}' WHERE source_id=source;
+  BEGIN
+    PERFORM public.app_course_import(update_id,actor,patch);
+    RAISE EXCEPTION 'Draft without a baseline accepted';
+  EXCEPTION WHEN raise_exception THEN
+    IF SQLERRM <> 'DRAFT_UPDATE_BASELINE_REQUIRED' THEN RAISE; END IF;
+  END;
+  preview := public.app_course_import(baseline_id,actor,body);
+  PERFORM public.app_course_import(baseline_id,actor,body,preview->>'preview_token');
+  BEGIN
+    PERFORM public.app_course_import(wrong_id,actor,patch);
+    RAISE EXCEPTION 'Different target accepted';
+  EXCEPTION WHEN raise_exception THEN
+    IF SQLERRM <> 'DRAFT_UPDATE_TARGET_MISMATCH' THEN RAISE; END IF;
+  END;
+  UPDATE public.course_lessons SET data=jsonb_set(data,'{title}','"Edited independently"')
+    WHERE course_id=source::text AND id='l2';
+  preview := public.app_course_import(update_id,actor,patch);
+  IF NOT (preview->'changes' @> '["lesson:l1","lesson_locale:l1:vi"]'::jsonb) OR
+    jsonb_array_length(preview->'changes') <> 2 OR
+    (SELECT data->>'title' FROM public.course_lessons WHERE course_id=source::text AND id='l1') <> 'Old'
+    THEN RAISE EXCEPTION 'Draft preview wrote content or reported the wrong changes'; END IF;
+
+  committed := public.app_course_import(update_id,actor,patch,preview->>'preview_token');
+  IF public.app_course_import(update_id,actor,patch,preview->>'preview_token') IS DISTINCT FROM committed OR
+    (SELECT data->>'title' FROM public.course_lessons WHERE course_id=source::text AND id='l1') IS DISTINCT FROM 'New' OR
+    (SELECT data->>'title' FROM public.course_lessons WHERE course_id=source::text AND id='l2') IS DISTINCT FROM 'Edited independently' OR
+    (SELECT data->>'title' FROM public.course_lesson_locales WHERE course_id=source::text AND lesson_id='l1' AND locale='vi') IS DISTINCT FROM 'Bản mới' OR
+    (SELECT published FROM public.courses WHERE id=source::text) IS DISTINCT FROM false
+    THEN RAISE EXCEPTION 'Draft update changed the wrong rows or retry failed'; END IF;
+
+  patch := jsonb_set(patch,'{phases,0,lessons,0,data,title}','"Next"');
+  preview := public.app_course_import(conflict_id,actor,patch);
+  UPDATE public.course_lessons SET data=jsonb_set(data,'{title}','"Editor new title"')
+    WHERE course_id=source::text AND id='l1';
+  BEGIN
+    PERFORM public.app_course_import(conflict_id,actor,patch,preview->>'preview_token');
+    RAISE EXCEPTION 'Editor conflict accepted';
+  EXCEPTION WHEN raise_exception THEN
+    IF SQLERRM <> 'DRAFT_UPDATE_EDITOR_CONFLICT' THEN RAISE; END IF;
+  END;
+  BEGIN
+    PERFORM public.app_course_import(conflict_id,actor,patch #- '{phases,0,lessons,1}');
+    RAISE EXCEPTION 'Structural deletion accepted';
+  EXCEPTION WHEN raise_exception THEN
+    IF SQLERRM <> 'DRAFT_UPDATE_STRUCTURE_CHANGED' THEN RAISE; END IF;
+  END;
+END;
+$$;
+SET CONSTRAINTS ALL IMMEDIATE;
+ROLLBACK;
