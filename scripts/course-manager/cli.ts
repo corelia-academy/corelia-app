@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { createHash } from "node:crypto";
 import { appMcpClient, pushCourseBundle } from "./app-mcp.ts";
+import { getAppMcpToken, loginAppMcp } from "./app-mcp-login.ts";
 import { findExecutable, runCmd } from "./exec.ts";
 import {
   DEFAULT_MAX_CYCLES,
@@ -162,6 +163,7 @@ Cách dùng: pnpm cm [--repo <path>] [--json] <command> ...
   export-import <slug> [--locales=vi,ja|--no-locales]
                                          Tạo gói JSON để import bản nháp qua Corelia App MCP
   push <slug> --app-mcp <url> [--release]  Nhập draft vào App. --release phát hành khóa đủ điều kiện.
+  login --app-mcp <url>                   Đăng nhập App MCP qua trình duyệt
   status [slug] [--lint] [--max-cycles N] Xem trạng thái các khóa trong .course-runs/
 
 [Debug & Cấu hình]
@@ -184,14 +186,24 @@ async function main(): Promise<void> {
   const repoRoot = findRepoRoot(repo);
   const subArgs = rest.slice(1);
 
+  if (cmd === "login") {
+    if (subArgs.length !== 2 || subArgs[0] !== "--app-mcp" || !subArgs[1]) {
+      throw new Error("Dùng: pnpm cm login --app-mcp <url>");
+    }
+    await loginAppMcp(subArgs[1], {
+      waiting: () => console.error("Đang mở trình duyệt. Đăng nhập bằng tài khoản admin và bấm Cho phép."),
+    });
+    console.log("Đã kết nối App MCP. Có thể chạy plan hoặc push với cùng URL.");
+    return;
+  }
+
   if (cmd === "push") {
     const [slug, flag, endpoint, ...rest] = subArgs;
     if (!slug || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(slug) || flag !== "--app-mcp" || !endpoint ||
         (rest.length > 0 && (rest.length !== 1 || rest[0] !== "--release"))) {
       throw new Error("Dùng: pnpm cm push <slug> --app-mcp <url> [--release]");
     }
-    const token = process.env.CORELIA_APP_MCP_TOKEN ?? "";
-    appMcpClient(endpoint, token);
+    const token = await getAppMcpToken(endpoint);
     const release = rest[0] === "--release";
     const courseDir = path.join(repoRoot, ".course-runs", slug);
     const brief = JSON.parse(fs.readFileSync(path.join(courseDir, "brief.json"), "utf8"));
@@ -818,7 +830,7 @@ async function main(): Promise<void> {
     let remoteCatalog;
     if (subArgs[0] === "--app-mcp") {
       if (subArgs.length !== 2 || !subArgs[1]) throw new Error("Dùng: pnpm cm plan --app-mcp <url>");
-      const call = appMcpClient(subArgs[1], process.env.CORELIA_APP_MCP_TOKEN ?? "");
+      const call = appMcpClient(subArgs[1], await getAppMcpToken(subArgs[1]));
       const courses = [];
       let cursor: string | undefined;
       do {

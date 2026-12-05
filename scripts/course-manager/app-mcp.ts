@@ -1,12 +1,17 @@
 import { createHash } from "node:crypto";
 
-export function appMcpClient(endpoint: string, token: string) {
+export function appMcpUrl(endpoint: string): URL {
   const url = new URL(endpoint);
   if (url.username || url.password || url.search || url.hash ||
       !url.pathname.endsWith("/functions/v1/app-mcp") ||
       (url.protocol !== "https:" && !(url.protocol === "http:" && url.hostname === "127.0.0.1"))) {
     throw new Error("Cần URL App MCP HTTPS hoặc HTTP loopback hợp lệ");
   }
+  return url;
+}
+
+export function appMcpClient(endpoint: string, token: string) {
+  const url = appMcpUrl(endpoint);
   if (!token) throw new Error("Cần CORELIA_APP_MCP_TOKEN của admin trên môi trường đích");
   let id = 0;
   let version = "2025-06-18";

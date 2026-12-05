@@ -28,7 +28,7 @@ Skill không ghi cơ sở dữ liệu và không import khóa học lên hệ th
 Mỗi phiên Planner chỉ có **2 bước** và dừng đúng **1 lần** để Human chọn khóa.
 
 ### Bước 1: Đồng bộ nhận thức & Trình bảng ưu tiên (`pnpm cm plan`)
-Khi cần đối chiếu catalog staging hoặc production, chạy `pnpm cm plan --app-mcp <url>` với OAuth access token admin của môi trường đích đặt trong `CORELIA_APP_MCP_TOKEN`. Lệnh dùng `app_list_course_catalog` và in nguồn cùng thời điểm đọc. Khi cần làm việc từ DB local, dùng các bước dưới đây.
+Khi cần đối chiếu catalog staging hoặc production, chạy `pnpm cm login --app-mcp <url>` và cấp quyền bằng tài khoản admin của môi trường đích. Sau đó chạy `pnpm cm plan --app-mcp <url>` với cùng URL. Lệnh dùng `app_list_course_catalog` và in nguồn cùng thời điểm đọc. Khi cần làm việc từ DB local, dùng các bước dưới đây.
 
 1. *(Chỉ khi DB Supabase local đang chạy và muốn làm mới snapshot từ Postgres)* chạy chỉ đọc:
    ```bash
