@@ -8,6 +8,7 @@ import {
   isOccupyingMapProposal,
   MAP_KINDS,
   matchRelatedCatalogCourses,
+  validateCoverLabel,
 } from "../../.claude/skills/course-planner/scripts/constants.mjs";
 import { decideNext, generateHandoff } from "../../.claude/skills/course-planner/scripts/next.mjs";
 import {
@@ -731,6 +732,11 @@ export function buildHandoffFromRun(repoRoot: string, slugRaw: string): BuildHan
     throw new Error(`Blueprint '${slug}' bị chặn bởi feasibility.verdict="not_feasible"`);
   }
 
+  if ((orderData?.kind ?? mapData.kind) !== "complete_existing") {
+    const coverError = validateCoverLabel(mapData.cover_label);
+    if (coverError) throw new Error(`Map '${slug}': ${coverError}`);
+  }
+
   const handoff = generateHandoff({
     proposal: {
       slug,
@@ -778,7 +784,9 @@ function escapeCell(text: string): string {
 
 export function buildPlannerState(
   repoRoot: string,
-  options?: { refreshCatalog?: boolean },
+  options?: { refreshCatalog?: boolean; remoteCatalog?: {
+    courses: Array<Record<string, unknown>>; source: string; exported_at: string;
+  } },
 ): PlannerStateReport {
   const root = path.resolve(repoRoot);
   const planDir = path.join(root, ".course-plan");
@@ -787,7 +795,7 @@ export function buildPlannerState(
 
   let catalogData: Record<string, unknown> | null = null;
   if (options?.refreshCatalog !== false) {
-    catalogData = takeCatalogSnapshot(root) as unknown as Record<string, unknown>;
+    catalogData = takeCatalogSnapshot(root, { remoteCatalog: options?.remoteCatalog }) as unknown as Record<string, unknown>;
   } else {
     catalogData = readJsonOptionalLocal(path.join(planDir, "catalog.json"));
   }

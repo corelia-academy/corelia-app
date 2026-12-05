@@ -7783,6 +7783,22 @@ test("multilingual schemas, profile keys, resolveTargetLocales, and runLocalizeC
     assert.deepEqual(dryOut.target_locales, ["vi", "ja"]);
     assert.equal(dryOut.results[0].glossary_status, "dry_run");
 
+    const curriculumPath = path.join(cDir, "curriculum.json");
+    const originalCurriculum = fs.readFileSync(curriculumPath, "utf8");
+    const phasedCurriculum = JSON.parse(originalCurriculum);
+    phasedCurriculum.modules[0].phase_id = "p1";
+    phasedCurriculum.modules.push({
+      module_id: "M2", phase_id: "p2", title: "Later", lessons: [{ lesson_id: "L2-1", type: "article" }],
+    });
+    fs.writeFileSync(curriculumPath, JSON.stringify(phasedCurriculum));
+    try {
+      await assert.rejects(runLocalizeCourse(tmp, slug, { locales: ["vi"], dryRun: true }), /L2-1/);
+      const phase = await runLocalizeCourse(tmp, slug, { locales: ["vi"], phaseId: "p1", dryRun: true });
+      assert.deepEqual(phase.results[0].modules_reviewed.map((module) => module.module_id), ["M1"]);
+    } finally {
+      fs.writeFileSync(curriculumPath, originalCurriculum);
+    }
+
     // Simulate full run with mock executor triggering 1 module review needs_fix -> targeted fix -> pass
     let reviewCalls = 0;
     const mockExecutor = async (_profile: unknown, stepKey: string, _cwd: string, prompt: string, _t: number, hooks?: { schemaKey?: string }) => {
@@ -9427,6 +9443,10 @@ test("V2 clean 2-role flow (zero backlog.json): cm plan -> cm start -> build-han
         out_of_scope: [{ topic_id: "t1-opt", reason: "Deferred optional topic" }],
       }),
     );
+    assert.throws(() => buildHandoffFromRun(tmp, "python"), /cover_label/);
+    const approvedMapPath = path.join(pyDir, "map.json");
+    const approvedMap = JSON.parse(fs.readFileSync(approvedMapPath, "utf8"));
+    fs.writeFileSync(approvedMapPath, JSON.stringify({ ...approvedMap, cover_label: "PYTHON CORE" }));
     const bhCli = spawnSync("node", [cliPath, "--repo", tmp, "--json", "build-handoff", "python"], {
       encoding: "utf8",
     });

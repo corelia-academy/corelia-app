@@ -1,6 +1,8 @@
 export function takeCatalogSnapshot(
   repoRoot?: string,
-  options?: { exportStatus?: string | null },
+  options?: { exportStatus?: string | null; remoteCatalog?: {
+    courses: Array<Record<string, unknown>>; source: string; exported_at: string;
+  } },
 ): {
   generated_at: string;
   export_metadata: {

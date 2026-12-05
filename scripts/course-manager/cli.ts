@@ -1,12 +1,14 @@
 import fs from "node:fs";
 import path from "node:path";
+import { createHash } from "node:crypto";
+import { appMcpClient, pushCourseBundle } from "./app-mcp.ts";
 import { findExecutable, runCmd } from "./exec.ts";
 import {
   DEFAULT_MAX_CYCLES,
   normalizeMaxCycles,
 } from "../../.claude/skills/course-author/scripts/course-status-lib.mjs";
 import { buildPromptBundle, parseCourseStepKind } from "./context.ts";
-import { runLocalizeCourse, updateCourseLanguages } from "./localize.ts";
+import { resolveCourseTargetLocales, runLocalizeCourse, updateCourseLanguages } from "./localize.ts";
 import { lintLocalizedCourse } from "../../.claude/skills/course-author/scripts/localize-lint.mjs";
 import { recordExternalReview, runCourse, runCourseStep, runLesson } from "./orchestrator.ts";
 import {
@@ -138,7 +140,7 @@ function printUsage(): void {
 Cách dùng: pnpm cm [--repo <path>] [--json] <command> ...
 
 [Planner — Đánh giá & Mở đơn khóa học]
-  plan [--no-refresh]                    Bảng nhận thức tổng hợp (catalog Prod, map cache, tiến độ, ưu tiên)
+  plan [--no-refresh|--app-mcp <url>]     Đối chiếu snapshot local hoặc catalog App MCP của môi trường đã chọn
   start <slug> [--kind K] [--entry E] [--lang L] [--targets T] [--scope S] [--force]
                                          Mở đơn .course-runs/<slug>/order.json (tự tái sử dụng map nếu có)
   rank                                   (Legacy) Xếp hạng proposal trong backlog.json
@@ -154,10 +156,12 @@ Cách dùng: pnpm cm [--repo <path>] [--json] <command> ...
   accept-manual <slug> (<file...>|--all) --reason R
                                          Human ghi nhận file sửa tay đã duyệt vào provenance.jsonl
   languages <slug> [--primary L] [--targets ..] [--review-vi] Xem / bật-tắt ngôn ngữ khóa học
-  localize <slug> [--locales vi,ja,...]  Bản địa hóa khóa sang các locale + review văn phong theo module
+  localize <slug> [--locales vi,ja,...] [--phase <id>]
+                                         Bản địa hóa và review theo module
   phase-done <slug>                      Kiểm 4 gate của phase hiện tại và ghi phase-state.json (+ đồng bộ backlog nếu có)
   export-import <slug> [--locales=vi,ja|--no-locales]
                                          Tạo gói JSON để import bản nháp qua Corelia App MCP
+  push <slug> --app-mcp <url> [--release]  Nhập draft vào App. --release phát hành khóa đủ điều kiện.
   status [slug] [--lint] [--max-cycles N] Xem trạng thái các khóa trong .course-runs/
 
 [Debug & Cấu hình]
@@ -179,6 +183,38 @@ async function main(): Promise<void> {
 
   const repoRoot = findRepoRoot(repo);
   const subArgs = rest.slice(1);
+
+  if (cmd === "push") {
+    const [slug, flag, endpoint, ...rest] = subArgs;
+    if (!slug || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(slug) || flag !== "--app-mcp" || !endpoint ||
+        (rest.length > 0 && (rest.length !== 1 || rest[0] !== "--release"))) {
+      throw new Error("Dùng: pnpm cm push <slug> --app-mcp <url> [--release]");
+    }
+    const token = process.env.CORELIA_APP_MCP_TOKEN ?? "";
+    appMcpClient(endpoint, token);
+    const release = rest[0] === "--release";
+    const courseDir = path.join(repoRoot, ".course-runs", slug);
+    const brief = JSON.parse(fs.readFileSync(path.join(courseDir, "brief.json"), "utf8"));
+    const targetLocales = release ? resolveCourseTargetLocales(brief.language ?? "en", brief) : undefined;
+    if (targetLocales?.length) {
+      const problems = targetLocales.flatMap((locale) => lintLocalizedCourse(courseDir, { locale }));
+      if (problems.length) throw new Error("Bản dịch chưa đạt. Chạy pnpm cm localize-lint trước khi release.");
+    }
+    const deno = findExecutable(process.platform === "win32" ? ["deno.exe", "deno.cmd"] : ["deno"]);
+    if (!deno) throw new Error("Cần Deno để đóng gói khóa học");
+    const exported = runCmd(deno, ["run", "-A", "--no-config", ".claude/skills/course-author/scripts/import-local.ts",
+      courseDir, "--export-bundle", ...(targetLocales
+        ? [targetLocales.length ? `--locales=${targetLocales.join(",")}` : "--no-locales"] : [])],
+      repoRoot, undefined, 10 * 60_000);
+    if (!exported.exitOk) throw new Error(exported.stderr || exported.stdout || "Không thể đóng gói khóa học");
+    const bytes = Uint8Array.from(fs.readFileSync(path.join(courseDir, "app-import.json")));
+    const receipt = JSON.parse(exported.stdout.trim().split(/\r?\n/).at(-1) ?? "{}");
+    if (receipt.sha256 !== createHash("sha256").update(bytes).digest("hex")) {
+      throw new Error("Gói import đã thay đổi sau khi export. Hãy chạy lại push.");
+    }
+    await pushCourseBundle(endpoint, token, bytes, targetLocales, (value) => console.log(JSON.stringify(value)));
+    return;
+  }
 
   if (cmd === "export-import") {
     const [slug, ...flags] = subArgs;
@@ -555,6 +591,7 @@ async function main(): Promise<void> {
   if (cmd === "localize") {
     let locales: string[] | undefined;
     let moduleId: string | undefined;
+    let phaseId: string | undefined;
     let maxReviewRounds = 2;
     let skipReview = false;
     let dryRun = false;
@@ -572,6 +609,9 @@ async function main(): Promise<void> {
         locales = nextVal ? nextVal.split(",").map((s) => s.trim()).filter(Boolean) : [];
       } else if (a.startsWith("--locales=")) {
         locales = a.slice("--locales=".length).split(",").map((s) => s.trim()).filter(Boolean);
+      } else if (a === "--phase") {
+        phaseId = subArgs[++i];
+        if (!phaseId || phaseId.startsWith("-")) throw new Error("Thiếu mã phase sau --phase");
       } else if (a === "--module") {
         if (i + 1 >= subArgs.length || subArgs[i + 1].startsWith("-")) {
           throw new Error("Thiếu mã module sau cờ --module");
@@ -619,7 +659,7 @@ async function main(): Promise<void> {
         force = true;
       } else if (a.startsWith("-")) {
         throw new Error(
-          `Cờ không hợp lệ cho lệnh localize: '${a}'. Chỉ hỗ trợ --locales, --module, --max-rounds, --timeout, --skip-review, --dry-run, --force`,
+          `Cờ không hợp lệ cho lệnh localize: '${a}'. Chỉ hỗ trợ --locales, --module, --phase, --max-rounds, --timeout, --skip-review, --dry-run, --force`,
         );
       } else {
         positionals.push(a);
@@ -628,13 +668,14 @@ async function main(): Promise<void> {
 
     if (positionals.length !== 1) {
       throw new Error(
-        "Dùng: localize <slug> [--locales vi,ja,...] [--module M1] [--max-rounds N] [--timeout S] [--skip-review] [--dry-run] [--force]",
+        "Dùng: localize <slug> [--locales vi,ja,...] [--module M1] [--phase <id>] [--max-rounds N] [--timeout S] [--skip-review] [--dry-run] [--force]",
       );
     }
     const [slug] = positionals;
     const out = await runLocalizeCourse(repoRoot, slug, {
       locales,
       moduleId,
+      phaseId,
       maxReviewRounds,
       skipReview,
       dryRun,
@@ -774,7 +815,22 @@ async function main(): Promise<void> {
 
   if (cmd === "plan") {
     const refreshCatalog = !subArgs.includes("--no-refresh");
-    const state = buildPlannerState(repoRoot, { refreshCatalog });
+    let remoteCatalog;
+    if (subArgs[0] === "--app-mcp") {
+      if (subArgs.length !== 2 || !subArgs[1]) throw new Error("Dùng: pnpm cm plan --app-mcp <url>");
+      const call = appMcpClient(subArgs[1], process.env.CORELIA_APP_MCP_TOKEN ?? "");
+      const courses = [];
+      let cursor: string | undefined;
+      do {
+        const batch = await call("app_list_course_catalog", { cursor, limit: 100 });
+        courses.push(...batch.courses);
+        if (batch.next_cursor && cursor && batch.next_cursor <= cursor) throw new Error("Cursor catalog không tiến");
+        cursor = batch.next_cursor ?? undefined;
+      } while (cursor);
+      remoteCatalog = { courses, source: new URL(subArgs[1]).origin, exported_at: new Date().toISOString() };
+      console.error(`Catalog App MCP: ${remoteCatalog.source} (${remoteCatalog.exported_at})`);
+    }
+    const state = buildPlannerState(repoRoot, { refreshCatalog, remoteCatalog });
     if (json) {
       console.log(JSON.stringify(state, null, 2));
       return;

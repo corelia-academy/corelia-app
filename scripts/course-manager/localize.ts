@@ -29,6 +29,7 @@ interface CurriculumLessonRef {
 
 interface CurriculumModuleRef {
   module_id?: string;
+  phase_id?: string;
   title?: string;
   description?: string;
   lessons?: CurriculumLessonRef[];
@@ -90,6 +91,7 @@ export interface LocalizeBundle {
 export interface LocalizeRunOptions {
   locales?: readonly string[];
   moduleId?: string;
+  phaseId?: string;
   maxReviewRounds?: number;
   skipReview?: boolean;
   dryRun?: boolean;
@@ -938,11 +940,12 @@ export async function runLocalizeCourse(
     };
   }
   const modules = Array.isArray(curriculum.modules) ? curriculum.modules : [];
-  const selectedModules = options.moduleId
-    ? modules.filter((m) => m.module_id === options.moduleId)
-    : modules;
-  if (options.moduleId && selectedModules.length === 0) {
-    throw new Error(`Không tìm thấy module '${options.moduleId}' trong curriculum.json`);
+  const selectedModules = modules.filter((module) =>
+    (!options.moduleId || module.module_id === options.moduleId) &&
+    (!options.phaseId || module.phase_id === options.phaseId)
+  );
+  if ((options.moduleId || options.phaseId) && selectedModules.length === 0) {
+    throw new Error("Không tìm thấy module hoặc phase đã chọn trong curriculum.json");
   }
 
   // Fail early when any lesson in scope lacks canonical source JSON

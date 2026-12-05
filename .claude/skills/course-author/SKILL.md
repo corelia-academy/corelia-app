@@ -1,6 +1,6 @@
 ---
 name: course-author
-description: Tạo một khóa học Corelia hoàn chỉnh (metadata, brief, research, curriculum, lesson, bài cuối khóa) bằng tiếng Việt, theo chuẩn learning-principles, ra file cục bộ sẵn để import lên Supabase staging. Dùng khi user yêu cầu tạo, soạn hoặc sinh khóa học mới cho Corelia.
+description: Tạo và duyệt khóa học Corelia cục bộ theo learning-principles, mặc định dùng tiếng Anh làm bản gốc. Dùng khi cần soạn khóa, kiểm tra bản dịch hoặc chuẩn bị nhập khóa qua Corelia App MCP.
 ---
 
 # Course author (Vai 2 — Self-Contained Generator)
@@ -225,6 +225,17 @@ Kết quả thật khác với kết quả mong đợi trong bài thì lesson kh
 
 ## Hoàn thành
 
+### Bản dịch và đích import
+
+- Kiểm tra provider bằng `pnpm cm providers` và profile hiệu lực bằng `pnpm cm profile show <slug>` trước khi giao bước sinh nội dung. Provider trên từng máy có thể khác cấu hình mặc định của repo.
+- Sau khi chốt nội dung, chạy `pnpm cm localize <slug>` và `pnpm cm localize-lint <slug>` cho khóa có ngôn ngữ đích. Dùng `pnpm cm localize <slug> --phase <id>` để dịch các module của một phase đã đủ bài. Khóa chỉ có ngôn ngữ gốc dùng `pnpm cm languages <slug> --targets none` theo yêu cầu.
+- Khi user yêu cầu đưa lên App, dùng kết nối App MCP của đúng môi trường và quyền admin. `pnpm cm push <slug> --app-mcp <url>` ghi draft. Thêm `--release` khi user yêu cầu phát hành khóa hoàn chỉnh. CLI đọc access token của admin từ `CORELIA_APP_MCP_TOKEN`. Dùng kết nối OAuth của MCP client nếu đang gọi tool trực tiếp.
+- Khi gọi tool trực tiếp, chạy `pnpm cm export-import <slug>`. Dùng SHA-256 và số byte mà lệnh in ra để gọi `app_prepare_course_import`. Gửi nguyên byte file đến upload URL bằng HTTP PUT với `Content-Type: application/json`, gọi `app_preview_course_import`, rồi dùng token trả về cho `app_commit_course_import`. Nếu chạy PowerShell, dùng `curl.exe --upload-file` hoặc `Invoke-WebRequest -Method Put -InFile`. Giữ upload URL trong phiên đang thao tác.
+- App MCP ghi ID nguồn vào `app-import-source-id.txt`; dữ liệu test trong Docker local dùng `course_id.txt`. Giữ ID nguồn khi bổ sung phase hoặc ngôn ngữ vào draft. Bản nhập chỉ bổ sung phase và bản dịch còn thiếu. Sửa nội dung đã nhập trong App Editor hoặc xử lý xung đột trước khi tiếp tục.
+- Để release từ MCP client, gọi `app_preview_course_release` với ID khóa và toàn bộ ngôn ngữ đích đã chốt. Sau khi xem preview, gọi `app_release_course` với cùng ID, ngôn ngữ và token. Nếu release lỗi sau khi import xong, dùng ID draft đã trả để chạy lại bước release. Khóa đã publish phải hoàn tất trước khi phát hành vì luồng import chỉ bổ sung draft.
+
+### Kiểm tra nội dung và import DB local
+
 Trước khi báo xong: chạy `node .claude/skills/course-author/scripts/lesson-lint.mjs .course-runs/<slug>` và `node .claude/skills/course-author/scripts/review-lint.mjs .course-runs/<slug>` trên toàn khóa, và `deno run -A --no-config scripts/studio/diagram-lint.ts lessons/<lesson_id>.json` cho mọi bài có sơ đồ.
 
 Điều kiện hoàn thành:
@@ -237,7 +248,7 @@ Báo user:
 - Các bước thực hành `not_run` và lý do
 - Các `open_questions` còn lại trong research
 
-Khi có handoff và khóa đủ điều kiện nhập ở trên, coordinator tự động thực hiện nhập vào Supabase local stack:
+Khi user chọn kiểm tra trên Supabase local và khóa đủ điều kiện nhập ở trên, coordinator thực hiện các bước sau:
 - Lấy `SERVICE_KEY` tự động từ lệnh `supabase status` của stack local (chỉ nhắm `127.0.0.1:54321`, không đọc từ file `.env`, tuyệt đối không in key ra log hay báo cáo).
 - Nếu stack local không chạy hoặc không lấy được key: không tự ý khởi động stack; DỪNG, báo cáo ghi rõ lệnh nhập thủ công để Human chạy.
 - Chạy script import: `deno run -A --no-config .claude/skills/course-author/scripts/import-local.ts .course-runs/<slug>`.

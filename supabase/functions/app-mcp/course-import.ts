@@ -218,6 +218,52 @@ export function registerCourseImport(server: McpServer, db: SupabaseClient, acto
     return result(committed);
   };
 
+  server.registerTool("app_list_course_catalog", {
+    description: "Read published courses from the project this App MCP server is connected to. Follow next_cursor until null.",
+    inputSchema: z.object({ cursor: z.string().max(200).optional(), limit: z.number().int().min(1).max(100).default(50) }),
+    annotations: { readOnlyHint: true },
+  }, async ({ cursor, limit }) => {
+    let query = db.from("courses")
+      .select("id,slug,title:data->>title,level:data->>level,i18n:data->i18n,goals:data->learning_outcomes,is_updating:data->is_updating,updated_at,modules:course_sections(id,title:data->>title,sort_order,lessons:course_lessons(id,title:data->>title,sort_order,published))")
+      .eq("published", true).is("archived_at", null).is("modules.lessons.archived_at", null)
+      .eq("modules.lessons.published", true)
+      .order("id").order("sort_order", { referencedTable: "modules" })
+      .order("sort_order", { referencedTable: "modules.lessons" }).limit(limit + 1);
+    if (cursor) query = query.gt("id", cursor);
+    const { data, error } = await query;
+    if (error) throw new Error(error.message);
+    const courses = data.slice(0, limit).map((course) => ({
+      ...course,
+      published_lessons: course.modules.flatMap((section) => section.lessons
+        .filter((lesson) => lesson.published)
+        .map((lesson) => ({
+          title: lesson.title ?? lesson.id, lesson_order: lesson.sort_order,
+          section_title: section.title ?? section.id, section_order: section.sort_order,
+        }))),
+    }));
+    return result({ endpoint: baseUrl, fetched_at: new Date().toISOString(), courses,
+      next_cursor: data.length > limit ? courses.at(-1)?.id : null });
+  });
+
+  const releaseInput = z.object({ course_id: z.string().uuid(), target_locales: z.array(locale).max(7) });
+  const release = async (courseId: string, locales: string[], token?: string) => {
+    const { data, error } = await db.rpc("app_course_release", {
+      p_actor: actor, p_source: courseId, p_locales: [...new Set(locales)].sort(), p_expected: token ?? null,
+    });
+    if (error) throw new Error(error.details ? `${error.message}: ${error.details}` : error.message);
+    return result(data);
+  };
+  server.registerTool("app_preview_course_release", {
+    description: "Check whether an imported draft is ready to publish in this project. Pass every requested translation locale from the local course configuration, or [] for a primary-language-only release.",
+    inputSchema: releaseInput,
+    annotations: { readOnlyHint: true },
+  }, ({ course_id, target_locales }) => release(course_id, target_locales));
+  server.registerTool("app_release_course", {
+    description: "Publish an import-managed draft after an explicit release request. Use the course ID, locales, and token from the release preview. Retrying an already published course reports its live state.",
+    inputSchema: releaseInput.extend({ preview_token: z.string().regex(/^[a-f0-9]{32}$/) }),
+    annotations: { idempotentHint: true },
+  }, ({ course_id, target_locales, preview_token }) => release(course_id, target_locales, preview_token));
+
   server.registerTool("app_prepare_course_import", {
     description: "Reserve a private upload for a pnpm cm course bundle. Upload the JSON file with PUT and Content-Type: application/json, then preview the import. The upload URL is short-lived and must be kept private.",
     inputSchema: z.object({ sha256: digestSchema, bytes: z.number().int().min(1).max(maxBytes) }),
@@ -243,7 +289,7 @@ export function registerCourseImport(server: McpServer, db: SupabaseClient, acto
   });
 
   server.registerTool("app_preview_course_import", {
-    description: "Validate an uploaded pnpm cm bundle and show the proposed draft import without editing course data.",
+    description: "Validate an uploaded pnpm cm bundle and show the proposed draft import without editing course data. Existing section and lesson translations are preserved. Edit those translations in the App editor.",
     inputSchema: z.object({ import_id: z.string().uuid() }),
     annotations: { readOnlyHint: true },
   }, ({ import_id }) => run(import_id));

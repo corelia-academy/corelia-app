@@ -62,7 +62,11 @@ export function takeCatalogSnapshot(repoRoot = ".", options = {}) {
   // Đọc file export tùy chọn từ DB nếu có
   let dbCourses = [];
   let exportMetadata = null;
-  if (fs.existsSync(exportFile)) {
+  if (options.remoteCatalog) {
+    const { courses, ...metadata } = options.remoteCatalog;
+    dbCourses = courses;
+    exportMetadata = metadata;
+  } else if (fs.existsSync(exportFile)) {
     try {
       const parsed = parseJsonFile(exportFile);
       dbCourses = Array.isArray(parsed) ? parsed : (parsed.courses ?? []);
@@ -80,7 +84,7 @@ export function takeCatalogSnapshot(repoRoot = ".", options = {}) {
   // W-13: Đọc file trạng thái export nếu có hoặc từ options
   const statusFile = path.join(coursePlanDir, ".catalog-export-status.json");
   let exportStatus = options.exportStatus || null;
-  if (!exportStatus && fs.existsSync(statusFile)) {
+  if (!options.remoteCatalog && !exportStatus && fs.existsSync(statusFile)) {
     try {
       const parsedStatus = JSON.parse(fs.readFileSync(statusFile, "utf8"));
       exportStatus = parsedStatus.status || null;

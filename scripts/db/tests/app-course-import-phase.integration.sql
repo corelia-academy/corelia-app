@@ -190,3 +190,91 @@ $$;
 
 SET CONSTRAINTS ALL IMMEDIATE;
 ROLLBACK;
+
+BEGIN;
+DO $$
+DECLARE
+  admin_id uuid := gen_random_uuid();
+  ordinary_id uuid := gen_random_uuid();
+  source_uuid uuid := gen_random_uuid();
+  preview jsonb;
+  committed jsonb;
+BEGIN
+  INSERT INTO auth.users (id, email) VALUES
+    (admin_id, 'release-admin@corelia.local'), (ordinary_id, 'release-learner@corelia.local');
+  UPDATE public.profiles SET role = 'admin' WHERE id = admin_id;
+  INSERT INTO public.courses (id,instructor_id,slug,published,data)
+  VALUES (source_uuid::text, admin_id, 'app-course-release-test', false,
+     '{"title":"Release test","is_updating":true,"i18n":{"primary_content_locale":"en","supported_locales":["en"]}}');
+  BEGIN
+    PERFORM public.app_course_release(admin_id, source_uuid, '{}');
+    RAISE EXCEPTION 'unmanaged draft accepted';
+  EXCEPTION WHEN raise_exception THEN
+    IF SQLERRM <> 'RELEASE_TARGET_NOT_MANAGED' THEN RAISE; END IF;
+  END;
+  INSERT INTO public.app_course_import_sources(source_id, course_id) VALUES (source_uuid, source_uuid::text);
+  INSERT INTO public.course_sections (id,course_id) VALUES ('S1',source_uuid::text);
+  INSERT INTO public.course_lessons (id,section_id,course_id,published) VALUES ('L1','S1',source_uuid::text,true);
+  BEGIN
+    PERFORM public.app_course_release(ordinary_id, source_uuid, '{}');
+    RAISE EXCEPTION 'non-admin accepted';
+  EXCEPTION WHEN insufficient_privilege THEN
+    IF SQLERRM <> 'ADMIN_REQUIRED' THEN RAISE; END IF;
+  END;
+  BEGIN
+    PERFORM public.app_course_release(admin_id, source_uuid, '{}');
+    RAISE EXCEPTION 'incomplete course accepted';
+  EXCEPTION WHEN raise_exception THEN
+    IF SQLERRM <> 'RELEASE_COURSE_INCOMPLETE' THEN RAISE; END IF;
+  END;
+  UPDATE public.courses SET data=jsonb_set(data,'{is_updating}','false') WHERE id=source_uuid::text;
+  BEGIN
+    PERFORM public.app_course_release(admin_id, source_uuid, '{}');
+    RAISE EXCEPTION 'draft without a final assignment passed release preview';
+  EXCEPTION WHEN raise_exception THEN
+    IF SQLERRM <> 'RELEASE_FINAL_ASSIGNMENT_REQUIRED' THEN RAISE; END IF;
+  END;
+  UPDATE public.courses SET data = data || '{
+    "final_assignment_title":"Build a working project",
+    "final_assignment_description":"Apply the course concepts.",
+    "final_assignment_instructions":"Submit the project repository.",
+    "final_assignment_fields":["github_url"]
+  }'::jsonb WHERE id = source_uuid::text;
+  preview := public.app_course_release(admin_id, source_uuid, '{}');
+  UPDATE public.courses SET data = jsonb_set(data, '{final_assignment_title}', '"\t  "')
+    WHERE id = source_uuid::text;
+  BEGIN
+    PERFORM public.app_course_release(admin_id, source_uuid, '{}', preview->>'preview_token');
+    RAISE EXCEPTION 'draft with a blank final assignment title passed release commit';
+  EXCEPTION WHEN raise_exception THEN
+    IF SQLERRM <> 'RELEASE_FINAL_ASSIGNMENT_REQUIRED' THEN RAISE; END IF;
+  END;
+  IF (SELECT published FROM public.courses WHERE id = source_uuid::text)
+    THEN RAISE EXCEPTION 'rejected release published the draft'; END IF;
+  UPDATE public.courses SET data = jsonb_set(data, '{final_assignment_title}', '"Build a working project"')
+    WHERE id = source_uuid::text;
+  BEGIN
+    PERFORM public.app_course_release(admin_id, source_uuid, '{vi}');
+    RAISE EXCEPTION 'missing translation accepted';
+  EXCEPTION WHEN raise_exception THEN
+    IF SQLERRM <> 'RELEASE_LOCALES_INCOMPLETE' THEN RAISE; END IF;
+  END;
+  preview := public.app_course_release(admin_id, source_uuid, '{}');
+  IF preview->>'state' <> 'preview' OR (SELECT published FROM public.courses WHERE id=source_uuid::text)
+    THEN RAISE EXCEPTION 'release preview changed course'; END IF;
+  UPDATE public.app_course_import_sources SET revision = revision + 1 WHERE source_id=source_uuid;
+  BEGIN
+    PERFORM public.app_course_release(admin_id, source_uuid, '{}', preview->>'preview_token');
+    RAISE EXCEPTION 'stale release preview accepted';
+  EXCEPTION WHEN raise_exception THEN
+    IF SQLERRM <> 'RELEASE_PREVIEW_STALE' THEN RAISE; END IF;
+  END;
+  preview := public.app_course_release(admin_id, source_uuid, '{}');
+  committed := public.app_course_release(admin_id, source_uuid, '{}', preview->>'preview_token');
+  IF committed->>'state' <> 'released' OR
+     (SELECT published FROM public.courses WHERE id = source_uuid::text) IS DISTINCT FROM true OR
+     (public.app_course_release(admin_id, source_uuid, '{}', preview->>'preview_token')->>'state') <> 'already_released'
+    THEN RAISE EXCEPTION 'release or retry failed'; END IF;
+END;
+$$;
+ROLLBACK;

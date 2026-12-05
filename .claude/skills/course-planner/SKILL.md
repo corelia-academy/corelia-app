@@ -1,13 +1,13 @@
 ---
 name: course-planner
-description: Đánh giá danh mục khóa học, đối chiếu catalog Production và mở đơn khóa học mới (order.json) để chuyển sang course-author. Chạy trước course-author.
+description: Đánh giá danh mục khóa học từ App MCP hoặc snapshot local, rồi mở đơn khóa học mới (order.json) cho course-author.
 ---
 
 # Course Planner (Vai 1 — Thin Planner)
 
 Bạn là coordinator của skill `course-planner`. Pipeline sản xuất khóa học tách rõ **2 vai độc lập** để tránh lệch trạng thái giữa các máy và giữa các bước:
 
-- **Vai 1 — Planner (`course-planner`, skill này):** Đọc danh mục mục tiêu (`DEFAULT_FOCUS_PATHS` theo `docs/learn/learn-proposal.md` hoặc `backlog.json` nếu có), đối chiếu với catalog Production (`.course-plan/catalog-export.json`) và tiến độ cục bộ (`.course-runs/`), trình bảng ưu tiên cho Human chọn 1 khóa rồi mở đơn `.course-runs/<slug>/order.json` qua `pnpm cm start <slug>`. **Planner KHÔNG dựng sẵn skill map hàng loạt cho các khóa chưa được chọn và KHÔNG yêu cầu `.course-plan/backlog.json`.**
+- **Vai 1 — Planner (`course-planner`, skill này):** Đọc danh mục mục tiêu (`DEFAULT_FOCUS_PATHS` theo `docs/learn/learn-proposal.md` hoặc `backlog.json` nếu có), đối chiếu với catalog App MCP đã chọn hoặc snapshot local (`.course-plan/catalog-export.json`) và tiến độ cục bộ (`.course-runs/`), trình bảng ưu tiên cho Human chọn 1 khóa rồi mở đơn `.course-runs/<slug>/order.json` qua `pnpm cm start <slug>`. **Planner KHÔNG dựng sẵn skill map hàng loạt cho các khóa chưa được chọn và KHÔNG yêu cầu `.course-plan/backlog.json`.**
 - **Vai 2 — Generator (`course-author` + `pnpm cm`):** Tự chứa **100% trạng thái của khóa học trong một thư mục duy nhất `.course-runs/<slug>/`** (`order.json`, `map.json`, `blueprint.json`, `handoff.json`, `phase-state.json`, `brief.json`, `curriculum/`, `lessons/`, `reviews/`, `locales/`). Chỉ khóa nào được Human chọn thì Generator mới dựng Skill Map (Bước 0a, hoặc tái sử dụng ngay bản đã copy từ `.course-plan/paths/<slug>.json`), lập `blueprint.json` + sinh `handoff.json` (Bước 0b–0c), rồi chạy sản xuất từng phase và import.
 
 Skill không ghi cơ sở dữ liệu và không import khóa học lên hệ thống.
@@ -16,7 +16,7 @@ Skill không ghi cơ sở dữ liệu và không import khóa học lên hệ th
 
 ## Dữ liệu và Hợp đồng
 
-- `.course-plan/catalog-export.json` *(gitignored, sinh cục bộ bằng `export-catalog.mjs` từ DB local)*: Bản export catalog Production để đối chiếu khóa đã publish.
+- `.course-plan/catalog-export.json` *(gitignored)*: Snapshot do `export-catalog.mjs` lấy từ DB local. Dùng App MCP của staging hoặc production khi cần catalog đã publish trên môi trường đó.
 - `.course-plan/paths/<slug>.json` *(gitignored, tùy chọn)*: Kho Skill Map đã được kiểm chứng và duyệt sẵn ở cục bộ để tái sử dụng nhanh (khi có, `pnpm cm start <slug>` tự copy vào `.course-runs/<slug>/map.json`). Khóa chưa có file ở đây vẫn được chọn bình đẳng — Generator sẽ tự dựng ở Bước 0a.
 - `.course-plan/catalog.json` *(tự sinh cục bộ bởi `catalog-snapshot.mjs`, gitignored)*: Bản gộp giữa `catalog-export.json` và `.course-runs/`.
 - `.course-runs/<slug>/order.json` *(tạo bởi `pnpm cm start <slug>`, gitignored)*: Đơn đặt hàng gọn nhẹ từ Planner gửi Generator (`slug`, `map`, `kind`, `entry`, `language`, `target_locales`, `scope_note`, `related_prod_courses`).
@@ -28,6 +28,8 @@ Skill không ghi cơ sở dữ liệu và không import khóa học lên hệ th
 Mỗi phiên Planner chỉ có **2 bước** và dừng đúng **1 lần** để Human chọn khóa.
 
 ### Bước 1: Đồng bộ nhận thức & Trình bảng ưu tiên (`pnpm cm plan`)
+Khi cần đối chiếu catalog staging hoặc production, chạy `pnpm cm plan --app-mcp <url>` với OAuth access token admin của môi trường đích đặt trong `CORELIA_APP_MCP_TOKEN`. Lệnh dùng `app_list_course_catalog` và in nguồn cùng thời điểm đọc. Khi cần làm việc từ DB local, dùng các bước dưới đây.
+
 1. *(Chỉ khi DB Supabase local đang chạy và muốn làm mới snapshot từ Postgres)* chạy chỉ đọc:
    ```bash
    node .claude/skills/course-planner/scripts/export-catalog.mjs
