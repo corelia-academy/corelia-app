@@ -1,3 +1,6 @@
+// TODO(legacy-account-cleanup): File giao diện Account cũ, không còn dùng — xóa hẳn ở Lượt B.
+export {};
+/*
 import { PROFILE_NAME_MAX_LENGTH } from "@/lib/profileName";
 import { useTranslation } from "react-i18next";
 import { Link } from "react-router";
@@ -225,3 +228,4 @@ export function ProfileSection(props: {
     </form>
   );
 }
+*/

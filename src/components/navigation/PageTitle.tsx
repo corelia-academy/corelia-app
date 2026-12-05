@@ -54,10 +54,11 @@ export type PageTitleKey =
   | "jobDetail"
   | "search"
   | "publicProfile"
-  | "accountProfile"
+  // TODO(legacy-account-cleanup): Xóa ở Lượt B
+  // | "accountProfile"
   | "accountCv"
   | "accountSettings"
-  | "accountProjects"
+  // | "accountProjects"
   | "instructorProfile"
   | "users"
   | "instructors"
@@ -159,12 +160,13 @@ export const PAGE_TITLE_ROUTES: PageTitleRoute[] = [
   { path: "/jobs/:slug", handle: "jobDetail" },
   { path: "/search", handle: "search" },
   { path: "/u/:handle/*", handle: "publicProfile" },
-  { path: "/account/profile", handle: "accountProfile" },
+  // TODO(legacy-account): Các route cũ đã redirect sang settings/projects/instructor.
+  // { path: "/account/profile", handle: "accountProfile" },
   { path: "/account/cv", handle: "accountCv" },
   { path: "/account/settings", handle: "accountSettings" },
-  { path: "/account/projects", handle: "accountProjects" },
-  { path: "/account/instructor", handle: "instructorProfile" },
-  { path: "/account", handle: "accountProfile" },
+  // { path: "/account/projects", handle: "accountProjects" },
+  // { path: "/account/instructor", handle: "instructorProfile" },
+  // { path: "/account", handle: "accountProfile" },
   { path: "/admin", handle: "users" },
   { path: "/admin/instructors", handle: "instructors" },
   { path: "/admin/instructors/:id", handle: "instructorReview" },

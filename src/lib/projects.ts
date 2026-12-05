@@ -6,7 +6,8 @@ import { listContests } from "@/lib/hackathons";
 import type { ContestLinkedShowcaseProject, Project, ProjectSourceType, ProjectLocales } from "@/types/projects";
 import type { Locale } from "@/types/database";
 import type { EntityI18nConfig } from "@/types/entityLocales";
-import type { MyProjectEntry } from "@/lib/projectCollaboration";
+// TODO(legacy-account-cleanup): Xóa ở Lượt B
+// import type { MyProjectEntry } from "@/lib/projectCollaboration";
 import type { Course } from "@/types/courses";
 import type { Contest } from "@/types/hackathons";
 import { saveProject, saveProjectI18n, saveProjectLocale } from "@/lib/projectSubmission";
@@ -843,6 +844,7 @@ export async function listMyProjects(uiLocale?: string | null): Promise<Project[
   return localizeProjects(list, uiLocale);
 }
 
+/* TODO(legacy-account-cleanup): Xóa hẳn listMyProjectsForAccount ở Lượt B (chỉ dùng cho AccountProjectsRoute cũ)
 export async function listMyProjectsForAccount(uiLocale?: string | null): Promise<MyProjectEntry[]> {
   const {
     data: { user },
@@ -951,3 +953,4 @@ export async function listMyProjectsForAccount(uiLocale?: string | null): Promis
     };
   });
 }
+*/

@@ -37,4 +37,24 @@ describe("Markdown variants", () => {
     expect(html).not.toContain("<div");
     expect(html).not.toContain("<p");
   });
+
+  it("renders the bio variant with safe formatting and excludes headings or images", () => {
+    const html = renderToStaticMarkup(
+      <Markdown
+        variant="bio"
+        content={"# Heading\n\n**Lead** mentor at [Corelia](https://corelia.dev)\n\n- Rust\n- Web3\n\n> Ship daily\n\n![x](https://example.com/a.png)\n<script>alert(1)</script>"}
+      />,
+    );
+    expect(html).toContain("leading-relaxed");
+    expect(html).toContain("<strong>Lead</strong>");
+    expect(html).toContain('href="https://corelia.dev"');
+    expect(html).toContain('target="_blank"');
+    expect(html).toContain('rel="noopener noreferrer"');
+    expect(html).toContain("<ul");
+    expect(html).toContain("<li>Rust</li>");
+    expect(html).toContain("<blockquote");
+    expect(html).not.toContain("<h1");
+    expect(html).not.toContain("<img");
+    expect(html).not.toContain("<script");
+  });
 });

@@ -22,16 +22,17 @@ export type ProjectCollaboratorRow = {
   added_at: string;
 };
 
-export type MyProjectAccess = {
-  is_owner: boolean;
-  collaborator_role: string | null;
-  show_in_portfolio: boolean | null;
-};
-
-export type MyProjectEntry = {
-  project: Project;
-  access: MyProjectAccess;
-};
+// TODO(legacy-account-cleanup): Xóa ở Lượt B (chỉ dùng cho AccountProjectsRoute cũ)
+// export type MyProjectAccess = {
+//   is_owner: boolean;
+//   collaborator_role: string | null;
+//   show_in_portfolio: boolean | null;
+// };
+//
+// export type MyProjectEntry = {
+//   project: Project;
+//   access: MyProjectAccess;
+// };
 
 export async function fetchHackathonProjectForOwnerSubmission(
   hackathonId: string,
@@ -283,13 +284,14 @@ export async function leaveProject(projectId: string): Promise<void> {
   if (error) throw new Error(error.message);
 }
 
-export async function setMyProjectCollaborationVisibility(
-  projectId: string,
-  showInPortfolio: boolean,
-): Promise<void> {
-  const { error } = await supabase.rpc("set_my_project_collaboration_visibility", {
-    p_project_id: projectId,
-    p_show_in_portfolio: showInPortfolio,
-  });
-  if (error) throw new Error(error.message);
-}
+// TODO(legacy-account-cleanup): Xóa ở Lượt B (chỉ dùng cho AccountProjectsRoute cũ)
+// export async function setMyProjectCollaborationVisibility(
+//   projectId: string,
+//   showInPortfolio: boolean,
+// ): Promise<void> {
+//   const { error } = await supabase.rpc("set_my_project_collaboration_visibility", {
+//     p_project_id: projectId,
+//     p_show_in_portfolio: showInPortfolio,
+//   });
+//   if (error) throw new Error(error.message);
+// }

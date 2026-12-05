@@ -70,7 +70,7 @@ export const ENABLED_CODE_LANGUAGES = CODE_LANGUAGE_ADAPTERS
   .filter((language): language is EnabledCodeLanguageAdapter => language.status === "enabled")
   .map((language) => language.id);
 export const PREPARED_CODE_LANGUAGES = CODE_LANGUAGE_ADAPTERS
-  .filter((language) => language.status === "prepared")
+  .filter((language: CodeLanguageDefinition) => language.status === "prepared")
   .map((language) => language.id) as PreparedCodeLanguage[];
 
 export function getCodeLanguageAdapter(value: unknown): CodeLanguageAdapter | undefined {

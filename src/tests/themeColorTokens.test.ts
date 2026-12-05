@@ -104,6 +104,9 @@ describe("semantic theme color tokens", () => {
       ["input-code-line-highlight", "var(--neutral-200)", "var(--neutral-800)"],
       ["input-code-error-line", "color-mix(in srgb, var(--error-500) 20%, transparent)", "color-mix(in srgb, var(--error-400) 20%, transparent)"],
       ["input-code-focus-ring", "var(--blue-700)", "var(--blue-400)"],
+      ["warning-soft", "var(--warning-100)", "color-mix(in srgb, var(--warning-300) 14%, transparent)"],
+      ["warning-soft-border", "var(--warning-200)", "color-mix(in srgb, var(--warning-300) 34%, transparent)"],
+      ["warning-soft-foreground", "var(--warning-600)", "var(--warning-300)"],
     ] as const
 
     for (const [name, lightValue, darkValue] of roles) {

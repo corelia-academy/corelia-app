@@ -4,7 +4,9 @@ import { PublicCourseCard } from "@/components/courses/PublicCourseCard";
 import { createMockParticipantPreview } from "@/components/participants/participantPreview";
 import { useTranslation } from "react-i18next";
 
+import { SectionHeader } from "@/components/SectionHeader";
 import { Skeleton } from "@/components/ui/skeleton";
+import { coursesCatalogLessonCountsQueryOptions } from "@/features/courses/courseQueries";
 import { publicInstructorCoursesQueryOptions } from "@/features/profiles/publicProfileQueries";
 import type { PublicProfile } from "@/types/database";
 
@@ -19,6 +21,9 @@ export function UserProfileCoursesSection({
   const canShow = profile.role === "instructor";
   const query = useQuery(publicInstructorCoursesQueryOptions(profile.id, canShow, i18n.language));
   const courses = query.data ?? EMPTY_COURSES;
+  const courseIds = useMemo(() => courses.map((course) => course.id), [courses]);
+  const lessonCountsQuery = useQuery(coursesCatalogLessonCountsQueryOptions(courseIds));
+  const lessonCounts = lessonCountsQuery.data;
   const participantPreviewByCourse = useMemo(
     () => new Map(courses.map((course) => [
       course.id,
@@ -31,81 +36,56 @@ export function UserProfileCoursesSection({
 
   if (!canShow) {
     return (
-      <section className="space-y-3">
-        <div className="flex items-center gap-2">
-          <h2 className="text-heading-small font-display text-foreground">
-            {t("userProfile.tabs.courses")}
-          </h2>
-        </div>
-        <div className="rounded-2xl border border-dashed border-border-subtle bg-surface-base p-6 text-sm text-foreground-muted shadow-card">
+      <section aria-label={t("userProfile.tabs.courses")} className="flex flex-col gap-4">
+        <SectionHeader title={t("userProfile.tabs.courses")} />
+        <p className="text-sm text-foreground-muted">
           {t("userProfile.courses.privateByDefault")}
-        </div>
+        </p>
       </section>
     );
   }
 
   if (loading) {
     return (
-      <section className="space-y-3">
-        <div className="flex items-center gap-2">
-          <h2 className="text-heading-small font-display text-foreground">
-            {t("userProfile.tabs.courses")}
-          </h2>
+      <section aria-label={t("userProfile.tabs.courses")} className="flex flex-col gap-4">
+        <SectionHeader title={t("userProfile.tabs.courses")} />
+        <div className="grid gap-6 sm:grid-cols-2">
+          <Skeleton className="h-64 w-full rounded-xl" />
+          <Skeleton className="h-64 w-full rounded-xl" />
         </div>
-        <Skeleton className="h-20 w-full rounded-2xl" />
-        <Skeleton className="h-20 w-full rounded-2xl" />
       </section>
     );
   }
 
   if (error) {
     return (
-      <section className="space-y-3">
-        <div className="flex items-center gap-2">
-          <h2 className="text-heading-small font-display text-foreground">
-            {t("userProfile.tabs.courses")}
-          </h2>
-        </div>
-        <div className="rounded-2xl border border-border-subtle bg-surface-base p-4 text-sm text-foreground-muted shadow-card sm:p-6">
-          {error}
-        </div>
+      <section aria-label={t("userProfile.tabs.courses")} className="flex flex-col gap-4">
+        <SectionHeader title={t("userProfile.tabs.courses")} />
+        <p className="text-sm text-foreground-muted">{error}</p>
       </section>
     );
   }
 
   if (courses.length === 0) {
     return (
-      <section className="space-y-3">
-        <div className="flex items-center gap-2">
-          <h2 className="text-heading-small font-display text-foreground">
-            {t("userProfile.tabs.courses")}
-          </h2>
-        </div>
-        <div className="rounded-2xl border border-dashed border-border-subtle bg-surface-base p-6 text-sm text-foreground-muted shadow-card">
-          {t("userProfile.courses.empty")}
-        </div>
+      <section aria-label={t("userProfile.tabs.courses")} className="flex flex-col gap-4">
+        <SectionHeader title={t("userProfile.tabs.courses")} />
+        <p className="text-sm text-foreground-muted">{t("userProfile.courses.empty")}</p>
       </section>
     );
   }
 
   return (
-    <section className="space-y-3">
-      <div className="flex items-center justify-between gap-3">
-        <div className="flex items-center gap-2">
-          <h2 className="text-heading-small font-display text-foreground">
-            {t("userProfile.tabs.courses")}
-          </h2>
-        </div>
-        <span className="rounded-full border border-border-subtle bg-surface-raised px-2.5 py-1 text-xs font-medium tabular-nums text-foreground-muted">
-          {courses.length}
-        </span>
-      </div>
+    <section aria-label={t("userProfile.tabs.courses")} className="flex flex-col gap-4">
+      <SectionHeader title={t("userProfile.tabs.courses")} />
 
-      <div className="grid gap-3 sm:grid-cols-2">
+      <div className="grid gap-6 sm:grid-cols-2">
         {courses.map((c) => (
           <PublicCourseCard
             key={c.id}
             course={c}
+            variant="catalog"
+            lessonCount={lessonCounts?.get(c.id)}
             participantPreview={participantPreviewByCourse.get(c.id)!}
           />
         ))}

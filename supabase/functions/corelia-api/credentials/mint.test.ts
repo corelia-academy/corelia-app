@@ -12,7 +12,7 @@ vi.mock("./settings.ts", () => ({
   openCampusApiKey: () => "test-key",
 }));
 
-function makeDb(postMintFailed = false, courseUpdating = false) {
+function makeDb(postMintFailed = false, courseUpdating = false, username: string | null = "terran") {
   const issuance = {
     id: "issuance-1",
     template_id: "template-1",
@@ -54,7 +54,7 @@ function makeDb(postMintFailed = false, courseUpdating = false) {
       };
       if (table === "profiles") return {
         select: () => ({ eq: () => ({ maybeSingle: async () => ({
-          data: { username: "terran", email: "terran@example.com", full_name: "Terran", ocid: "corelia.edu", ocid_eth_address: null },
+          data: { username, email: "terran@example.com", full_name: "Terran", ocid: "corelia.edu", ocid_eth_address: null },
           error: null,
         }) }) }),
       };
@@ -110,6 +110,21 @@ describe("mintCredentialOnce post-mint handling", () => {
     expect(mail.send).toHaveBeenCalledTimes(1);
     expect(mail.send.mock.calls[0][0].context).toEqual({ type: "oc_issuance", id: issuance.id });
     expect(mail.send.mock.calls[0][0].html).toContain("id.opencampus.xyz");
+  });
+
+  it.each([
+    ["terran", "https://app.corelia.academy/u/terran"],
+    [null, "https://app.corelia.academy/account/settings"],
+  ])("sends the profile link for username %s", async (username, profileUrl) => {
+    const { db, issuance } = makeDb(false, false, username);
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      text: async () => JSON.stringify({ vc: { id: "urn:uuid:00000000-0000-0000-0000-000000003039" } }),
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    await mintCredentialOnce(db, issuance.id);
+    expect(fetchMock.mock.calls[0][1].body).toContain(`"profileUrl":"${profileUrl}"`);
   });
 
   it("reconciles an already minted row without posting to Open Campus again", async () => {

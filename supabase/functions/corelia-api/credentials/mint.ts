@@ -363,7 +363,7 @@ export async function mintCredentialOnce(db: SupabaseClient, issuanceId: string)
       getMintEndpoint(db, network),
     ]);
 
-    const profilePath = username ? `/u/${encodeURIComponent(username)}` : `/account`;
+    const profilePath = username ? `/u/${encodeURIComponent(username)}` : `/account/settings`;
     const profileUrl = `${baseUrl}${profilePath}`;
 
     // OCA credential art is always the generic template image — never a

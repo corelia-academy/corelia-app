@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Navigate } from "react-router";
+// TODO(legacy-account-cleanup): Xóa ở Lượt B
+// import { Navigate } from "react-router";
 import { GithubLogo } from "@phosphor-icons/react";
 import {
   Building2,
@@ -18,7 +19,8 @@ import {
   Instagram,
 } from "lucide-react";
 import { useAuth } from "@/stores/authStore";
-import { RouteSkeleton } from "@/components/loading/RouteSkeleton";
+// TODO(legacy-account-cleanup): Xóa ở Lượt B
+// import { RouteSkeleton } from "@/components/loading/RouteSkeleton";
 import { updateProfileForUser } from "@/lib/profile";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -54,11 +56,17 @@ function InstructorProfileSection() {
   const { t } = useTranslation("account");
   const { user, profile, refreshProfile } = useAuth();
   const [headline, setHeadline] = useState(profile?.instructor_headline ?? "");
-  const [bio, setBio] = useState(profile?.instructor_bio ?? "");
+  const [bio, setBio] = useState(
+    profile?.instructor_bio?.trim() ? profile.instructor_bio : (profile?.bio ?? ""),
+  );
   const [organization, setOrganization] = useState(
     profile?.instructor_organization ?? "",
   );
-  const [website, setWebsite] = useState(profile?.instructor_website ?? "");
+  const [website, setWebsite] = useState(
+    profile?.instructor_website?.trim() ? profile.instructor_website : (profile?.website ?? ""),
+  );
+  // Giá trị đang lưu, dùng để biết người dùng có thật sự sửa bio/website không
+  const [saved, setSaved] = useState({ bio, website });
   const [socialLinks, setSocialLinks] = useState<InstructorSocialLink[]>(
     profile?.instructor_social_links ?? [],
   );
@@ -118,13 +126,18 @@ function InstructorProfileSection() {
     setSaving(true);
     try {
       if (!user) return;
+      const trimmedBio = bio.trim() || null;
+      const trimmedWebsite = website.trim() || null;
+      const saveBio = bio.trim() !== saved.bio.trim();
+      const saveWebsite = website.trim() !== saved.website.trim();
       await updateProfileForUser(user, {
-        instructor_headline: headline || null,
-        instructor_bio: bio || null,
-        instructor_organization: organization || null,
-        instructor_website: website || null,
+        ...(saveBio ? { bio: trimmedBio, instructor_bio: trimmedBio } : {}),
+        ...(saveWebsite ? { website: trimmedWebsite, instructor_website: trimmedWebsite } : {}),
+        instructor_headline: headline.trim() || null,
+        instructor_organization: organization.trim() || null,
         instructor_social_links: socialLinks.length > 0 ? socialLinks : null,
       });
+      setSaved({ bio, website });
       await refreshProfile(user);
       setSuccess(t("instructorProfile.success.updated"));
     } catch (err) {
@@ -407,17 +420,18 @@ function InstructorProfileSection() {
   );
 }
 
-export function AccountInstructorProfileRoute() {
-  const { profile, profileLoading } = useAuth();
-  // Hard reload: wait for the profile before deciding, or instructors get bounced to /account.
-  if (profileLoading) {
-    return <RouteSkeleton variant="form" bare />;
-  }
-  if (profile?.role !== "instructor") {
-    return <Navigate to="/account" replace />;
-  }
-  return <InstructorProfileSection key={profile.id} />;
-}
+// TODO(legacy-account-cleanup): Xóa hẳn ở Lượt B (chỉ giữ InstructorWorkspaceProfileRoute cho /instructor/profile)
+// export function AccountInstructorProfileRoute() {
+//   const { profile, profileLoading } = useAuth();
+//   // Hard reload: wait for the profile before deciding, or instructors get bounced to /account.
+//   if (profileLoading) {
+//     return <RouteSkeleton variant="form" bare />;
+//   }
+//   if (profile?.role !== "instructor") {
+//     return <Navigate to="/account" replace />;
+//   }
+//   return <InstructorProfileSection key={profile.id} />;
+// }
 
 export function InstructorWorkspaceProfileRoute() {
   return (

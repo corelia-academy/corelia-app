@@ -27,6 +27,16 @@ export function readableProfileText(value: string | null | undefined): string | 
   return /[\p{L}\p{N}]/u.test(next) ? next : null;
 }
 
+/** Giữ nguyên khoảng trắng (Markdown cần thụt đầu dòng) và ký tự nối emoji; chỉ loại ký tự ẩn khác. */
+export function readableProfileMarkdown(value: string | null | undefined): string | null {
+  const next = value
+    ?.replace(/\r\n?/g, "\n")
+    .replace(/[\p{Cc}\p{Cf}]/gu, (ch) => ("\n\t\u200C\u200D".includes(ch) ? ch : ""))
+    .trim();
+  if (!next) return null;
+  return /[\p{L}\p{N}]/u.test(next) ? next : null;
+}
+
 export function profileTitle(p: PublicProfile): string {
   return (
     readableProfileText(p.full_name) ||
@@ -51,4 +61,60 @@ export function isValidHttpUrl(value: string): boolean {
   } catch {
     return false;
   }
+}
+
+/**
+ * Chuẩn hóa URL về khóa so sánh nhất quán (canonical URL key):
+ * - Trim khoảng trắng hai đầu.
+ * - Với `http:` / `https:`: lowercase scheme & host, lược default port (`:80`/`:443`),
+ *   chuẩn hóa dot-segments (qua WHATWG `URL`) và bỏ dấu `/` thừa ở cuối pathname.
+ * - Giữ nguyên hoa/thường của `pathname`, `search`, `hash` để không báo trùng nhầm
+ *   link rút gọn hoặc query param phân biệt hoa/thường.
+ * - Fallback giữ nguyên chuỗi đã `trim()` nếu chuỗi chưa phải HTTP(S) URL hoàn chỉnh.
+ */
+export function normalizeProfileUrlKey(value: string): string {
+  const trimmed = value.trim();
+  if (!trimmed) return "";
+  try {
+    const url = new URL(trimmed);
+    if (url.protocol !== "http:" && url.protocol !== "https:") {
+      return trimmed;
+    }
+    const pathname = url.pathname.replace(/\/+$/, "");
+    return `${url.protocol}//${url.host}${pathname}${url.search}${url.hash}`;
+  } catch {
+    return trimmed;
+  }
+}
+
+export type DuplicateLinkSlotState = {
+  /** Số thứ tự hiển thị (1-based) của chính ô này trong danh sách link. */
+  slotNumber: number;
+  /** `null` nếu là ô đầu tiên trong nhóm trùng (#1); là số thứ tự ô đầu tiên nếu là ô trùng phía sau. */
+  duplicateOf: number | null;
+};
+
+/** Tìm các ô link không rỗng có cùng URL sau khi chuẩn hóa (canonical key) để hiển thị nhãn UX trong EditProfileModal. */
+export function findDuplicateLinkSlots(
+  slots: ReadonlyArray<{ id: string; url: string }>,
+): Map<string, DuplicateLinkSlotState> {
+  const byUrl = new Map<string, Array<{ id: string; slotNumber: number }>>();
+  slots.forEach((slot, index) => {
+    const key = normalizeProfileUrlKey(slot.url);
+    if (!key) return;
+    const group = byUrl.get(key) ?? [];
+    group.push({ id: slot.id, slotNumber: index + 1 });
+    byUrl.set(key, group);
+  });
+
+  const duplicates = new Map<string, DuplicateLinkSlotState>();
+  for (const group of byUrl.values()) {
+    if (group.length < 2) continue;
+    const first = group[0];
+    duplicates.set(first.id, { slotNumber: first.slotNumber, duplicateOf: null });
+    for (const item of group.slice(1)) {
+      duplicates.set(item.id, { slotNumber: item.slotNumber, duplicateOf: first.slotNumber });
+    }
+  }
+  return duplicates;
 }

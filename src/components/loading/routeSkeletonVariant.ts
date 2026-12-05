@@ -12,7 +12,13 @@ export function routeSkeletonVariantForPath(pathname: string): RouteSkeletonVari
   ) return "form";
   if (/^\/admin\/instructors\/[^/]+$/.test(path)) return "detail";
   if (path.startsWith("/admin") || path.startsWith("/instructor/")) return "table";
-  if (path.startsWith("/account") || /^\/projects\/(new|[^/]+\/edit)$/.test(path)) return "form";
+  // TODO(legacy-account-cleanup): Xóa dòng cũ ở Lượt B
+  // if (path.startsWith("/account") || /^\/projects\/(new|[^/]+\/edit)$/.test(path)) return "form";
+  if (
+    path === "/account/settings" ||
+    path === "/account/cv" ||
+    /^\/projects\/(new|[^/]+\/edit)$/.test(path)
+  ) return "form";
   if (/^\/(courses|instructors|projects|hackathons)\/[^/]+/.test(path)) return "detail";
   return "list";
 }

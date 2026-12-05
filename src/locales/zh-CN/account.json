@@ -257,7 +257,7 @@
     "bio": {
       "label": "个人简介",
       "placeholder": "简短介绍一下您自己…",
-      "hint": "将显示在您的公开资料中。"
+      "hint": "将显示在您的公开资料中。支持 Markdown。"
     },
     "website": {
       "label": "网站",
@@ -323,7 +323,7 @@
     "cards": {
       "originLabel": "讲师类型",
       "organizationLabel": "所属机构",
-      "headlineLabel": "头衔",
+      "headlineLabel": "头衔 / 专长",
       "websiteLabel": "网站 / 作品集"
     },
     "tips": {
@@ -350,7 +350,7 @@
         "placeholder": "例如 Corelia、ABC 公司、XYZ 大学…"
       },
       "headline": {
-        "label": "头衔",
+        "label": "头衔 / 专长",
         "placeholder": "例如 高级前端工程师、数据分析导师…"
       },
       "bio": {

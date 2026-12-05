@@ -256,7 +256,9 @@
       "share": "プロフィールを共有",
       "shareCopied": "プロフィールのリンクをコピーしました。",
       "shareCopyFailed": "リンクをコピーできませんでした。",
-      "editAvatar": "アバターを編集"
+      "editAvatar": "アバターを編集",
+      "showMoreBio": "もっと見る",
+      "hideBio": "閉じる"
     },
     "cover": {
       "add": "カバー画像を追加"
@@ -267,6 +269,8 @@
       "linkLinkedin": "LinkedInのリンク",
       "linkOther": "その他のリンク",
       "addLink": "リンクを追加",
+      "duplicateLink": "重複 #{{index}}",
+      "duplicateLinkTitle": "リンク #{{index}} と重複しています — プロフィールには1回のみ表示されます",
       "subtitle": "プロフィールに表示される情報を変更します",
       "cancel": "キャンセル",
       "confirm": "確認",

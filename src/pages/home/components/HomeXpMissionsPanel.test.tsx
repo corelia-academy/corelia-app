@@ -175,12 +175,12 @@ describe("HomeXpMissionsPanel navigation", () => {
     ["githubConnected", "connected-github"],
     ["ethereumWallet", "connected-ethereum"],
     ["solanaWallet", "connected-solana"],
-  ] as const)("opens the account profile and asks to scroll for %s", async (id, scrollTo) => {
+  ] as const)("opens account settings and asks to scroll for %s", async (id, scrollTo) => {
     const container = await renderPanel();
 
-    expect(linkFor(container, id)?.getAttribute("href")).toBe("/account/profile");
+    expect(linkFor(container, id)?.getAttribute("href")).toBe("/account/settings");
     expect(await clickAndReadLocation(container, id)).toEqual({
-      path: "/account/profile",
+      path: "/account/settings",
       state: { scrollTo },
     });
   });
@@ -198,7 +198,7 @@ describe("HomeXpMissionsPanel navigation", () => {
     const container = await renderPanel();
 
     expect(await clickAndReadLocation(container, "githubConnected")).toEqual({
-      path: "/account/profile",
+      path: "/account/settings",
       state: { scrollTo: "connected-github" },
     });
   });

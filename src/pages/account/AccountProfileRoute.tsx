@@ -1,3 +1,6 @@
+// TODO(legacy-account-cleanup): File giao diện Account cũ, không còn dùng — xóa hẳn ở Lượt B.
+export {};
+/*
 import { useState, useEffect, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import { UserCircle } from "lucide-react";
@@ -231,10 +234,11 @@ export function AccountProfileRoute() {
         onSubmit={onSubmitProfile}
       />
 
-      {/* Khối XP Activity đã chuyển sang tab Activity trên hồ sơ công khai */}
+      // Khối XP Activity đã chuyển sang tab Activity trên hồ sơ công khai
       <ConnectedAccountsCard />
       <ConnectOCIDCard />
       <ChangePasswordCard user={user} />
     </div>
   );
 }
+*/

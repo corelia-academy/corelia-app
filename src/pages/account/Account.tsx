@@ -1,3 +1,6 @@
+// TODO(legacy-account-cleanup): File giao diện Account cũ, không còn dùng — xóa hẳn ở Lượt B.
+export {};
+/*
 import { NavLink, Outlet, useLocation } from "react-router";
 import { useAuth } from "@/stores/authStore";
 import { cn } from "@/lib/utils";
@@ -148,3 +151,4 @@ export default function Account() {
     </div>
   );
 }
+*/
