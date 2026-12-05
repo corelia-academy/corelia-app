@@ -137,6 +137,23 @@ function storagePath(actor: string, importId: string): string {
   return `${actor}/${importId}.json`;
 }
 
+async function missingAssets(db: SupabaseClient, bucket: Asset["bucket"], folder: string, assets: Asset[]) {
+  const pending = new Map(assets.filter((asset) => asset.bucket === bucket)
+    .map((asset) => [asset.path.slice(folder.length + 1), asset]));
+  const pageSize = 100;
+  for (let offset = 0; pending.size > 0; offset += pageSize) {
+    const { data, error } = await db.storage.from(bucket).list(folder, {
+      limit: pageSize, offset, sortBy: { column: "name", order: "asc" },
+    });
+    if (error || !data) throw new Error(`IMPORT_ASSET_LOOKUP_FAILED: ${bucket}/${folder}: ${error?.message ?? "no result"}`);
+    for (const file of data) {
+      if (file.id) pending.delete(file.name);
+    }
+    if (data.length < pageSize) break;
+  }
+  return [...pending.values()];
+}
+
 export function registerCourseImport(server: McpServer, db: SupabaseClient, actor: string) {
   const storage = db.storage.from(bucket);
   const baseUrl = (Deno.env.get("APP_MCP_PUBLIC_SUPABASE_URL") ?? Deno.env.get("SUPABASE_URL") ?? "").replace(/\/$/, "");
@@ -173,15 +190,27 @@ export function registerCourseImport(server: McpServer, db: SupabaseClient, acto
     if (!previewToken || preview.state === "imported") return result(preview);
     if (preview.preview_token !== previewToken) throw new Error("IMPORT_PREVIEW_STALE");
 
-    for (let offset = 0; offset < assets.length; offset += 4) {
-      await Promise.all(assets.slice(offset, offset + 4).map(async (asset) => {
-        const upload = await db.storage.from(asset.bucket).upload(asset.path, asset.bytes, {
+    const folder = `course-thumbnails/${payload.source_id}`;
+    const missing = (await Promise.all([
+      missingAssets(db, "cdn", folder, assets),
+      missingAssets(db, "app", `${folder}/lessons`, assets),
+    ])).flat();
+    for (let offset = 0; offset < missing.length; offset += 4) {
+      const uploads = await Promise.allSettled(missing.slice(offset, offset + 4).map(async (asset) => {
+        const target = db.storage.from(asset.bucket);
+        const upload = await target.upload(asset.path, asset.bytes, {
           contentType: "image/png", upsert: false,
         });
-        if (upload.error && !/already exists|duplicate/i.test(upload.error.message)) {
-          throw new Error(`IMPORT_ASSET_UPLOAD_FAILED: ${asset.path}: ${upload.error.message}`);
+        if (!upload.error) return;
+        if (/already exists|duplicate/i.test(upload.error.message)) {
+          // Another commit can create the file after listing the folder.
+          const { data } = await target.info(asset.path);
+          if (data) return;
         }
+        throw new Error(`IMPORT_ASSET_UPLOAD_FAILED: ${asset.path}: ${upload.error.message}`);
       }));
+      const failure = uploads.find((upload) => upload.status === "rejected");
+      if (failure) throw failure.reason;
     }
     const committed = await apply(previewToken);
     const removed = await storage.remove([storagePath(actor, importId)]);

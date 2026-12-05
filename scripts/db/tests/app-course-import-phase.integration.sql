@@ -1,0 +1,192 @@
+BEGIN;
+
+DO $$
+DECLARE
+  actor_id uuid := gen_random_uuid();
+  source_uuid uuid := gen_random_uuid();
+  first_import uuid := gen_random_uuid();
+  next_import uuid := gen_random_uuid();
+  payload jsonb;
+  changed jsonb;
+  preview jsonb;
+  committed jsonb;
+  legacy boolean;
+  token text;
+BEGIN
+  INSERT INTO auth.users (id, email) VALUES (actor_id, 'phase-import@corelia.local');
+  UPDATE public.profiles SET role = 'admin' WHERE id = actor_id;
+  INSERT INTO public.app_course_imports (id, actor, digest, bytes) VALUES
+    (first_import, actor_id, repeat('a',64), 1), (next_import, actor_id, repeat('b',64), 1);
+  payload := jsonb_build_object('source_id', source_uuid, 'slug', 'phase-import-test',
+    'primary_locale', 'en', 'course', '{"title":"Draft"}'::jsonb,
+    'stuck_lessons', '[]'::jsonb, 'course_locales', '[]'::jsonb,
+    'section_locales', '[]'::jsonb, 'lesson_locales', '[]'::jsonb,
+    'phases', jsonb_build_array(jsonb_build_object('id','p1','digest',repeat('c',64),
+      'sections','[{"id":"s1","sort_order":0,"data":{"title":"Section"}}]'::jsonb,
+      'lessons','[{"id":"L2","section_id":"s1","sort_order":0,"published":true,"data":{"title":"Lesson"}}]'::jsonb,
+      'questions','[]'::jsonb)));
+  preview := public.app_course_import(first_import, actor_id, payload);
+  committed := public.app_course_import(first_import, actor_id, payload, preview->>'preview_token');
+  IF public.app_course_import(first_import, actor_id, payload, preview->>'preview_token') IS DISTINCT FROM committed
+    THEN RAISE EXCEPTION 'Retry failed'; END IF;
+
+  changed := jsonb_set(jsonb_set(payload, '{phases,0,lessons,0,published}', 'false'), '{stuck_lessons}', '["L2"]');
+  BEGIN
+    PERFORM public.app_course_import(next_import, actor_id, jsonb_set(payload, '{stuck_lessons}', '["L2"]'));
+    RAISE EXCEPTION 'Preview reported a published lesson as stuck';
+  EXCEPTION WHEN raise_exception THEN
+    IF SQLERRM <> 'INVALID_STUCK_LESSONS' THEN RAISE; END IF;
+  END;
+  FOREACH legacy IN ARRAY ARRAY[false,true] LOOP
+    IF legacy THEN
+      -- Representation persisted by the original migration.
+      UPDATE public.app_course_import_sources SET phases = jsonb_build_object('p1',repeat('c',64))
+        WHERE source_id = source_uuid;
+    END IF;
+    preview := public.app_course_import(next_import, actor_id, payload);
+    FOREACH token IN ARRAY ARRAY[NULL::text, preview->>'preview_token'] LOOP
+      BEGIN
+        PERFORM public.app_course_import(next_import, actor_id, changed, token);
+        RAISE EXCEPTION 'Changed lesson publication accepted (legacy=%)', legacy;
+      EXCEPTION WHEN raise_exception THEN
+        IF SQLERRM <> 'IMPORTED_PHASE_CONFLICT' THEN RAISE; END IF;
+      END;
+    END LOOP;
+    IF NOT legacy THEN
+      BEGIN
+        PERFORM public.app_course_import(next_import, actor_id,
+          jsonb_set(payload, '{phases,0,lessons,0,data,title}', '"Changed"'));
+        RAISE EXCEPTION 'Changed lesson content accepted';
+      EXCEPTION WHEN raise_exception THEN
+        IF SQLERRM <> 'IMPORTED_PHASE_CONFLICT' THEN RAISE; END IF;
+      END;
+    END IF;
+  END LOOP;
+
+  IF (SELECT result IS NOT NULL FROM public.app_course_imports WHERE id = next_import)
+    OR NOT (SELECT published FROM public.course_lessons WHERE course_lessons.course_id = source_uuid::text AND id = 'L2')
+    THEN RAISE EXCEPTION 'Rejected import changed stored state'; END IF;
+  payload := jsonb_set(payload, '{course_locales}', '[{"locale":"vi","data":{"title":"Bản nháp"}}]');
+  payload := jsonb_set(payload, '{phases}', (payload->'phases') || jsonb_build_object(
+    'id','p2','digest',repeat('d',64),
+    'sections','[{"id":"s2","sort_order":1,"data":{"title":"Part 2"}}]'::jsonb,
+    'lessons','[{"id":"L3","section_id":"s2","sort_order":1,"published":true,"data":{"title":"Next"}}]'::jsonb,
+    'questions','[]'::jsonb));
+  preview := public.app_course_import(next_import, actor_id, payload);
+  committed := public.app_course_import(next_import, actor_id, payload, preview->>'preview_token');
+  IF committed->'phases' IS DISTINCT FROM '["p2"]'::jsonb OR
+     committed->'locales' IS DISTINCT FROM '["en","vi"]'::jsonb OR
+     (SELECT jsonb_typeof(phases->'p1') FROM public.app_course_import_sources WHERE source_id = source_uuid) <> 'object'
+    THEN RAISE EXCEPTION 'Compatible legacy import failed'; END IF;
+END;
+$$;
+
+ROLLBACK;
+
+BEGIN;
+
+DO $$
+DECLARE
+  actor_id uuid := gen_random_uuid();
+  other_admin uuid := gen_random_uuid();
+  source_uuid uuid := gen_random_uuid();
+  initial_import uuid := gen_random_uuid();
+  noop_import uuid := gen_random_uuid();
+  pending_import uuid := gen_random_uuid();
+  stale_import uuid := gen_random_uuid();
+  lesson_import uuid := gen_random_uuid();
+  locale_import uuid := gen_random_uuid();
+  payload jsonb;
+  replay jsonb;
+  added_section jsonb;
+  added_lesson jsonb;
+  preview jsonb;
+  committed jsonb;
+  pending_token text;
+  stale_token text;
+  saved_updated_at timestamptz;
+  saved_revision integer;
+BEGIN
+  INSERT INTO auth.users (id, email) VALUES
+    (actor_id, 'noop-import@corelia.local'), (other_admin, 'pending-import@corelia.local');
+  UPDATE public.profiles SET role = 'admin' WHERE id IN (actor_id, other_admin);
+  INSERT INTO public.app_course_imports (id, actor, digest, bytes) VALUES
+    (initial_import, actor_id, repeat('a',64), 1), (noop_import, actor_id, repeat('b',64), 1),
+    (pending_import, other_admin, repeat('c',64), 1), (stale_import, actor_id, repeat('d',64), 1),
+    (lesson_import, actor_id, repeat('e',64), 1), (locale_import, actor_id, repeat('f',64), 1);
+  payload := jsonb_build_object('source_id', source_uuid, 'slug', 'noop-import-test',
+    'primary_locale', 'en', 'course', '{"title":"Draft"}'::jsonb,
+    'stuck_lessons', '[]'::jsonb, 'course_locales', '[{"locale":"vi","data":{"title":"Bản nháp"}}]'::jsonb,
+    'section_locales', '[]'::jsonb, 'lesson_locales', '[]'::jsonb,
+    'phases', jsonb_build_array(jsonb_build_object('id','p1','digest',repeat('f',64),
+      'sections','[{"id":"s1","sort_order":0,"data":{"title":"Section"}}]'::jsonb,
+      'lessons','[{"id":"L2","section_id":"s1","sort_order":0,"published":true,"data":{"title":"Lesson","lesson_format":"article","description_markdown":"Read an example."}}]'::jsonb,
+      'questions','[]'::jsonb)));
+  preview := public.app_course_import(initial_import, actor_id, payload);
+  PERFORM public.app_course_import(initial_import, actor_id, payload, preview->>'preview_token');
+
+  -- Exercise an otherwise valid pending preview taken before a legacy fingerprint upgrade.
+  UPDATE public.app_course_import_sources SET phases = jsonb_build_object('p1',repeat('f',64))
+    WHERE source_id = source_uuid;
+  SELECT updated_at INTO saved_updated_at FROM public.courses WHERE id = source_uuid::text;
+  SELECT revision INTO saved_revision FROM public.app_course_import_sources WHERE source_id = source_uuid;
+  added_section := jsonb_set(payload, '{section_locales}', '[{"section_id":"s1","locale":"vi","data":{"title":"Phần 1"}}]');
+  added_lesson := jsonb_set(added_section, '{lesson_locales}',
+    '[{"lesson_id":"L2","locale":"vi","data":{"title":"Bài học","description_markdown":"Đọc ví dụ."}}]');
+  pending_token := public.app_course_import(pending_import, other_admin, added_section)->>'preview_token';
+  stale_token := public.app_course_import(stale_import, actor_id, added_lesson)->>'preview_token';
+
+  replay := jsonb_set(payload, '{course_locales,0,data,title}', '"Đổi tên trong bundle"');
+  preview := public.app_course_import(noop_import, actor_id, replay);
+  committed := public.app_course_import(noop_import, actor_id, replay, preview->>'preview_token');
+  IF committed->>'state' IS DISTINCT FROM 'imported' OR committed->'phases' IS DISTINCT FROM '[]'::jsonb OR
+     (SELECT result FROM public.app_course_imports WHERE id = noop_import) IS DISTINCT FROM committed OR
+     public.app_course_import(noop_import, actor_id, replay, preview->>'preview_token') IS DISTINCT FROM committed OR
+     (SELECT updated_at FROM public.courses WHERE id = source_uuid::text) IS DISTINCT FROM saved_updated_at OR
+     (SELECT revision FROM public.app_course_import_sources WHERE source_id = source_uuid) IS DISTINCT FROM saved_revision OR
+     (SELECT jsonb_typeof(phases->'p1') FROM public.app_course_import_sources WHERE source_id = source_uuid) IS DISTINCT FROM 'object' OR
+     (SELECT data->>'title' FROM public.course_locales WHERE course_id = source_uuid::text AND locale = 'vi') IS DISTINCT FROM 'Bản nháp'
+    THEN RAISE EXCEPTION 'No-op changed effective data/revision or lost its result'; END IF;
+  -- The other admin can use the original preview to append a missing section translation.
+  committed := public.app_course_import(pending_import, other_admin, added_section, pending_token);
+  IF committed->>'state' IS DISTINCT FROM 'imported' THEN RAISE EXCEPTION 'Pending import did not commit'; END IF;
+  IF (SELECT updated_at FROM public.courses WHERE id = source_uuid::text) <= saved_updated_at OR
+     (SELECT revision FROM public.app_course_import_sources WHERE source_id = source_uuid) IS DISTINCT FROM saved_revision + 1 OR
+     NOT EXISTS (SELECT FROM public.course_section_locales WHERE course_id = source_uuid::text AND section_id = 's1' AND locale = 'vi')
+    THEN RAISE EXCEPTION 'Missing section translation was treated as a no-op'; END IF;
+  BEGIN
+    PERFORM public.app_course_import(stale_import, actor_id, added_lesson, stale_token);
+    RAISE EXCEPTION 'A real append left the previous preview usable';
+  EXCEPTION WHEN raise_exception THEN
+    IF SQLERRM <> 'IMPORT_PREVIEW_STALE' THEN RAISE; END IF;
+  END;
+
+  SELECT updated_at INTO saved_updated_at FROM public.courses WHERE id = source_uuid::text;
+  preview := public.app_course_import(lesson_import, actor_id, added_lesson);
+  PERFORM public.app_course_import(lesson_import, actor_id, added_lesson, preview->>'preview_token');
+  IF (SELECT updated_at FROM public.courses WHERE id = source_uuid::text) <= saved_updated_at OR
+     (SELECT revision FROM public.app_course_import_sources WHERE source_id = source_uuid) IS DISTINCT FROM saved_revision + 2 OR
+     NOT EXISTS (SELECT FROM public.course_lesson_locales WHERE course_id = source_uuid::text AND lesson_id = 'L2' AND locale = 'vi')
+    THEN RAISE EXCEPTION 'Missing lesson translation was treated as a no-op'; END IF;
+
+  SELECT updated_at INTO saved_updated_at FROM public.courses WHERE id = source_uuid::text;
+  preview := public.app_course_import(stale_import, actor_id, added_lesson);
+  PERFORM public.app_course_import(stale_import, actor_id, added_lesson, preview->>'preview_token');
+  IF (SELECT updated_at FROM public.courses WHERE id = source_uuid::text) IS DISTINCT FROM saved_updated_at OR
+     (SELECT revision FROM public.app_course_import_sources WHERE source_id = source_uuid) IS DISTINCT FROM saved_revision + 2
+    THEN RAISE EXCEPTION 'Replay of populated locales touched the draft'; END IF;
+
+  replay := jsonb_set(added_lesson, '{course_locales}',
+    (added_lesson->'course_locales') || '[{"locale":"es","data":{"title":"Borrador"}}]'::jsonb);
+  preview := public.app_course_import(locale_import, actor_id, replay);
+  committed := public.app_course_import(locale_import, actor_id, replay, preview->>'preview_token');
+  IF committed->'locales' IS DISTINCT FROM '["en","es","vi"]'::jsonb OR
+     (SELECT updated_at FROM public.courses WHERE id = source_uuid::text) <= saved_updated_at OR
+     (SELECT revision FROM public.app_course_import_sources WHERE source_id = source_uuid) IS DISTINCT FROM saved_revision + 3 OR
+     NOT EXISTS (SELECT FROM public.course_locales WHERE course_id = source_uuid::text AND locale = 'es')
+    THEN RAISE EXCEPTION 'Locale-only append failed'; END IF;
+END;
+$$;
+
+SET CONSTRAINTS ALL IMMEDIATE;
+ROLLBACK;
