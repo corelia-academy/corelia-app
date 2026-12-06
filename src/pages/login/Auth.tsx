@@ -90,7 +90,7 @@ export default function Auth() {
           </NavLink>
           <LanguageSwitcher className="text-white/80 hover:bg-white/10 hover:text-white" />
         </div>
-        <LoginForm initialEmail={initialEmail} initialMode={initialMode} />
+        <LoginForm initialEmail={initialEmail} initialMode={initialMode} returnTo={from} />
       </div>
     </div>
   );

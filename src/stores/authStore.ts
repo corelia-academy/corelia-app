@@ -93,7 +93,7 @@ export function useAuth() {
   const signOut = useAuthStore((s) => s.signOut);
   const profileQuery = useQuery(currentProfileQueryOptions(user));
   const profile = user ? (profileQuery.data ?? null) : null;
-  const profileLoading = user != null && profileQuery.isPending;
+  const profileLoading = user != null && (profileQuery.isPending || (!profile && profileQuery.isFetching));
   const authInitialized = status !== "booting";
 
   const refreshProfile = useCallback(

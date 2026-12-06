@@ -189,7 +189,7 @@ export function AccountProfileRoute() {
         </p>
         <button
           type="button"
-          onClick={() => void refreshProfile(user)}
+          onClick={() => void refreshProfile(user).catch(() => undefined)}
           className="rounded-2xl border border-border-subtle bg-surface-base shadow-card px-4 py-2 text-sm transition-colors duration-150 hover:bg-surface-raised"
         >
           {t("profile.retry")}

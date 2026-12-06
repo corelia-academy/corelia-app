@@ -73,8 +73,7 @@ async function _fetchProfileForUser(user: User): Promise<Profile | null> {
     .maybeSingle();
 
   if (error) {
-    console.warn("Could not read profile:", error);
-    return fallbackProfile({ id: user.id, email: user.email ?? null, user_metadata: user.user_metadata ?? {} });
+    throw error;
   }
 
   if (!row) {
