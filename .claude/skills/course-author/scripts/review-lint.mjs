@@ -3,6 +3,7 @@
 // Thoát mã 1 và in từng dòng "id: luật: chi tiết" khi có lỗi.
 import fs from "node:fs";
 import path from "node:path";
+import { evaluateLessonVerification } from "./verification-lib.mjs";
 
 const dir = path.resolve(process.argv[2] ?? ".");
 const only = process.argv.slice(3);
@@ -165,54 +166,6 @@ const FORBIDDEN_PASS_ISSUE_CRITERIA = new Set([
   "outcome_and_level",
 ]);
 
-function hasValidNotRun(id) {
-  const vFile = path.join(dir, "verification", `${id}.md`);
-  if (!fs.existsSync(vFile)) return false;
-  let content = "";
-  try {
-    content = fs.readFileSync(vFile, "utf8");
-  } catch {
-    return false;
-  }
-  const lines = content.split("\n");
-  let substantiveNotRunCount = 0;
-  for (const line of lines) {
-    const trimmed = line.trim();
-    // Nếu có bước fail rõ ràng trong verification thì không hợp lệ để pass qua ngoại lệ not_run
-    if (/(?:status\s*:\s*`?fail`?|\|\s*`?fail`?\s*\|)/i.test(line) || /^-\s*status:\s*fail\b/i.test(trimmed)) {
-      return false;
-    }
-    if (!/\bnot_run\b/i.test(line)) continue;
-    if (/không có bước not_run/i.test(line) || /^#/.test(trimmed)) continue;
-
-    let hasReason = false;
-    // Dòng not_run có lý do tách bạch: sau dấu hai chấm hoặc trong ngoặc
-    if (/not_run\s*:\s*\S+/i.test(line)) hasReason = true;
-    if (/not_run\s*\([^)]+\)/i.test(line)) hasReason = true;
-    // Ô bảng riêng có ô mô tả kèm theo
-    if (/\|/.test(line)) {
-      const cells = line.split("|").map((c) => c.trim()).filter(Boolean);
-      const notRunIdx = cells.findIndex((c) => /\bnot_run\b/i.test(c));
-      if (notRunIdx !== -1) {
-        const otherCells = cells.filter((_, i) => i !== notRunIdx);
-        if (otherCells.some((c) => c.length > 3 && !/^(pass|fail|shell|gui|v\d+)$/i.test(c))) {
-          hasReason = true;
-        }
-      }
-    }
-
-    if (!hasReason) {
-      return false;
-    }
-    // Khối illustrative theo định dạng của verify.ts ("minh họa (illustrative)") không được tính là căn cứ cho verification: unverified
-    if (/minh họa\s*\(illustrative\)/i.test(line)) {
-      continue;
-    }
-    substantiveNotRunCount += 1;
-  }
-  return substantiveNotRunCount > 0;
-}
-
 const problems = [];
 const add = (id, rule, detail) => problems.push(`${id}: ${rule}: ${detail}`);
 
@@ -278,10 +231,15 @@ for (const id of ids) {
   }
 
   if (verdict === "pass") {
+    const isLessonReview = type !== "curriculum" && type !== "course";
+    const verEval = isLessonReview ? evaluateLessonVerification(dir, id) : null;
+    if (verEval && !verEval.ok) {
+      add(id, "verification", verEval.problems.join("; "));
+    }
     for (const c of checks) {
       if (c.result === "unverified") {
-        if (c.criterion === "verification" && hasValidNotRun(id)) {
-          // Ngoại lệ hợp lệ (D3): verification có bước not_run kèm lý do tách bạch và không có fail
+        if (c.criterion === "verification" && verEval && verEval.ok && verEval.has_substantive_not_run) {
+          // Ngoại lệ hợp lệ (D3): verification đạt và có bước not_run kèm lý do tách bạch
           continue;
         }
         add(id, "unverified", `check "${c.criterion}" ghi unverified ở review pass`);

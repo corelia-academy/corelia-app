@@ -21,6 +21,7 @@ export interface ExecutionResult {
   duration_ms: number;
   num_turns?: number | null;
   permission_denials?: string[];
+  optional_permission_denials?: string[];
 }
 
 export const ERROR_KINDS = RUN_LOG_ERROR_KINDS;
@@ -248,11 +249,12 @@ function matchesToolRule(rule: string, toolName: string, toolInput: unknown): bo
 export interface PermissionDenialClassification {
   deniedTools: string[];
   blockingDenied: string[];
+  optionalDenied: string[];
   infoDenied: string[];
 }
 
 /**
- * Classifies Claude `permission_denials` entries into blocking denials (required/allowed tools) vs log-only denials.
+ * Classifies Claude `permission_denials` entries into blocking denials (required tools), optional allowed-tool denials, and log-only denials.
  */
 export function classifyPermissionDenials(
   rawDenials: unknown,
@@ -260,12 +262,13 @@ export function classifyPermissionDenials(
   options?: StepCapabilityOptions,
 ): PermissionDenialClassification {
   if (!Array.isArray(rawDenials) || rawDenials.length === 0) {
-    return { deniedTools: [], blockingDenied: [], infoDenied: [] };
+    return { deniedTools: [], blockingDenied: [], optionalDenied: [], infoDenied: [] };
   }
 
   const cap = getStepCapability(stepKey, options);
   const deniedSet = new Set<string>();
   const blockingSet = new Set<string>();
+  const optionalSet = new Set<string>();
   const infoSet = new Set<string>();
 
   for (const item of rawDenials) {
@@ -289,8 +292,10 @@ export function classifyPermissionDenials(
 
     const isRequired = cap.required.some((r) => matchesToolRule(r, toolName, toolInput));
     const isAllowed = cap.allowed.some((r) => matchesToolRule(r, toolName, toolInput));
-    if (isRequired || isAllowed) {
+    if (isRequired) {
       blockingSet.add(toolName);
+    } else if (isAllowed) {
+      optionalSet.add(toolName);
     } else {
       infoSet.add(toolName);
     }
@@ -299,6 +304,7 @@ export function classifyPermissionDenials(
   return {
     deniedTools: Array.from(deniedSet),
     blockingDenied: Array.from(blockingSet),
+    optionalDenied: Array.from(optionalSet),
     infoDenied: Array.from(infoSet),
   };
 }
@@ -774,11 +780,11 @@ function runClaude(
   }
 
   const parsedOuter = parseClaudeJsonOutput(out.stdout, stepKey, options);
-  const { deniedTools, blockingDenied } = parsedOuter.permissionDenials;
+  const { deniedTools, blockingDenied, optionalDenied } = parsedOuter.permissionDenials;
 
   if (blockingDenied.length > 0) {
     const err: ExecutionError = {
-      message: `Tool được cấp/bắt buộc bị từ chối ở bước '${stepKey}' (claude dontAsk): ${blockingDenied.join(", ")}.`,
+      message: `Tool bắt buộc bị từ chối ở bước '${stepKey}' (claude dontAsk): ${blockingDenied.join(", ")}.`,
       is_rate_limit: false,
       permission_denials: deniedTools,
       tokens: parsedOuter.tokens,
@@ -806,6 +812,12 @@ function runClaude(
     throw execErr;
   }
 
+  if (optionalDenied.length > 0) {
+    console.warn(
+      `[course-manager] Cảnh báo (${stepKey}/claude): tool tùy chọn bị từ chối (${optionalDenied.join(", ")}); một phần có thể chưa được kiểm chứng.`,
+    );
+  }
+
   return {
     provider: "claude",
     model: target.model,
@@ -814,6 +826,7 @@ function runClaude(
     tokens: parsedOuter.tokens,
     duration_ms,
     ...(deniedTools.length > 0 ? { permission_denials: deniedTools } : {}),
+    ...(optionalDenied.length > 0 ? { optional_permission_denials: optionalDenied } : {}),
   };
 }
 
@@ -1018,6 +1031,7 @@ export interface ParsedAgyOutput {
   tokens: number | null;
   numTurns: number | null;
   resultError: string | null;
+  sawResult: boolean;
   permissionDenials: PermissionDenialClassification;
 }
 
@@ -1040,6 +1054,7 @@ export function parseAgyStreamOutput(
   const activeCommands = new Map<number, string>();
   let lastCommand: string | undefined;
   let sawResult = false;
+  let sawNonResultEvent = false;
   let hasBashDenial = false;
 
   const extractUsageTokens = (usage: unknown): number | null => {
@@ -1065,6 +1080,7 @@ export function parseAgyStreamOutput(
     }
 
     if (obj.event === "step_update" && isPlainObject(obj.step_update)) {
+      sawNonResultEvent = true;
       const su = obj.step_update;
       const stepIdx = typeof su.step_index === "number" ? su.step_index : -1;
       const toolName = typeof su.tool_name === "string" ? su.tool_name : "";
@@ -1137,7 +1153,12 @@ export function parseAgyStreamOutput(
       continue;
     }
 
+    if (typeof obj.event === "string" && obj.event !== "result") {
+      sawNonResultEvent = true;
+    }
+
     if (!sawResult && ("response" in obj || "result" in obj || "structured_output" in obj)) {
+      sawResult = true;
       if (typeof obj.response === "string") rawText = obj.response;
       else if (typeof obj.result === "string") rawText = obj.result;
       if (obj.structured_output !== undefined) {
@@ -1157,6 +1178,11 @@ export function parseAgyStreamOutput(
         rawDenials.push(...obj.permission_denials);
       }
     }
+  }
+
+  if (!sawResult && sawNonResultEvent) {
+    rawText = "";
+    resultError = resultError ?? "Stream agy kết thúc nhưng thiếu sự kiện result cuối cùng.";
   }
 
   const autoDeniedRe = /a tool required the "([^"]+)" permission that headless mode cannot prompt for, so it was auto-denied/gi;
@@ -1183,6 +1209,7 @@ export function parseAgyStreamOutput(
     tokens,
     numTurns,
     resultError,
+    sawResult,
     permissionDenials: classifyPermissionDenials(rawDenials, stepKey, options),
   };
 }
@@ -1263,11 +1290,11 @@ function runAgy(
   }
 
   const parsedOuter = parseAgyStreamOutput(out.stdout, out.stderr, stepKey, options);
-  const { deniedTools, blockingDenied } = parsedOuter.permissionDenials;
+  const { deniedTools, blockingDenied, optionalDenied } = parsedOuter.permissionDenials;
 
   if (blockingDenied.length > 0) {
     const err: ExecutionError = {
-      message: `Tool được cấp/bắt buộc bị từ chối ở bước '${stepKey}' (agy): ${blockingDenied.join(", ")}.`,
+      message: `Tool bắt buộc bị từ chối ở bước '${stepKey}' (agy): ${blockingDenied.join(", ")}.`,
       is_rate_limit: false,
       permission_denials: deniedTools,
       tokens: parsedOuter.tokens,
@@ -1281,7 +1308,7 @@ function runAgy(
   if (parsedOuter.resultError) {
     const capacityKind = classifyCapacityError(`${parsedOuter.resultError}\n${out.stderr}`);
     const isRateLimit = capacityKind !== null;
-    const isSchemaError = /schema|json_schema|structured_output/i.test(parsedOuter.resultError);
+    const isSchemaError = parsedOuter.sawResult && /schema|json_schema|structured_output/i.test(parsedOuter.resultError);
     const isTransient =
       !isRateLimit &&
       !isSchemaError &&
@@ -1361,6 +1388,12 @@ function runAgy(
     throw execErr;
   }
 
+  if (optionalDenied.length > 0) {
+    console.warn(
+      `[course-manager] Cảnh báo (${stepKey}/agy): tool tùy chọn bị từ chối (${optionalDenied.join(", ")}); một phần có thể chưa được kiểm chứng.`,
+    );
+  }
+
   return {
     provider: "agy",
     model: resolveEffectiveAgyModel(target),
@@ -1370,6 +1403,7 @@ function runAgy(
     duration_ms,
     ...(parsedOuter.numTurns !== null ? { num_turns: parsedOuter.numTurns } : {}),
     ...(deniedTools.length > 0 ? { permission_denials: deniedTools } : {}),
+    ...(optionalDenied.length > 0 ? { optional_permission_denials: optionalDenied } : {}),
   };
 }
 
@@ -1485,6 +1519,19 @@ export interface ExecuteProfileHooks {
   onAttemptError?: (target: AgentTarget, error: ExecutionError) => void;
 }
 
+export function getProviderCapabilityError(
+  provider: string,
+  stepKey: string,
+  options?: StepCapabilityOptions,
+): ExecutionError | null {
+  try {
+    assertProviderSupportsStep(provider, stepKey, options);
+    return null;
+  } catch (err) {
+    return err as ExecutionError;
+  }
+}
+
 export async function executeWithProfile(
   profile: AgentProfile,
   stepKey: string,
@@ -1503,21 +1550,61 @@ export async function executeWithProfile(
     lessonType: hooks.lessonType,
   };
   const primary = resolveStepTarget(profile, stepKey, hooks.lessonType);
+  const fb = profile.fallback;
+  // Retrying the very target that just failed would only spend the same exhausted quota again.
+  const fbIsPrimary = !!fb && fb.provider === primary.provider && fb.model === primary.model;
+  const fbTarget: AgentTarget | null =
+    fb && fb.enabled && !fbIsPrimary
+      ? { provider: fb.provider, model: fb.model, effort: fb.effort }
+      : null;
+
+  const primaryCapErr = getProviderCapabilityError(primary.provider, stepKey, capOptions);
+  if (primaryCapErr) {
+    hooks.onAttemptStart?.(primary);
+    hooks.onAttemptError?.(primary, primaryCapErr);
+    if (!fbTarget || fb?.on_rate_limit) {
+      throw primaryCapErr;
+    }
+    const fbCapErr = getProviderCapabilityError(fbTarget.provider, stepKey, capOptions);
+    if (fbCapErr) {
+      hooks.onAttemptStart?.(fbTarget);
+      hooks.onAttemptError?.(fbTarget, fbCapErr);
+      throw {
+        message: `Không có provider đủ capability cho bước '${stepKey}': [primary ${primary.provider}] ${primaryCapErr.message} | [fallback ${fbTarget.provider}] ${fbCapErr.message}`,
+        is_rate_limit: false,
+        error_kind: "other",
+        provider: primary.provider,
+        model: primary.model,
+      } satisfies ExecutionError;
+    }
+    hooks.onAttemptStart?.(fbTarget);
+    try {
+      return await executeTarget(profile, fbTarget, cwd, prompt, timeoutMs, stepKey, capOptions);
+    } catch (fbErr) {
+      hooks.onAttemptError?.(fbTarget, fbErr as ExecutionError);
+      throw fbErr;
+    }
+  }
+
   hooks.onAttemptStart?.(primary);
   try {
     return await executeTarget(profile, primary, cwd, prompt, timeoutMs, stepKey, capOptions);
   } catch (err) {
     const execErr = err as ExecutionError;
     hooks.onAttemptError?.(primary, execErr);
-    const fb = profile.fallback;
-    // Retrying the very target that just failed would only spend the same exhausted quota again.
-    const fbIsPrimary = !!fb && fb.provider === primary.provider && fb.model === primary.model;
-    if (fb && fb.enabled && !fbIsPrimary && (!fb.on_rate_limit || execErr.is_rate_limit)) {
-      const fbTarget: AgentTarget = {
-        provider: fb.provider,
-        model: fb.model,
-        effort: fb.effort,
-      };
+    if (fbTarget && (!fb?.on_rate_limit || execErr.is_rate_limit)) {
+      const fbCapErr = getProviderCapabilityError(fbTarget.provider, stepKey, capOptions);
+      if (fbCapErr) {
+        hooks.onAttemptStart?.(fbTarget);
+        hooks.onAttemptError?.(fbTarget, fbCapErr);
+        throw {
+          message: `${execErr.message} | [fallback ${fbTarget.provider}] ${fbCapErr.message}`,
+          is_rate_limit: false,
+          error_kind: execErr.error_kind ?? "other",
+          provider: primary.provider,
+          model: primary.model,
+        } satisfies ExecutionError;
+      }
       hooks.onAttemptStart?.(fbTarget);
       try {
         return await executeTarget(profile, fbTarget, cwd, prompt, timeoutMs, stepKey, capOptions);

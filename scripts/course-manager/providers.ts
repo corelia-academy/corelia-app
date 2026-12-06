@@ -1,3 +1,5 @@
+import fs from "node:fs";
+import path from "node:path";
 import { findExecutable, runWithTimeout } from "./exec.ts";
 import type {
   ApiKeyEnvStatus,
@@ -240,13 +242,36 @@ async function checkLiteLlm(serverUrl: string): Promise<LiteLlmStatus> {
   };
 }
 
-export async function scanAllProviders(litellmUrl: string): Promise<ProvidersReport> {
+export function checkAgySkillsAvailable(repoRoot: string): { ok: boolean; missing: string[] } {
+  const required = [
+    ".agents/skills/course-author/SKILL.md",
+    ".agents/skills/course-planner/SKILL.md",
+  ];
+  const missing = required.filter((rel) => !fs.existsSync(path.join(repoRoot, rel)));
+  return { ok: missing.length === 0, missing };
+}
+
+export async function scanAllProviders(
+  litellmUrl: string,
+  repoRoot?: string,
+): Promise<ProvidersReport> {
   const agyExe = findExecutable(["agy.exe", "agy.cmd", "agy"]);
   const claudeExe = findExecutable(["claude.exe", "claude.cmd", "claude"]);
   const codexExe = findExecutable(["codex.exe", "codex.cmd", "codex"]);
 
+  const agyStatus = agyExe
+    ? checkAgy(agyExe)
+    : checkGenericCli("agy", "Antigravity CLI (agy)", ["agy"]);
+  if (agyExe && repoRoot) {
+    const skillCheck = checkAgySkillsAvailable(repoRoot);
+    if (!skillCheck.ok) {
+      const warn = `Thiếu skill cho agy (bị gitignore trong .agents/): ${skillCheck.missing.join(", ")}`;
+      agyStatus.note = agyStatus.note ? `${agyStatus.note}; ${warn}` : warn;
+    }
+  }
+
   const cli_providers: CliProviderStatus[] = [
-    agyExe ? checkAgy(agyExe) : checkGenericCli("agy", "Antigravity CLI (agy)", ["agy"]),
+    agyStatus,
     claudeExe
       ? checkClaude(claudeExe)
       : checkGenericCli("claude", "Claude Code CLI", ["claude"]),

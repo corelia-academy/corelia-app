@@ -274,7 +274,7 @@ test("verify: reads lessonType from curriculum.json and throws if missing", () =
   }
 });
 
-test("verify: fill code_exercise compiles reference and all combos using lesson.code", () => {
+test("[compiler] verify: fill code_exercise compiles reference and all combos using lesson.code", () => {
   const { tmp } = setupCourseFixture([
     {
       id: "L1-1",
@@ -374,7 +374,7 @@ test("verify: fill code_exercise compiles reference and all combos using lesson.
   }
 });
 
-test("verify: classifies TS2307-only as not_run and mixed TS2307+error as fail", () => {
+test("[compiler] verify: classifies TS2307-only as not_run and mixed TS2307+error as fail", () => {
   const only2307 = classifyTscOutput(
     "file.ts(1,2): error TS2307: Cannot find module 'ajv' or its corresponding type declarations.\n" +
       "file.ts(2,2): error TS2307: Cannot find module './schema' or its corresponding type declarations.",
@@ -843,7 +843,7 @@ console.log(JSON.stringify({ lesson: found ?? { lesson_id: id, type: "article" }
   );
   // Copy real review-lint.mjs & lesson-lint.mjs so integration checks match production behavior
   const realScripts = path.join(REPO_ROOT, ".claude", "skills", "course-author", "scripts");
-  for (const script of ["code-blocks.mjs", "labels-lib.mjs", "review-lint.mjs", "lesson-lint.mjs", "cost-lib.mjs", "run-log-lib.mjs"]) {
+  for (const script of ["code-blocks.mjs", "verification-lib.mjs", "labels-lib.mjs", "review-lint.mjs", "lesson-lint.mjs", "cost-lib.mjs", "run-log-lib.mjs"]) {
     fs.copyFileSync(path.join(realScripts, script), path.join(skillDir, "scripts", script));
   }
   return skillDir;
@@ -1597,7 +1597,7 @@ test("T3-C & T3-H: retries machine patch max 2 times per cycle and matches run-l
   }
 });
 
-test("T4-A: verifyLesson compiles markdown blocks across visible fields, honors illustrative & meta, ignores output blocks, classifies rust deps", () => {
+test("[compiler] T4-A: verifyLesson compiles markdown blocks across visible fields, honors illustrative & meta, ignores output blocks, classifies rust deps", () => {
   assert.deepEqual(
     [...OUTPUT_LANGUAGES].sort(),
     ["", "console", "log", "output", "plaintext", "text"],
@@ -1819,7 +1819,7 @@ test("T4-D1: quiz with only text code block has needsRun=false across state.ts, 
   }
 });
 
-test("V-01: classifyRustcOutput and verifyLesson classify Anchor/macro unresolved names as not_run and item-let/type/mixed errors as fail", () => {
+test("[compiler] V-01: classifyRustcOutput and verifyLesson classify Anchor/macro unresolved names as not_run and item-let/type/mixed errors as fail", () => {
   // Deterministic classifier checks
   const anchorOut = classifyRustcOutput(
     [
@@ -1960,7 +1960,7 @@ test("T6: sản xuất khóa theo phase — bundle, merge, trùng id, final_assi
     createMinimalSkillRepo(tmp);
     const skillScripts = path.join(tmp, ".claude", "skills", "course-author", "scripts");
     const realScripts = path.join(REPO_ROOT, ".claude", "skills", "course-author", "scripts");
-    for (const s of ["curriculum-lint.mjs", "review-lint.mjs", "labels.mjs", "labels-lib.mjs", "course-digest.mjs", "code-blocks.mjs"]) {
+    for (const s of ["curriculum-lint.mjs", "review-lint.mjs", "labels.mjs", "labels-lib.mjs", "course-digest.mjs", "code-blocks.mjs", "verification-lib.mjs"]) {
       const src = path.join(realScripts, s);
       if (fs.existsSync(src)) fs.copyFileSync(src, path.join(skillScripts, s));
     }
@@ -3065,7 +3065,15 @@ test("T8b: parseAgyStreamOutput extracts stream-json response, usage tokens, and
     'jetski: no output produced — a tool required the "command" permission that headless mode cannot prompt for, so it was auto-denied.',
     "lesson",
   );
-  assert.deepEqual(parsedCmdDenied.permissionDenials.blockingDenied, ["Bash"]);
+  assert.deepEqual(parsedCmdDenied.permissionDenials.optionalDenied, ["Bash"]);
+  assert.deepEqual(parsedCmdDenied.permissionDenials.blockingDenied, []);
+
+  const parsedRequiredCmdDenied = parseAgyStreamOutput(
+    cmdDeniedStream,
+    'jetski: no output produced — a tool required the "command" permission that headless mode cannot prompt for, so it was auto-denied.',
+    "research",
+  );
+  assert.deepEqual(parsedRequiredCmdDenied.permissionDenials.blockingDenied, ["Bash"]);
 });
 
 test("V-05: curriculum fix mode injects current curriculum + needs_fix review (phased & legacy), skips pass/stale reviews, and preserves IDs", async () => {
@@ -4311,7 +4319,7 @@ test("V-17b & V-22: lesson-patch schema uses RFC 6902 array wrapper, orchestrato
   }
 });
 
-test("V-14 & V-15: verifyLesson resolves npm packages into pinned verify-deps cache, rejects unsafe names, handles install errors, and isolates fill batches", () => {
+test("[compiler] V-14 & V-15: verifyLesson resolves npm packages into pinned verify-deps cache, rejects unsafe names, handles install errors, and isolates fill batches", () => {
   const { tmp, courseDir } = setupCourseFixture([
     {
       id: "L1-1",
@@ -4525,7 +4533,7 @@ test("V-14 & V-15: verifyLesson resolves npm packages into pinned verify-deps ca
   }
 });
 
-test("V-16: compileSource installs npm deps when TS2307 appears alongside TS7006/errors and maps TS7016 to not_run", () => {
+test("[compiler] V-16: compileSource installs npm deps when TS2307 appears alongside TS7006/errors and maps TS7016 to not_run", () => {
   const { tmp, courseDir } = setupCourseFixture([
     {
       id: "L1-1",
@@ -4665,7 +4673,7 @@ test("V-16: compileSource installs npm deps when TS2307 appears alongside TS7006
 });
 
 test(
-  "V-15 (online integration): installs real npm openai into verify-deps and catches bad SDK method",
+  "[compiler] V-15 (online integration): installs real npm openai into verify-deps and catches bad SDK method",
   { skip: process.env.CM_RUN_ONLINE_TESTS !== "1" },
   () => {
     const { tmp, courseDir } = setupCourseFixture([
@@ -5844,7 +5852,7 @@ test("V-23: inspectCourse(..., true) skips lesson-lint without lessons/*.json an
     createMinimalSkillRepo(tmp);
     const skillDir = path.join(tmp, ".claude", "skills", "course-author");
     const realScripts = path.join(REPO_ROOT, ".claude", "skills", "course-author", "scripts");
-    for (const s of ["lesson-lint.mjs", "review-lint.mjs", "code-blocks.mjs", "labels-lib.mjs", "lint-runner.mjs"]) {
+    for (const s of ["lesson-lint.mjs", "review-lint.mjs", "code-blocks.mjs", "verification-lib.mjs", "labels-lib.mjs", "lint-runner.mjs"]) {
       fs.copyFileSync(path.join(realScripts, s), path.join(skillDir, "scripts", s));
     }
 
@@ -6166,6 +6174,7 @@ test("S2: parity between course-status.mjs and inspectCourse on incomplete/cappe
       "lesson-lint.mjs",
       "review-lint.mjs",
       "code-blocks.mjs",
+      "verification-lib.mjs",
       "labels-lib.mjs",
       "lint-runner.mjs",
       "course-status-lib.mjs",

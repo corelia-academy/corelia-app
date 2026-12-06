@@ -9,6 +9,7 @@ import {
   lintLocalizedCourseMeta,
   lintLocalizedLesson,
 } from "../../.claude/skills/course-author/scripts/localize-lint.mjs";
+import { recordReviewStamp } from "../../.claude/skills/course-author/scripts/verification-lib.mjs";
 import {
   appendRunLog,
   executeWithProfile,
@@ -1266,6 +1267,18 @@ export async function runLocalizeCourse(
         const revStr = `${JSON.stringify(revJson, null, 2)}\n`;
         fs.writeFileSync(path.join(reviewsOutDir, `${moduleId}.json`), revStr, "utf8");
         fs.writeFileSync(path.join(reviewsOutDir, `${moduleId}.r${round}.json`), revStr, "utf8");
+        const stampInputs = [
+          ...Array.from(modLessonIds).flatMap((lid) => [
+            `locales/${loc}/lessons/${lid}.json`,
+            `lessons/${lid}.json`,
+          ]),
+          `locales/${loc}/glossary.json`,
+          `locales/${loc}/course.json`,
+          "metadata.json",
+          "curriculum.json",
+          "final_assignment.json",
+        ];
+        recordReviewStamp(courseDir, `locale:${loc}:${moduleId}`, stampInputs);
         prevReviewRaw = revStr;
 
         const hasBlocking = revJson.verdict === "needs_fix";

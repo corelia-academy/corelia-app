@@ -482,8 +482,15 @@ test("E-05: course-status đếm cycles duy nhất từ reviews/*.r<N>.json, b�
     assert.equal(l14.cycles, 0);
     assert.equal(l14.capped, false);
 
-    // Khi có verification/L1-3.md -> chuyển sang chờ_review
+    // Khi verification/L1-3.md thiếu bước Tầng 2 v1 -> vẫn chờ_kiểm_chứng
     fs.writeFileSync(path.join(tmpDir, "verification", "L1-3.md"), "# Verification Report: L1-3\n\n- `lint` — status: pass (ok)\n");
+    res = run(`node ${path.join(scriptsDir, "course-status.mjs")} ${tmpDir} --json`);
+    assert.equal(res.status, 0);
+    data = JSON.parse(res.stdout);
+    assert.equal(data.lessons.find((l) => l.lesson_id === "L1-3").status, "chờ_kiểm_chứng");
+
+    // Khi có đủ kết quả bước Tầng 2 v1 trong verification/L1-3.md -> chuyển sang chờ_review
+    fs.writeFileSync(path.join(tmpDir, "verification", "L1-3.md"), "# Verification Report: L1-3\n\n- `lint` — status: pass (ok)\n- `v1` — status: pass (ok)\n");
     res = run(`node ${path.join(scriptsDir, "course-status.mjs")} ${tmpDir} --json`);
     assert.equal(res.status, 0);
     data = JSON.parse(res.stdout);

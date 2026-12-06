@@ -10,6 +10,7 @@ import { runLintScript, runScript } from "../../.claude/skills/course-author/scr
 import { appendRunLogEntry } from "../../.claude/skills/course-author/scripts/run-log-lib.mjs";
 import { recordArtifacts } from "../../.claude/skills/course-author/scripts/provenance-lib.mjs";
 import { checkResearchVideoEvidence } from "../../.claude/skills/course-author/scripts/research-video-gate.mjs";
+import { recordReviewStamp } from "../../.claude/skills/course-author/scripts/verification-lib.mjs";
 import {
   appendRunLog,
   applyJsonPatch,
@@ -131,6 +132,75 @@ export function archiveUntrackedLatestReview(
   return archivePath;
 }
 
+function collectReviewInputPaths(courseDir: string, id: string): string[] {
+  if (id === "curriculum" || id.startsWith("curriculum.")) {
+    const phaseId = id.startsWith("curriculum.") ? id.slice("curriculum.".length) : null;
+    const inputs = ["brief.json", "metadata.json", "frame.md", "research.json", "curriculum.json", "final_assignment.json"];
+    if (phaseId) {
+      inputs.push(`research/${phaseId}.json`, `curriculum/${phaseId}.json`);
+      const handoffPath = path.join(courseDir, "handoff.json");
+      if (fs.existsSync(handoffPath)) {
+        try {
+          const handoff = JSON.parse(fs.readFileSync(handoffPath, "utf8")) as { phases?: Array<{ id?: string }> };
+          for (const p of handoff.phases ?? []) {
+            if (p?.id) {
+              inputs.push(`curriculum/${p.id}.json`);
+              if (p.id === phaseId) break;
+            }
+          }
+        } catch {
+          // ignore
+        }
+      }
+    }
+    return Array.from(new Set(inputs));
+  }
+  if (id === "course" || id.startsWith("course.")) {
+    const phaseId = id.startsWith("course.") ? id.slice("course.".length) : null;
+    const inputs = ["brief.json", "metadata.json", "frame.md", "curriculum.json", "final_assignment.json"];
+    const allowedPhases = new Set<string>();
+    if (phaseId) {
+      const handoffPath = path.join(courseDir, "handoff.json");
+      if (fs.existsSync(handoffPath)) {
+        try {
+          const handoff = JSON.parse(fs.readFileSync(handoffPath, "utf8")) as { phases?: Array<{ id?: string }> };
+          for (const p of handoff.phases ?? []) {
+            if (p?.id) {
+              allowedPhases.add(p.id);
+              inputs.push(`curriculum/${p.id}.json`);
+              if (p.id === phaseId) break;
+            }
+          }
+        } catch {
+          // ignore
+        }
+      }
+      if (!allowedPhases.size) {
+        allowedPhases.add(phaseId);
+        inputs.push(`curriculum/${phaseId}.json`);
+      }
+    }
+    const currPath = path.join(courseDir, "curriculum.json");
+    if (fs.existsSync(currPath)) {
+      try {
+        const curr = JSON.parse(fs.readFileSync(currPath, "utf8")) as {
+          modules?: Array<{ phase_id?: string; lessons?: Array<{ lesson_id?: string }> }>;
+        };
+        for (const m of curr.modules ?? []) {
+          if (phaseId && m.phase_id && !allowedPhases.has(m.phase_id)) continue;
+          for (const l of m.lessons ?? []) {
+            if (l?.lesson_id) inputs.push(`lessons/${l.lesson_id}.json`);
+          }
+        }
+      } catch {
+        // ignore
+      }
+    }
+    return Array.from(new Set(inputs));
+  }
+  return ["brief.json", `lessons/${id}.json`, `verification/${id}.md`, `verification/${id}.json`];
+}
+
 export function writeReviewWithHistory(
   courseDir: string,
   id: string,
@@ -146,6 +216,7 @@ export function writeReviewWithHistory(
   fs.writeFileSync(latestPath, payload, "utf8");
   fs.writeFileSync(roundPath, payload, "utf8");
   recordArtifacts(courseDir, [latestPath], { source: "cm", step: "review" });
+  recordReviewStamp(courseDir, id, collectReviewInputPaths(courseDir, id));
   return { latestPath, roundPath, round, archivedPath };
 }
 

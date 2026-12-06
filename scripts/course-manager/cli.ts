@@ -264,7 +264,7 @@ async function main(): Promise<void> {
 
   if (cmd === "providers") {
     const { profile } = loadProfile(repoRoot);
-    const rep = await scanAllProviders(profile.litellm_url);
+    const rep = await scanAllProviders(profile.litellm_url, repoRoot);
     if (json) {
       console.log(JSON.stringify(rep, null, 2));
       return;

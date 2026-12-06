@@ -5,6 +5,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { computeLessonNeedsRun } from "./code-blocks.mjs";
 import { runLintScript } from "./lint-runner.mjs";
+import { evaluateLessonVerification } from "./verification-lib.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -436,20 +437,27 @@ export function getCourseStatus(courseDir, options = {}) {
       } else {
         const rec = readJson(lessonFile);
         const needsRun = computeLessonNeedsRun(rec);
+        const verEval = evaluateLessonVerification(dir, id, rec);
 
-        if (needsRun && !hasVerification) {
+        if (needsRun && !hasVerification && !fs.existsSync(path.join(dir, "verification", `${id}.json`))) {
           status = "chờ_kiểm_chứng";
           nextStep = "Chạy kiểm chứng và ghi verification (bước 5b)";
+        } else if (!verEval.ok && (verEval.status === "missing" || verEval.status === "stale") && (!hasReview || rev === null)) {
+          status = "chờ_kiểm_chứng";
+          nextStep = verEval.problems[0] ?? "Chạy kiểm chứng và ghi verification (bước 5b)";
         } else if (!hasReview || rev === null) {
-          if (lintProblems.length > 0) {
-            status = "cần_sửa";
-            nextStep = "Sửa lỗi bài học theo lesson-lint (bước 5)";
+          if (!verEval.ok || lintProblems.length > 0) {
+            status = verEval.status === "incomplete" ? "chờ_kiểm_chứng" : "cần_sửa";
+            nextStep = !verEval.ok
+              ? (verEval.problems[0] ?? "Hoàn tất verification trước khi review (bước 5b)")
+              : "Sửa lỗi bài học theo lesson-lint (bước 5)";
           } else {
             status = "chờ_review";
             nextStep = "Review bài học (bước 6)";
           }
         } else {
           const isPass =
+            verEval.ok &&
             rev?.verdict === "pass" &&
             blockingIssues === 0 &&
             lintProblems.length === 0 &&
@@ -464,7 +472,9 @@ export function getCourseStatus(courseDir, options = {}) {
             nextStep = `Dừng bài này (quá trần ${maxCycles} vòng viết–review); tiếp tục bài khác và báo user ở cuối`;
           } else {
             status = "cần_sửa";
-            nextStep = "Sửa lỗi bài học theo review / lint (bước 5)";
+            nextStep = !verEval.ok
+              ? (verEval.problems[0] ?? "Sửa lỗi / chạy lại verification (bước 5b)")
+              : "Sửa lỗi bài học theo review / lint (bước 5)";
           }
         }
       }

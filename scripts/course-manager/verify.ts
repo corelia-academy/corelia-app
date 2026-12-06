@@ -7,6 +7,14 @@ import {
   extractVisibleMarkdownFields,
 } from "../../.claude/skills/course-author/scripts/code-blocks.mjs";
 import { runLintScript } from "../../.claude/skills/course-author/scripts/lint-runner.mjs";
+import {
+  parseVerificationMarkdown,
+  readVerificationJson,
+  sha256File,
+  sha256Text,
+  VERIFICATION_SCHEMA_VERSION,
+  writeVerificationJson,
+} from "../../.claude/skills/course-author/scripts/verification-lib.mjs";
 import { findExecutable, runCmd } from "./exec.ts";
 import type { VerifyCheck, VerifyReport } from "./types.ts";
 
@@ -1095,6 +1103,17 @@ export function stripTier2Section(verFilePath: string): boolean {
   const after = raw.slice(end).replace(/^[\r\n]+/, "");
   const updated = after ? `${before}\n\n${after}` : `${before}\n`;
   fs.writeFileSync(verFilePath, updated, "utf8");
+  const jsonFilePath = verFilePath.replace(/\.md$/i, ".json");
+  if (fs.existsSync(jsonFilePath)) {
+    try {
+      const parsed = JSON.parse(fs.readFileSync(jsonFilePath, "utf8")) as Record<string, unknown>;
+      parsed.tier2_section_sha256 = null;
+      parsed.tier2_results = [];
+      fs.writeFileSync(jsonFilePath, `${JSON.stringify(parsed, null, 2)}\n`, "utf8");
+    } catch {
+      // ignore corrupt sidecar
+    }
+  }
   return true;
 }
 
@@ -1545,6 +1564,7 @@ export function verifyLesson(
     write && fs.existsSync(verFilePath)
       ? extractTier2Section(fs.readFileSync(verFilePath, "utf8"))
       : null;
+  const priorJson = write ? readVerificationJson(courseDir, lessonId) : null;
 
   const appendTier2 = (md: string): string => {
     if (preservedTier2 === null) return md;
@@ -1596,6 +1616,47 @@ export function verifyLesson(
 
   if (write && written_path) {
     fs.writeFileSync(written_path, verification_markdown, "utf8");
+    const currentLessonSha = sha256File(lessonPath);
+    const tier2SectionSha = preservedTier2 !== null ? sha256Text(preservedTier2) : null;
+    let tier2Results: unknown[] = [];
+    if (preservedTier2 !== null) {
+      if (
+        priorJson &&
+        priorJson.tier2_section_sha256 === tier2SectionSha &&
+        Array.isArray(priorJson.tier2_results)
+      ) {
+        tier2Results = priorJson.tier2_results;
+      } else {
+        const parsedTier2 = parseVerificationMarkdown(preservedTier2);
+        const deduped = new Map<string, Record<string, unknown>>();
+        for (const [rawId, info] of parsedTier2.step_results.entries()) {
+          const id = rawId.replace(/^plan_/, "");
+          if (!deduped.has(id)) {
+            deduped.set(id, {
+              id,
+              status: info.status,
+              reason: info.reason,
+              lesson_sha256: currentLessonSha,
+            });
+          }
+        }
+        tier2Results = Array.from(deduped.values());
+      }
+    }
+    writeVerificationJson(courseDir, lessonId, {
+      version: VERIFICATION_SCHEMA_VERSION,
+      lesson_id: lessonId,
+      lesson_type: lessonType,
+      lesson_sha256: currentLessonSha,
+      checked_at: new Date().toISOString(),
+      tier1_passed: passed,
+      checks,
+      lint_problems: lintProblems,
+      lint_error: lintError,
+      diagram_problems: diagramProblems,
+      tier2_section_sha256: tier2SectionSha,
+      tier2_results: tier2Results,
+    });
   }
 
   return {
