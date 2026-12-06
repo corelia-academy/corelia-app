@@ -24,7 +24,11 @@ AS $$
       'lessons',ARRAY(SELECT r->>'id' FROM jsonb_array_elements(p->'lessons') r ORDER BY r->>'id'),
       'questions',ARRAY(SELECT r->>'id' FROM jsonb_array_elements(p->'questions') r ORDER BY r->>'id'))
       FROM jsonb_array_elements(p_payload->'phases') p
-    UNION ALL SELECT 'course:metadata', (p_payload->'course') - 'is_updating' - 'has_sections'
+    UNION ALL SELECT 'course:metadata', coalesce((SELECT jsonb_object_agg(key, value) FROM jsonb_each(p_payload->'course')
+      WHERE key IN ('title','description','short_description','level','thumbnail_url')), '{}'::jsonb)
+    UNION ALL SELECT 'course:outcomes', jsonb_build_object('learning_outcomes', p_payload->'course'->'learning_outcomes')
+    UNION ALL SELECT 'course:final_assignment', coalesce((SELECT jsonb_object_agg(key, value) FROM jsonb_each(p_payload->'course')
+      WHERE key IN ('final_assignment_title','final_assignment_description','final_assignment_instructions','final_assignment_fields')), '{}'::jsonb)
     UNION ALL SELECT 'course:state', jsonb_build_object('is_updating', p_payload->'course'->'is_updating')
   ) rows;
 $$;
@@ -59,9 +63,15 @@ BEGIN
         FROM public.course_lesson_locales WHERE course_id=p_course AND lesson_id=v_id AND locale=v_locale FOR UPDATE;
     WHEN 'course' THEN
       IF v_id = 'metadata' THEN
-        SELECT (SELECT coalesce(jsonb_object_agg(key,value),'{}'::jsonb) FROM jsonb_each(data)
-          WHERE key IN ('title','description','short_description','level','learning_outcomes','thumbnail_url',
-            'final_assignment_title','final_assignment_description','final_assignment_instructions','final_assignment_fields'))
+        SELECT coalesce((SELECT jsonb_object_agg(key,value) FROM jsonb_each(data)
+          WHERE key IN ('title','description','short_description','level','thumbnail_url')), '{}'::jsonb)
+          INTO v_row FROM public.courses WHERE id=p_course FOR UPDATE;
+      ELSIF v_id = 'outcomes' THEN
+        SELECT jsonb_build_object('learning_outcomes', data->'learning_outcomes')
+          INTO v_row FROM public.courses WHERE id=p_course FOR UPDATE;
+      ELSIF v_id = 'final_assignment' THEN
+        SELECT coalesce((SELECT jsonb_object_agg(key,value) FROM jsonb_each(data)
+          WHERE key IN ('final_assignment_title','final_assignment_description','final_assignment_instructions','final_assignment_fields')), '{}'::jsonb)
           INTO v_row FROM public.courses WHERE id=p_course FOR UPDATE;
       ELSE
         SELECT jsonb_build_object('is_updating',data->'is_updating') INTO v_row FROM public.courses
@@ -70,6 +80,57 @@ BEGIN
     ELSE RAISE EXCEPTION 'INVALID_DRAFT_ROW';
   END CASE;
   RETURN v_row;
+END;
+$$;
+
+-- Detects live App Editor changes relative to the saved draft baseline, including extra rows added in the editor.
+CREATE FUNCTION private.app_course_editor_diff(p_course text, p_baseline jsonb) RETURNS jsonb
+LANGUAGE plpgsql SET search_path = ''
+AS $$
+DECLARE
+  v_row record;
+  v_current jsonb;
+  v_keys text[] := ARRAY[]::text[];
+  v_snapshot jsonb := '{}'::jsonb;
+  v_extra_key text;
+  v_keys_json jsonb;
+BEGIN
+  IF p_baseline IS NULL OR p_baseline = '{}'::jsonb THEN
+    RETURN jsonb_build_object('baseline_missing', true, 'keys', '[]'::jsonb, 'snapshot_hash', '');
+  END IF;
+
+  FOR v_row IN SELECT * FROM jsonb_each(p_baseline) ORDER BY key LOOP
+    CONTINUE WHEN v_row.key LIKE 'phase:%';
+    v_current := private.app_course_draft_row(p_course, v_row.key);
+    IF v_current IS DISTINCT FROM v_row.value THEN
+      v_keys := array_append(v_keys, v_row.key);
+      v_snapshot := v_snapshot || jsonb_build_object(v_row.key, coalesce(v_current, 'null'::jsonb));
+    END IF;
+  END LOOP;
+
+  FOR v_extra_key IN
+    SELECT k FROM (
+      SELECT 'section:' || id AS k FROM public.course_sections WHERE course_id = p_course
+      UNION ALL SELECT 'lesson:' || id FROM public.course_lessons WHERE course_id = p_course AND archived_at IS NULL
+      UNION ALL SELECT 'question:' || id FROM public.course_section_questions WHERE course_id = p_course
+      UNION ALL SELECT 'course_locale:' || locale FROM public.course_locales WHERE course_id = p_course
+      UNION ALL SELECT 'section_locale:' || section_id || ':' || locale FROM public.course_section_locales WHERE course_id = p_course
+      UNION ALL SELECT 'lesson_locale:' || lesson_id || ':' || locale FROM public.course_lesson_locales WHERE course_id = p_course
+    ) live
+    WHERE NOT (p_baseline ? live.k)
+    ORDER BY k
+  LOOP
+    v_current := private.app_course_draft_row(p_course, v_extra_key);
+    v_keys := array_append(v_keys, v_extra_key);
+    v_snapshot := v_snapshot || jsonb_build_object(v_extra_key, coalesce(v_current, 'null'::jsonb));
+  END LOOP;
+
+  SELECT coalesce(jsonb_agg(DISTINCT k ORDER BY k), '[]'::jsonb) INTO v_keys_json FROM unnest(v_keys) AS k;
+  RETURN jsonb_build_object(
+    'baseline_missing', false,
+    'keys', v_keys_json,
+    'snapshot_hash', encode(sha256(convert_to(v_snapshot::text, 'UTF8')), 'hex')
+  );
 END;
 $$;
 
@@ -90,6 +151,7 @@ DECLARE
   v_phases jsonb := '{}'::jsonb;
   v_row record;
   v_token text;
+  v_editor_diff jsonb;
 BEGIN
   IF NOT EXISTS (SELECT FROM public.profiles WHERE id=p_actor AND role='admin')
     THEN RAISE EXCEPTION 'ADMIN_REQUIRED' USING ERRCODE='42501'; END IF;
@@ -147,7 +209,8 @@ BEGIN
     IF NOT (v_baseline ? v_row.key) THEN RAISE EXCEPTION 'DRAFT_UPDATE_BASELINE_REQUIRED' USING DETAIL=v_row.key; END IF;
     IF v_row.value IS NOT DISTINCT FROM v_baseline->v_row.key THEN CONTINUE; END IF;
     IF v_row.key = 'course:metadata' THEN RAISE EXCEPTION 'DRAFT_UPDATE_COURSE_METADATA_CHANGED'; END IF;
-    IF (v_row.value - 'data' - 'published' - 'is_updating') IS DISTINCT FROM
+    IF v_row.key NOT IN ('course:outcomes', 'course:final_assignment') AND
+       (v_row.value - 'data' - 'published' - 'is_updating') IS DISTINCT FROM
        ((v_baseline->v_row.key) - 'data' - 'published' - 'is_updating')
       THEN RAISE EXCEPTION 'DRAFT_UPDATE_STRUCTURE_CHANGED' USING DETAIL=v_row.key; END IF;
     v_current := private.app_course_draft_row(v_course_id, v_row.key);
@@ -156,9 +219,11 @@ BEGIN
     v_changed := v_changed || jsonb_build_object(v_row.key, v_row.value);
   END LOOP;
 
-  v_token := md5(jsonb_build_array(p_id,v_session.digest,v_source.revision,v_course.updated_at,v_changed)::text);
+  v_editor_diff := private.app_course_editor_diff(v_course_id, v_baseline);
+  v_token := md5(jsonb_build_array(p_id,v_session.digest,v_source.revision,v_course.updated_at,v_changed,v_editor_diff->>'snapshot_hash')::text);
   v_result := jsonb_build_object('course_id',v_course_id,'slug',v_course.slug,'published',false,
     'changes',(SELECT coalesce(jsonb_agg(key ORDER BY key),'[]'::jsonb) FROM jsonb_object_keys(v_changed) AS changes(key)),
+    'editor_changes',v_editor_diff->'keys',
     'editor_path','/learn/instructor/courses/' || v_course_id || '/edit');
   IF p_expected IS NULL THEN RETURN v_result || jsonb_build_object('state','preview','preview_token',v_token); END IF;
   IF p_expected <> v_token THEN RAISE EXCEPTION 'IMPORT_PREVIEW_STALE'; END IF;
@@ -167,7 +232,14 @@ BEGIN
     FROM jsonb_each(v_changed) ORDER BY key LOOP
     CASE split_part(v_row.key, ':', 1)
       WHEN 'course' THEN
-        UPDATE public.courses SET data=jsonb_set(data,'{is_updating}',v_row.value->'is_updating') WHERE id=v_course_id;
+        IF v_row.id = 'state' THEN
+          UPDATE public.courses SET data=jsonb_set(data,'{is_updating}',v_row.value->'is_updating') WHERE id=v_course_id;
+        ELSIF v_row.id = 'outcomes' THEN
+          UPDATE public.courses SET data=jsonb_set(data,'{learning_outcomes}',v_row.value->'learning_outcomes') WHERE id=v_course_id;
+        ELSIF v_row.id = 'final_assignment' THEN
+          UPDATE public.courses SET data=(data - ARRAY['final_assignment_title','final_assignment_description','final_assignment_instructions','final_assignment_fields']) || v_row.value
+            WHERE id=v_course_id;
+        END IF;
       WHEN 'section' THEN
         UPDATE public.course_sections SET data=v_row.value->'data' WHERE course_id=v_course_id AND id=v_row.id;
       WHEN 'lesson' THEN
@@ -200,6 +272,82 @@ CREATE OR REPLACE FUNCTION public.app_course_import(p_id uuid, p_actor uuid, p_p
 RETURNS jsonb LANGUAGE sql SECURITY INVOKER SET search_path = ''
 AS $$ SELECT private.app_course_apply_bundle(p_id, p_actor, p_payload, p_expected); $$;
 
+CREATE OR REPLACE FUNCTION private.app_course_release(
+  p_actor uuid, p_source uuid, p_locales text[], p_expected text DEFAULT NULL
+) RETURNS jsonb
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = ''
+AS $$
+DECLARE
+  source_row public.app_course_import_sources%ROWTYPE;
+  course_row public.courses%ROWTYPE;
+  release_token text;
+  release_result jsonb;
+  primary_locale text;
+  requested_locale text;
+  v_editor_diff jsonb;
+BEGIN
+  IF NOT EXISTS (SELECT FROM public.profiles WHERE id = p_actor AND role = 'admin')
+    THEN RAISE EXCEPTION 'ADMIN_REQUIRED' USING ERRCODE = '42501'; END IF;
+
+  PERFORM pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(p_source::text, 0));
+  SELECT * INTO source_row FROM public.app_course_import_sources WHERE source_id = p_source FOR UPDATE;
+  IF NOT FOUND THEN RAISE EXCEPTION 'RELEASE_TARGET_NOT_MANAGED'; END IF;
+  SELECT * INTO STRICT course_row FROM public.courses WHERE id = source_row.course_id FOR UPDATE;
+  IF course_row.archived_at IS NOT NULL THEN RAISE EXCEPTION 'RELEASE_TARGET_ARCHIVED'; END IF;
+
+  release_result := jsonb_build_object('course_id', course_row.id, 'slug', course_row.slug,
+    'locales', to_jsonb(p_locales), 'editor_path', '/learn/instructor/courses/' || course_row.id || '/edit');
+  IF course_row.published THEN
+    RETURN release_result || jsonb_build_object('state', 'already_released', 'published', true);
+  END IF;
+  IF course_row.data->'is_updating' IS DISTINCT FROM 'false'::jsonb OR
+     NOT EXISTS (SELECT FROM public.course_lessons WHERE course_id = course_row.id) OR
+     EXISTS (SELECT FROM public.course_lessons
+       WHERE course_id = course_row.id AND (published IS DISTINCT FROM true OR archived_at IS NOT NULL))
+    THEN RAISE EXCEPTION 'RELEASE_COURSE_INCOMPLETE'; END IF;
+
+  -- Course Manager uses a non-blank title to identify a final assignment.
+  IF jsonb_typeof(course_row.data->'final_assignment_title') IS DISTINCT FROM 'string' OR
+     (course_row.data->>'final_assignment_title') !~ '[^[:space:]]'
+    THEN RAISE EXCEPTION 'RELEASE_FINAL_ASSIGNMENT_REQUIRED'; END IF;
+
+  primary_locale := course_row.data #>> '{i18n,primary_content_locale}';
+  IF primary_locale IS NULL OR p_locales IS NULL OR
+     ((course_row.data #> '{i18n,supported_locales}') <@ to_jsonb(p_locales || primary_locale)) IS DISTINCT FROM true
+    THEN RAISE EXCEPTION 'RELEASE_LOCALES_INCOMPLETE'; END IF;
+
+  FOREACH requested_locale IN ARRAY p_locales LOOP
+    CONTINUE WHEN requested_locale = primary_locale;
+    IF NOT EXISTS (SELECT FROM public.course_locales WHERE course_id = course_row.id AND locale = requested_locale) OR
+       EXISTS (SELECT FROM public.course_sections s WHERE s.course_id = course_row.id AND NOT EXISTS
+         (SELECT FROM public.course_section_locales t
+          WHERE t.course_id = s.course_id AND t.section_id = s.id AND t.locale = requested_locale)) OR
+       EXISTS (SELECT FROM public.course_lessons l WHERE l.course_id = course_row.id AND NOT EXISTS
+         (SELECT FROM public.course_lesson_locales t
+          WHERE t.course_id = l.course_id AND t.lesson_id = l.id AND t.locale = requested_locale))
+      THEN RAISE EXCEPTION 'RELEASE_LOCALES_INCOMPLETE' USING DETAIL = requested_locale; END IF;
+  END LOOP;
+
+  v_editor_diff := private.app_course_editor_diff(course_row.id, source_row.draft_baseline);
+  release_result := release_result || jsonb_build_object(
+    'editor_changes', v_editor_diff->'keys',
+    'baseline_missing', v_editor_diff->'baseline_missing'
+  );
+  release_token := md5(jsonb_build_array(
+    p_actor, p_source, source_row.revision, course_row.updated_at, p_locales,
+    v_editor_diff->>'baseline_missing', v_editor_diff->>'snapshot_hash'
+  )::text);
+  IF p_expected IS NULL THEN
+    RETURN release_result || jsonb_build_object('state', 'preview', 'published', false, 'preview_token', release_token);
+  END IF;
+  IF p_expected <> release_token THEN RAISE EXCEPTION 'RELEASE_PREVIEW_STALE'; END IF;
+  UPDATE public.courses SET published = true, updated_at = clock_timestamp() WHERE id = course_row.id;
+  RETURN release_result || jsonb_build_object('state', 'released', 'published', true);
+END;
+$$;
+
 REVOKE ALL ON FUNCTION private.app_course_draft_rows(jsonb), private.app_course_draft_row(text,text),
-  private.app_course_apply_bundle(uuid,uuid,jsonb,text) FROM PUBLIC, anon, authenticated;
-GRANT EXECUTE ON FUNCTION private.app_course_apply_bundle(uuid,uuid,jsonb,text) TO service_role;
+  private.app_course_editor_diff(text,jsonb), private.app_course_apply_bundle(uuid,uuid,jsonb,text),
+  private.app_course_release(uuid,uuid,text[],text) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION private.app_course_apply_bundle(uuid,uuid,jsonb,text),
+  private.app_course_release(uuid,uuid,text[],text) TO service_role;

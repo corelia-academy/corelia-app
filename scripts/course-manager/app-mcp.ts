@@ -86,6 +86,16 @@ export async function pushCourseBundle(endpoint: string, token: string, bytes: U
     const release = await call("app_preview_course_release", releaseArgs);
     report(release);
     if (release.state === "already_released") return;
+    if (release.baseline_missing === true) {
+      throw new Error(
+        `Draft thiếu bản đối chiếu gốc (draft_baseline), không thể xác minh nội dung trên App (${draft.editor_path}) khớp với gói local. Hãy đồng bộ hoặc kiểm tra trên App trước khi phát hành.`,
+      );
+    }
+    if (Array.isArray(release.editor_changes) && release.editor_changes.length > 0) {
+      throw new Error(
+        `App Editor có chỉnh sửa khác với bản local (${release.editor_changes.join(", ")}). Đã dừng release để tránh phát hành nhầm; kiểm tra tại ${draft.editor_path} rồi đồng bộ hoặc xác nhận release thủ công qua app_release_course.`,
+      );
+    }
     report(await call("app_release_course", { ...releaseArgs, preview_token: release.preview_token }));
   } catch (error) {
     throw new Error(`Đã import draft ${draft.course_id} (${draft.editor_path}). Bước release thất bại: ${error instanceof Error ? error.message : error}`, { cause: error });

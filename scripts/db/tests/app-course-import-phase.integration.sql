@@ -365,3 +365,89 @@ END;
 $$;
 SET CONSTRAINTS ALL IMMEDIATE;
 ROLLBACK;
+
+BEGIN;
+DO $$
+DECLARE
+  actor uuid := gen_random_uuid();
+  source uuid := gen_random_uuid();
+  p1_id uuid := gen_random_uuid();
+  p2_id uuid := gen_random_uuid();
+  fa_id uuid := gen_random_uuid();
+  fa_conflict_id uuid := gen_random_uuid();
+  body jsonb;
+  patch jsonb;
+  preview jsonb;
+  committed jsonb;
+  rel_preview jsonb;
+BEGIN
+  INSERT INTO auth.users(id,email) VALUES (actor,'multiphase-fa-release@corelia.local');
+  UPDATE public.profiles SET role='admin' WHERE id=actor;
+  INSERT INTO public.app_course_imports(id,actor,digest,bytes,update_draft_id) VALUES
+    (p1_id,actor,repeat('a',64),1,NULL),
+    (p2_id,actor,repeat('b',64),1,NULL),
+    (fa_id,actor,repeat('c',64),1,source),
+    (fa_conflict_id,actor,repeat('d',64),1,source);
+  body := jsonb_build_object('source_id',source,'slug','multiphase-fa-release',
+    'primary_locale','en','course','{"title":"Draft","is_updating":true}'::jsonb,
+    'stuck_lessons','[]'::jsonb,'course_locales','[]'::jsonb,
+    'section_locales','[]'::jsonb,'lesson_locales','[]'::jsonb,
+    'phases',jsonb_build_array(jsonb_build_object('id','phase1','digest',repeat('e',64),
+      'sections','[{"id":"s1","sort_order":0,"data":{"title":"Section 1"}}]'::jsonb,
+      'lessons','[{"id":"l1","section_id":"s1","sort_order":0,"published":true,"data":{"title":"L1"}},{"id":"l2","section_id":"s1","sort_order":1,"published":true,"data":{"title":"L2"}}]'::jsonb,
+      'questions','[]'::jsonb)));
+  preview := public.app_course_import(p1_id,actor,body);
+  PERFORM public.app_course_import(p1_id,actor,body,preview->>'preview_token');
+
+  -- App Editor edits title and l2 after p1 -> ordinary import adds p2 + final_assignment -> update-draft on lesson & final_assignment still succeeds.
+  UPDATE public.courses SET data=jsonb_set(data,'{title}','"Editor Title"') WHERE id=source::text;
+  UPDATE public.course_lessons SET data=jsonb_set(data,'{title}','"Editor L2"') WHERE course_id=source::text AND id='l2';
+
+  patch := jsonb_set(body,'{course,is_updating}','false');
+  patch := jsonb_set(patch,'{course,final_assignment_title}','"Capstone"');
+  patch := jsonb_set(patch,'{course,learning_outcomes}','["Outcome 1"]');
+  patch := jsonb_set(patch,'{phases}',(patch->'phases') || jsonb_build_object(
+    'id','phase2','digest',repeat('f',64),
+    'sections','[{"id":"s2","sort_order":1,"data":{"title":"Section 2"}}]'::jsonb,
+    'lessons','[{"id":"l3","section_id":"s2","sort_order":0,"published":true,"data":{"title":"L3"}}]'::jsonb,
+    'questions','[]'::jsonb));
+  preview := public.app_course_import(p2_id,actor,patch);
+  PERFORM public.app_course_import(p2_id,actor,patch,preview->>'preview_token');
+
+  patch := jsonb_set(patch,'{phases,0,lessons,0,data,title}','"Updated after editor title"');
+  patch := jsonb_set(patch,'{course,final_assignment_description}','"Build and submit"');
+  preview := public.app_course_import(fa_id,actor,patch);
+  IF NOT (preview->'changes' @> '["course:final_assignment","lesson:l1"]'::jsonb) OR
+     NOT (preview->'editor_changes' @> '["course:metadata","lesson:l2"]'::jsonb)
+    THEN RAISE EXCEPTION 'Expected editor_changes and final_assignment diff missing: %', preview; END IF;
+  committed := public.app_course_import(fa_id,actor,patch,preview->>'preview_token');
+  IF (SELECT data->>'final_assignment_description' FROM public.courses WHERE id=source::text) IS DISTINCT FROM 'Build and submit' OR
+     (SELECT data->>'title' FROM public.courses WHERE id=source::text) IS DISTINCT FROM 'Editor Title'
+    THEN RAISE EXCEPTION 'Final assignment update or editor title preservation failed'; END IF;
+
+  UPDATE public.courses SET data=jsonb_set(data,'{final_assignment_title}','"Editor Capstone"') WHERE id=source::text;
+  patch := jsonb_set(patch,'{course,final_assignment_title}','"Local Capstone"');
+  BEGIN
+    PERFORM public.app_course_import(fa_conflict_id,actor,patch);
+    RAISE EXCEPTION 'Final assignment editor conflict accepted';
+  EXCEPTION WHEN raise_exception THEN
+    IF SQLERRM <> 'DRAFT_UPDATE_EDITOR_CONFLICT' THEN RAISE; END IF;
+  END;
+
+  -- Release preview surfaces live editor_changes and invalidates token if editor modifies another lesson afterwards.
+  rel_preview := public.app_course_release(actor,source,'{}');
+  IF rel_preview->>'baseline_missing' <> 'false' OR
+     NOT (rel_preview->'editor_changes' @> '["course:final_assignment","course:metadata","lesson:l2"]'::jsonb)
+    THEN RAISE EXCEPTION 'Release preview missed live editor_changes: %', rel_preview; END IF;
+  UPDATE public.course_lessons SET data=jsonb_set(data,'{title}','"Changed right before release"')
+    WHERE course_id=source::text AND id='l2';
+  BEGIN
+    PERFORM public.app_course_release(actor,source,'{}',rel_preview->>'preview_token');
+    RAISE EXCEPTION 'Release accepted stale editor snapshot';
+  EXCEPTION WHEN raise_exception THEN
+    IF SQLERRM <> 'RELEASE_PREVIEW_STALE' THEN RAISE; END IF;
+  END;
+END;
+$$;
+SET CONSTRAINTS ALL IMMEDIATE;
+ROLLBACK;
