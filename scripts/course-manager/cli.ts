@@ -275,6 +275,7 @@ async function main(): Promise<void> {
         `${c.id.padEnd(9)} installed=${c.installed} ver=${c.version ?? "-"} auth=${c.auth_status}`,
       );
       if (c.models.length > 0) console.log(`  models: ${c.models.join(", ")}`);
+      if (c.note) console.log(`  note: ${c.note}`);
     }
     console.log(
       `LiteLLM: binary=${rep.litellm.binary_installed} server=${rep.litellm.server_url} reachable=${rep.litellm.server_reachable}`,

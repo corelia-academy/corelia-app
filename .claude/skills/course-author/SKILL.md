@@ -97,7 +97,7 @@ Các bước 1–7 LUÔN chạy qua một đường duy nhất là CLI `pnpm cm`
 - Xem tiến độ: `pnpm cm status <slug>` (hoặc `node .claude/skills/course-author/scripts/course-status.mjs .course-runs/<slug>`).
 
 Coordinator chỉ can thiệp trực tiếp khi có ngoại lệ hoặc lệnh từ user:
-- Chạy child kiểm chứng Tầng 2 (`tier: 2` có `not_run_reason == null`) khi `pnpm cm` trả `needs_coordinator`, ghi kết quả vào `## Tầng 2` trong `verification/<id>.md` rồi gọi lại `pnpm cm`.
+- Chạy child kiểm chứng Tầng 2 (`tier: 2` có `not_run_reason == null`) khi `pnpm cm` trả `needs_coordinator`, ghi từng bước vào mục `## Tầng 2` trong `verification/<id>.md` theo đúng cú pháp ``- `<step_id>` — status: pass | fail | not_run (<bằng chứng thực tế hoặc lý do>)`` (văn xuôi tự do thiếu `step_id`/`status:` sẽ bị `verification-lib.mjs` từ chối), rồi chạy lại `pnpm cm run-lesson` (hoặc `pnpm cm verify <slug> <id> --write` để đồng bộ `verification/<id>.json`).
 - Xử lý ngoại lệ `quá_trần`, `upstream: "research" | "curriculum" | "frame"`, hoặc chạy `pnpm cm run-lesson ... --notes <file>` / `pnpm cm run-step ...` theo chỉ định của user.
 - Khi `pnpm cm` dừng vì provider lỗi, đọc nhãn `[error_kind=<loại>]` trong thông báo lỗi (với `run-course`, nhãn nằm trong lý do dừng). Coordinator không tự mở child làm thay bước 1–7: child dùng chung hạn mức với provider vừa lỗi, lại mang theo context của coordinator, nên tốn quota gấp nhiều lần một lượt gọi qua `cm`.
   - `quota`: provider của bước và `fallback` trong profile đều đã hết hạn mức. Dừng khóa, báo user bước hoặc lesson đang dừng và provider hết quota; chạy lại đúng lệnh đó sau khi quota được cấp lại.
@@ -208,8 +208,10 @@ Research thiếu nguồn hoặc lỗi từ `curriculum.json`/`frame.md` (review 
 ## Kiểm chứng bước thực hành
 
 Mỗi lesson có ví dụ chạy được, `code_exercise` hoặc `practice` phải có `verification/<id>.md`:
-- Phần **Tầng 1** và **Lesson Lint** do `pnpm cm verify --write` sinh tự động và giữ nguyên mục `## Tầng 2` nếu đã có.
-- Child kiểm chứng chỉ chạy các bước `verification_plan` có `tier: 2` (kể cả bài cũ thiếu `tier`) với `not_run_reason == null` và ghi kết quả vào mục `## Tầng 2` trong `verification/<id>.md`. Bước `tier: 2` đã có `not_run_reason != null` được `cm verify` ghi thẳng thành `not_run: <lý do>`, không cần spawn child.
+- Phần **Tầng 1** và **Lesson Lint** do `pnpm cm verify --write` sinh tự động và giữ nguyên mục `## Tầng 2` nếu đã có; đồng thời xuất sidecar `verification/<id>.json` dùng chung cho `cm status`, `review-lint` và `check-draft`.
+- Child kiểm chứng chỉ chạy các bước `verification_plan` có `tier: 2` (kể cả bài cũ thiếu `tier`) với `not_run_reason == null` và ghi kết quả vào mục `## Tầng 2` trong `verification/<id>.md` theo đúng từng dòng:
+  ``- `<step_id>` — status: pass | fail | not_run (<bằng chứng thực tế, lệnh/output hoặc lý do>)``
+  (Không viết văn xuôi tự do bỏ sót `<step_id>` hoặc `status:`; sau khi ghi xong phải chạy lại `pnpm cm run-lesson` hoặc `pnpm cm verify <slug> <id> --write` để cập nhật `verification/<id>.json`). Bước `tier: 2` đã có `not_run_reason != null` được `cm verify` ghi thẳng thành `not_run: <lý do>`, không cần spawn child.
 
 - **Tầng 1 — Biên dịch / kiểm tra tĩnh cô lập:** mọi khối code trong markdown người học thấy (trừ nhóm output, gồm khối gắn meta `output` như ```` ```text output ````, và khối gắn `illustrative`), toàn bộ tổ hợp `accepted_answers` của `code_exercise` và `practice.checklist_items[].snippet` được `cm verify` biên dịch/kiểm tra cú pháp-kiểu trong thư mục tạm. Với TS/JS dùng package npm ngoài, `cm verify` tự cài và ghim phiên bản vào `.cm-cache/verify-deps/` để typecheck thật; `not_run` ở Tầng 1 chỉ do `cm verify` ghi (ngôn ngữ chưa hỗ trợ, thiếu toolchain, không cài được package npm / tên package không hợp lệ, Rust crate ngoài, hoặc khối `illustrative`). Bài có khối kết quả chạy (`output`) bắt buộc có bước `tier: 2` trong `verification_plan`.
 - **Tầng 2 — Dịch vụ ngoài / tài khoản thật / giao diện / cài package tạm (được `not_run` kèm lý do hợp lệ):**

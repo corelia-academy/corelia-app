@@ -1549,7 +1549,7 @@ async function runLessonVerifyAndReviewLoop(params: {
     const pendingTier2 = findPendingTier2Steps(latestLesson);
     if (pendingTier2.length > 0 && !hasTier2Section(verPath)) {
       needsCoordinator = true;
-      coordinatorReason = `Cần child kiểm chứng Tầng 2 cho các bước: ${pendingTier2.join(", ")} (ghi kết quả vào mục "${TIER2_HEADING}" của verification/${lessonId}.md rồi chạy lại run-lesson).`;
+      coordinatorReason = `Cần child kiểm chứng Tầng 2 cho các bước: ${pendingTier2.join(", ")} (ghi vào mục "${TIER2_HEADING}" của verification/${lessonId}.md theo dạng '- \`<step_id>\` — status: pass|fail|not_run (<bằng chứng/lý do>)' rồi chạy lại run-lesson hoặc verify --write).`;
       finalStatus = "chờ_kiểm_chứng";
       traces.push({
         phase: "tier2_gate",
@@ -2185,7 +2185,7 @@ export async function runLesson(
       const pendingTier2 = findPendingTier2Steps(existingLesson);
       if (pendingTier2.length > 0 && !hasTier2Section(verPath)) {
         dryNeedsCoordinator = true;
-        dryCoordReason = `Sẽ dừng trước review: cần child kiểm chứng Tầng 2 cho các bước ${pendingTier2.join(", ")} (thiếu mục "${TIER2_HEADING}" trong verification/${lessonId}.md).`;
+        dryCoordReason = `Sẽ dừng trước review: cần child kiểm chứng Tầng 2 cho các bước ${pendingTier2.join(", ")} (thiếu mục "${TIER2_HEADING}" trong verification/${lessonId}.md; cần ghi dạng '- \`<step_id>\` — status: pass|fail|not_run (<bằng chứng/lý do>)').`;
         traces.push({
           phase: "dry_run_tier2_gate",
           provider: "-",
