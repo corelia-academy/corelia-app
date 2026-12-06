@@ -38,8 +38,9 @@ export function LoginForm({
   className,
   initialEmail,
   initialMode,
+  returnTo,
   ...props
-}: React.ComponentProps<"div"> & { initialEmail?: string; initialMode?: AuthMode }) {
+}: React.ComponentProps<"div"> & { initialEmail?: string; initialMode?: AuthMode; returnTo?: string }) {
   const { t, i18n } = useTranslation("auth");
   const translate = useCallback<Translate>(
     (key, options) => String(t(key as never, options as never)),
@@ -244,7 +245,7 @@ export function LoginForm({
     setSignUpAwaitingVerification(null);
     setLoading(true);
     try {
-      await executeAuth(() => signInWithOAuth(provider));
+      await executeAuth(() => signInWithOAuth(provider, returnTo));
     } catch (e: unknown) {
       setErrorInfo(getAuthErrorInfo(e, translate));
     } finally {

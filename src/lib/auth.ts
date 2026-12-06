@@ -2,6 +2,7 @@ import type { AuthChangeEvent, Session } from "@supabase/supabase-js";
 
 import { supabase } from "@/lib/supabase";
 import { appUrl } from "@/lib/appUrl";
+import { sanitizeRedirectUrl } from "@/lib/authRedirect";
 
 export async function getAuthSession(): Promise<Session | null> {
   const { data, error } = await supabase.auth.getSession();
@@ -102,10 +103,14 @@ export async function signUpWithPassword(input: {
   return data;
 }
 
-export async function signInWithOAuth(provider: "google" | "github"): Promise<void> {
+export async function signInWithOAuth(provider: "google" | "github", returnTo?: string): Promise<void> {
+  const target = sanitizeRedirectUrl(returnTo);
+  const redirectTo = target === "/"
+    ? appUrl("/")
+    : appUrl(`/login?${new URLSearchParams({ next: target })}`);
   const { error } = await supabase.auth.signInWithOAuth({
     provider,
-    options: { redirectTo: appUrl("/") },
+    options: { redirectTo },
   });
   if (error) throw error;
 }

@@ -115,7 +115,7 @@ function AccountSettingsSection() {
         profileLoading ? (
           <RouteSkeleton variant="form" bare />
         ) : (
-          <QueryErrorState message={t("profile.errors.loadFailed")} onRetry={() => void refreshProfile(user)} />
+          <QueryErrorState message={t("profile.errors.loadFailed")} onRetry={() => void refreshProfile(user).catch(() => undefined)} />
         )
       ) : null}
       <SettingsSection title={t("settings.display.title")}>
